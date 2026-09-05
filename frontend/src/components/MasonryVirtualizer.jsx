@@ -64,19 +64,20 @@ export const MasonryVirtualizer = ({ items, cols, gap, renderItem, OVERSCAN = 60
     }, []);
 
     // 3. The Masonry Engine: Calc all X, Y, Width, and Heights
-    const { virtualItems, totalHeight } = useMemo(() => {
+    const { itemColumns, totalHeight } = useMemo(() => {
         if (!containerWidth || containerWidth <= 0 || items.length === 0) {
-             return { virtualItems: [], totalHeight: 0 };
+             return { itemColumns: [], totalHeight: 0 };
         }
 
         // Calculate explicit column width
         // Formula: (Total Width - Total Gaps) / Columns
         const colWidth = (containerWidth - (gap * (cols - 1))) / cols;
 
-        // Keep track of the current height of each column
-        let colHeights = Array(cols).fill(0);
+        // Keep track of the current height and positioned items in each column.
+        const colHeights = Array(cols).fill(0);
+        const columns = Array.from({ length: cols }, () => []);
         
-        const mappedItems = items.map((item) => {
+        items.forEach((item, index) => {
              // Use width and height integers directly from db
              let w = 512, h = 512;
              let hasDims = false;
@@ -107,38 +108,52 @@ export const MasonryVirtualizer = ({ items, cols, gap, renderItem, OVERSCAN = 60
 
              // Update Column Height with this element's height + next row gap space
              colHeights[shortestColIndex] = minHeight + targetHeight + gap;
-
-             return {
+             columns[shortestColIndex].push({
                  item,
+                 index,
                  hasDims,
                  x,
                  y,
                  width: colWidth,
                  height: targetHeight
-             };
+             });
         });
 
-        const maxTotalHeight = Math.max(...colHeights);
-
         return {
-             virtualItems: mappedItems,
-             totalHeight: maxTotalHeight
+             itemColumns: columns,
+             totalHeight: Math.max(...colHeights)
         };
     }, [items, cols, gap, containerWidth]);
 
     // 4. Windowing Strategy (Viewport Culling)
     const visibleItems = useMemo(() => {
-         // The safe render boundary
          const boundaryStart = scrollTop - OVERSCAN;
          const boundaryEnd = scrollTop + viewportHeight + OVERSCAN;
+         const visible = [];
 
-         // Keep items whose top or bottom intersect with our rendering envelope
-         return virtualItems.filter((pos) => {
-              const itemTop = pos.y;
-              const itemBottom = pos.y + pos.height;
-              return (itemBottom >= boundaryStart) && (itemTop <= boundaryEnd);
+         // Each column is naturally ordered by Y. Binary-search the first item whose
+         // bottom can intersect the viewport, then scan only the visible slice.
+         itemColumns.forEach((column) => {
+              let low = 0;
+              let high = column.length;
+              while (low < high) {
+                   const mid = Math.floor((low + high) / 2);
+                   const pos = column[mid];
+                   if (pos.y + pos.height < boundaryStart) low = mid + 1;
+                   else high = mid;
+              }
+
+              for (let i = low; i < column.length; i++) {
+                   const pos = column[i];
+                   if (pos.y > boundaryEnd) break;
+                   visible.push(pos);
+              }
          });
-    }, [virtualItems, scrollTop, viewportHeight, OVERSCAN]);
+
+         // Preserve the original media order for stable DOM/key behavior.
+         visible.sort((a, b) => a.index - b.index);
+         return visible;
+    }, [itemColumns, scrollTop, viewportHeight, OVERSCAN]);
 
     return (
         <div ref={scrollRef} className="absolute inset-0 overflow-y-auto overflow-x-hidden w-full h-full custom-masonry-scroller">
