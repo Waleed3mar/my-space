@@ -13,6 +13,7 @@ import { TagCreatorModal } from './TagCreatorModal';
 import CharacterCreator from './CharacterCreator.jsx';
 import { MediaSelectorModal } from './MediaSelectorModal';
 import { API_BASE } from '../config';
+import { GalleryPerformanceMeter } from './GalleryPerformanceMeter';
 // SVG Icons
 const GridIcon = () => <svg viewBox="0 0 24 24" fill="none" className="w-5 h-5" stroke="currentColor" strokeWidth="2"><rect x="3" y="3" width="7" height="7" rx="1" /><rect x="14" y="3" width="7" height="7" rx="1" /><rect x="14" y="14" width="7" height="7" rx="1" /><rect x="3" y="14" width="7" height="7" rx="1" /></svg>;
 const ListIcon = () => <svg viewBox="0 0 24 24" fill="none" className="w-5 h-5" stroke="currentColor" strokeWidth="2"><line x1="8" y1="6" x2="21" y2="6" /><line x1="8" y1="12" x2="21" y2="12" /><line x1="8" y1="18" x2="21" y2="18" /><line x1="3" y1="6" x2="3.01" y2="6" /><line x1="3" y1="12" x2="3.01" y2="12" /><line x1="3" y1="18" x2="3.01" y2="18" /></svg>;
@@ -134,6 +135,7 @@ const MemoizedAssetCard = React.memo(({
     return (
         <motion.div
             key={asset.id}
+            data-media-card
             layoutId={enableAnimations ? `media-${asset.id}` : undefined}
             initial={enableAnimations ? { opacity: 0, scale: 0.95 } : false}
             animate={enableAnimations ? { opacity: 1, scale: 1 } : undefined}
@@ -949,6 +951,7 @@ const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, onDelete, enableAni
 
   return (
     <div className="w-full h-full flex flex-col relative px-0">
+      <GalleryPerformanceMeter layoutMode={layoutMode} totalItems={filteredMediaList.length} />
       {/* Top Bar */}
       <div 
       className="flex flex-col gap-2 bg-slate-900/90 p-2 rounded-b-xl mb-4 border-b border-x border-slate-700 shadow-xl backdrop-blur-xl sticky top-0 z-30 mx-auto"
