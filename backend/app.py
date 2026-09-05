@@ -1356,6 +1356,33 @@ def update_media_tags(asset_id: int, req: TagsRequest):
     conn.close()
     return {"message": "Success", "tags": req.tags}
 
+class GalleryPerformanceRecord(BaseModel):
+    session_id: str
+    session_name: str
+    event: str
+    timestamp: str
+    metrics: Optional[Dict[str, Any]] = None
+    context: Optional[Dict[str, Any]] = None
+
+GALLERY_PERFORMANCE_LOG = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)),
+    "data",
+    "logs",
+    "gallery-performance.jsonl"
+)
+
+@app.post("/api/diagnostics/gallery-performance")
+def log_gallery_performance(req: GalleryPerformanceRecord):
+    if req.event not in {"session_start", "sample", "session_end"}:
+        raise HTTPException(status_code=400, detail="Invalid performance log event")
+
+    os.makedirs(os.path.dirname(GALLERY_PERFORMANCE_LOG), exist_ok=True)
+    record = req.dict()
+    record["received_at"] = datetime.now().isoformat(timespec="milliseconds")
+    with open(GALLERY_PERFORMANCE_LOG, "a", encoding="utf-8") as log_file:
+        log_file.write(json.dumps(record, ensure_ascii=False) + "\n")
+    return {"message": "Performance record logged"}
+
 class SaveFilterRequest(BaseModel):
     name: str
     filter_data: dict

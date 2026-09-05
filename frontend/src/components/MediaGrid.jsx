@@ -450,6 +450,10 @@ const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, onDelete, enableAni
   const setFilters = (v) => updateGalleryUIState({ filters: typeof v === 'function' ? v(uiFilters) : v });
   
   const [showSettings, setShowSettings] = useState(false);
+  const [performanceRecording, setPerformanceRecording] = useState({
+    name: `${filters.type === 'image' ? 'images' : filters.type === 'video' ? 'videos' : filters.type === 'animated' ? 'gifs' : 'all'}-${layoutMode}`,
+    revision: 0,
+  });
   const [showFilterPanel, setShowFilterPanel] = useState(false);
   const [showSearch, setShowSearch] = useState(false);
   const [savedFilters, setSavedFilters] = useState([]);
@@ -951,7 +955,14 @@ const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, onDelete, enableAni
 
   return (
     <div className="w-full h-full flex flex-col relative px-0">
-      <GalleryPerformanceMeter layoutMode={layoutMode} totalItems={filteredMediaList.length} />
+      <GalleryPerformanceMeter
+        layoutMode={layoutMode}
+        totalItems={filteredMediaList.length}
+        filterType={filters.type}
+        animationsEnabled={enableAnimations}
+        recordingName={performanceRecording.name}
+        recordingRevision={performanceRecording.revision}
+      />
       {/* Top Bar */}
       <div 
       className="flex flex-col gap-2 bg-slate-900/90 p-2 rounded-b-xl mb-4 border-b border-x border-slate-700 shadow-xl backdrop-blur-xl sticky top-0 z-30 mx-auto"
@@ -982,7 +993,11 @@ const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, onDelete, enableAni
             {[{ id: 'all', label: 'All' }, { id: 'image', label: 'Images' }, { id: 'video', label: 'Videos' }, { id: 'animated', label: 'GIFs' }].map(({ id, label }) => (
               <button
                 key={id}
-                onClick={() => setFilters(p => ({ ...p, type: id }))}
+                onClick={() => {
+                  const perfName = id === 'image' ? 'images' : id === 'video' ? 'videos' : id === 'animated' ? 'gifs' : 'all';
+                  setPerformanceRecording(current => ({ name: perfName, revision: current.revision + 1 }));
+                  setFilters(p => ({ ...p, type: id }));
+                }}
                 className={`px-2.5 py-1 text-[11px] font-bold uppercase tracking-wider rounded-md transition-all ${
                   filters.type === id ? 'bg-indigo-600 text-white shadow-md shadow-indigo-900/50' : 'text-slate-400 hover:text-slate-200 hover:bg-white/5'
                 }`}
@@ -1017,9 +1032,20 @@ const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, onDelete, enableAni
               <option value="date">Date</option>
             </select>
             <div className="w-px bg-slate-700 mx-1 my-1 h-4 hidden sm:block shrink-0" />
-            <button onClick={() => updateGallerySettings({ layoutMode: 'masonry' })} className={`p-1.5 rounded-md transition-all shrink-0 ${layoutMode === 'masonry' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'}`} title="Masonry"><MasonryIcon /></button>
-            <button onClick={() => updateGallerySettings({ layoutMode: 'grid' })} className={`p-1.5 rounded-md transition-all shrink-0 ${layoutMode === 'grid' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'}`} title="Grid"><GridIcon /></button>
-            <button onClick={() => updateGallerySettings({ layoutMode: 'list' })} className={`p-1.5 rounded-md transition-all shrink-0 ${layoutMode === 'list' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'}`} title="List"><ListIcon /></button>
+            {['masonry', 'grid', 'list'].map(mode => (
+              <button
+                key={mode}
+                onClick={() => {
+                  const perfFilter = filters.type === 'image' ? 'images' : filters.type === 'video' ? 'videos' : filters.type === 'animated' ? 'gifs' : 'all';
+                  setPerformanceRecording(current => ({ name: `${perfFilter}-${mode}`, revision: current.revision + 1 }));
+                  updateGallerySettings({ layoutMode: mode });
+                }}
+                className={`p-1.5 rounded-md transition-all shrink-0 ${layoutMode === mode ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'}`}
+                title={mode === 'masonry' ? 'Masonry' : mode === 'grid' ? 'Grid' : 'List'}
+              >
+                {mode === 'masonry' ? <MasonryIcon /> : mode === 'grid' ? <GridIcon /> : <ListIcon />}
+              </button>
+            ))}
             <div className="w-px bg-slate-700 mx-1 my-1 h-4 hidden sm:block shrink-0" />
             <AnimatePresence>
               {showSearch && (

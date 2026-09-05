@@ -15,7 +15,9 @@ No verification result is recorded here yet.
 
 ## Gallery smoothness diagnostic
 
-The live Gallery includes an opt-in frame meter for objective UI smoothness checks. Toggle it with `Ctrl+Alt+P` while the Gallery is open.
+The live Gallery includes an opt-in frame meter for objective UI smoothness checks. Toggle it with `Ctrl+Alt+P` while the Gallery is open. While enabled, it writes JSONL records to `backend/data/logs/gallery-performance.jsonl` so later analysis can use the captured run instead of screenshots.
+
+Each quick media-type or layout click starts a new recording session. Type clicks are named `all`, `images`, `videos`, or `gifs`; a subsequent layout click uses names such as `images-grid` or `images-masonry`. Each session contains start/end records plus periodic samples, and samples mark whether scrolling was active recently so scroll-only performance can be analyzed separately from idle frames.
 
 The meter reports:
 
