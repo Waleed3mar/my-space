@@ -103,12 +103,9 @@ function AppContent() {
         e.preventDefault();
         window.location.reload();
       } else if (e.key === 'Escape') {
-        if (selectedMedia) {
-            e.preventDefault();
-            setSelectedMedia(null);
-        } else {
-            // Let MediaGrid catch this for selection mode clearing
-            window.dispatchEvent(new Event('escape-pressed-global'));
+        if (!selectedMedia) {
+          // Let MediaGrid catch this for selection mode clearing
+          window.dispatchEvent(new Event('escape-pressed-global'));
         }
       }
     };
@@ -121,7 +118,17 @@ function AppContent() {
   const handleDeleteMedia = async (id) => {
       if(!confirm("Delete this file?")) return;
       try {
-          await fetch(`${API_BASE}/api/media/${id}`, { method: 'DELETE' });
+          const response = await fetch(`${API_BASE}/api/media/${id}`, { method: 'DELETE' });
+          if (!response.ok) {
+              let detail = `HTTP ${response.status}`;
+              try {
+                  const body = await response.json();
+                  detail = body.detail || detail;
+              } catch {
+                  // Keep the HTTP status when the error body is not JSON.
+              }
+              throw new Error(detail);
+          }
           setMediaList(prev => prev.filter(m => m.id !== id));
           if(selectedMedia?.id === id) setSelectedMedia(null);
       } catch(error) {

@@ -46,7 +46,7 @@ $items = @(
     @{ Name="multi image container (ICO).ico"; Url="https://raw.githubusercontent.com/imgproxy/test-images/main/ico/multi-png.ico"; Group="Multi-image Container"; Expected="256x256"; Format="ICO" },
     @{ Name="jpeg-xl.experimental.jxl"; Url="https://raw.githubusercontent.com/imgproxy/test-images/main/jxl/jxl.jxl"; Group="Modern Format"; Expected="924x1386"; Format="JXL" },
     @{ Name="HEIF sample 01.heif"; Url="https://raw.githubusercontent.com/imgproxy/test-images/main/heif/heif.heif"; Group="Modern Format"; Expected="640x426"; Format="HEIF" },
-    @{ Name="iOS 26 HEIC — كاميرا.heic"; Url="https://raw.githubusercontent.com/imgproxy/test-images/main/heif/ios26.heic"; Group="Modern Format"; Expected="512x512"; Format="HEIC" }
+    @{ Name="iOS 26 HEIC — كاميرا.heic"; Url="https://raw.githubusercontent.com/imgproxy/test-images/main/heif/ios26.heic"; Group="Modern Format"; Expected="3024x4032"; Format="HEIC" }
 )
 
 function Download-File {
