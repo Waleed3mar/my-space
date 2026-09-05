@@ -21,6 +21,7 @@ export function MediaModal({ media, onClose, onNext, onPrev }) {
         const controller = new AbortController();
         // eslint-disable-next-line react-hooks/set-state-in-effect -- loading begins when the selected media item changes
         setLoadingRelated(true);
+        setRelatedMedia([]);
         fetch(`${API_BASE}/api/media/${media.id}/related`, { signal: controller.signal })
             .then(res => {
                 if (!res.ok) throw new Error(`Related media request failed: HTTP ${res.status}`);
@@ -28,7 +29,10 @@ export function MediaModal({ media, onClose, onNext, onPrev }) {
             })
             .then(data => setRelatedMedia(data))
             .catch(error => {
-                if (error.name !== 'AbortError') console.error(error);
+                if (error.name !== 'AbortError') {
+                    setRelatedMedia([]);
+                    console.error(error);
+                }
             })
             .finally(() => {
                 if (!controller.signal.aborted) setLoadingRelated(false);
@@ -102,7 +106,7 @@ export function MediaModal({ media, onClose, onNext, onPrev }) {
                     <div className={`transition-all duration-500 relative flex flex-col items-center justify-center bg-black ${isFullscreenMedia ? 'absolute inset-0 z-40 w-full h-full' : 'flex-1 p-4 md:w-2/3 lg:w-3/4'}`}>
                         {isVideo ? (
                             <div className="w-full h-full relative group">
-                                <VideoPlayerWithMarkers media={media} srcUrl={videoSrcUrl} viewMode={isFullscreenMedia ? 'expand' : 'fit'} />
+                                <VideoPlayerWithMarkers key={`${media.id}:${media.file_path}`} media={media} srcUrl={videoSrcUrl} viewMode={isFullscreenMedia ? 'expand' : 'fit'} />
                             </div>
                         ) : (
                             <div className="relative w-full h-full flex justify-center items-center group">

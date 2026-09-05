@@ -28,10 +28,17 @@ export function VideoPlayerWithMarkers({ media, srcUrl, viewMode = 'fit' }) {
     const isExpanded = viewMode === 'expand';
 
     useEffect(() => {
-        fetch(`${API_BASE}/api/media/${media.id}/markers`)
-            .then(res => res.json())
+        const controller = new AbortController();
+        fetch(`${API_BASE}/api/media/${media.id}/markers`, { signal: controller.signal })
+            .then(res => {
+                if (!res.ok) throw new Error(`Marker request failed: HTTP ${res.status}`);
+                return res.json();
+            })
             .then(data => setMarkers(data))
-            .catch(console.error);
+            .catch(error => {
+                if (error.name !== 'AbortError') console.error(error);
+            });
+        return () => controller.abort();
     }, [media.id]);
 
     const handleTimeUpdate = (detail) => {
@@ -112,8 +119,9 @@ export function VideoPlayerWithMarkers({ media, srcUrl, viewMode = 'fit' }) {
                     thumbnail_base64: thumbnailBase64
                 })
             });
-            await res.json();
+            if (!res.ok) throw new Error(`Marker creation failed: HTTP ${res.status}`);
             const fetchRes = await fetch(`${API_BASE}/api/media/${media.id}/markers`);
+            if (!fetchRes.ok) throw new Error(`Marker refresh failed: HTTP ${fetchRes.status}`);
             const newData = await fetchRes.json();
             setMarkers(newData);
             setNewMarkerName("");
@@ -124,8 +132,9 @@ export function VideoPlayerWithMarkers({ media, srcUrl, viewMode = 'fit' }) {
 
     const handleDeleteMarker = async (id) => {
         try {
-            await fetch(`${API_BASE}/api/markers/${id}`, { method: 'DELETE' });
-            setMarkers(markers.filter(m => m.id !== id));
+            const res = await fetch(`${API_BASE}/api/markers/${id}`, { method: 'DELETE' });
+            if (!res.ok) throw new Error(`Marker deletion failed: HTTP ${res.status}`);
+            setMarkers(current => current.filter(m => m.id !== id));
         } catch(e) { console.error(e); }
     };
 
@@ -137,7 +146,6 @@ export function VideoPlayerWithMarkers({ media, srcUrl, viewMode = 'fit' }) {
 
     // VTT for chapter markers. The effect owns the browser Blob URL lifecycle.
     const [vttUrl, setVttUrl] = useState("");
-    /* eslint-disable react-hooks/set-state-in-effect -- Blob URLs must be created/revoked as markers change */
     useEffect(() => {
         if (markers.length === 0) { setVttUrl(""); return; }
         let vtt = "WEBVTT\n\n";
@@ -156,7 +164,6 @@ export function VideoPlayerWithMarkers({ media, srcUrl, viewMode = 'fit' }) {
         setVttUrl(url);
         return () => URL.revokeObjectURL(url);
     }, [markers]);
-    /* eslint-enable react-hooks/set-state-in-effect */
 
     const MarkerThumbnail = ({ m }) => {
         const thumbSrc = m.thumbnail_path

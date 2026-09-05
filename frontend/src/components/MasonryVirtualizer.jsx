@@ -43,11 +43,13 @@ export const MasonryVirtualizer = ({ items, cols, gap, renderItem, OVERSCAN = 60
         if (!scroller) return;
 
         let ticking = false;
+        let frameId = null;
         const handleScroll = () => {
              if (!ticking) {
-                 window.requestAnimationFrame(() => {
+                 frameId = window.requestAnimationFrame(() => {
                      setScrollTop(scroller.scrollTop);
                      ticking = false;
+                     frameId = null;
                  });
                  ticking = true;
              }
@@ -55,7 +57,10 @@ export const MasonryVirtualizer = ({ items, cols, gap, renderItem, OVERSCAN = 60
 
         scroller.addEventListener('scroll', handleScroll, { passive: true });
         handleScroll(); // init
-        return () => scroller.removeEventListener('scroll', handleScroll);
+        return () => {
+            scroller.removeEventListener('scroll', handleScroll);
+            if (frameId !== null) window.cancelAnimationFrame(frameId);
+        };
     }, []);
 
     // 3. The Masonry Engine: Calc all X, Y, Width, and Heights
