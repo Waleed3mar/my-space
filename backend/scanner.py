@@ -4,9 +4,13 @@ import subprocess
 import shutil
 import hashlib
 import datetime
+import json
 import re
+import tempfile
 import xml.etree.ElementTree as ET
+from pathlib import Path
 from database import delete_media_asset_record, get_db_connection
+from image_delivery import build_composed_png
 
 # ─── Extensions ───────────────────────────────────────────────────────────────
 IMAGE_EXTENSIONS = {
@@ -26,7 +30,15 @@ _BIN_DIR    = os.path.join(_PROJECT_DIR, 'bin')
 FFMPEG_BIN  = os.path.join(_BIN_DIR, 'ffmpeg.exe')
 FFPROBE_BIN = os.path.join(_BIN_DIR, 'ffprobe.exe')
 
-# Fall back to system PATH if local binaries not found
+# Worktrees live under <project>/.worktrees/<name>, while portable binaries
+# remain in the main project root.
+if not os.path.exists(FFMPEG_BIN) and os.path.basename(os.path.dirname(_PROJECT_DIR)) == '.worktrees':
+    _MAIN_PROJECT_DIR = os.path.dirname(os.path.dirname(_PROJECT_DIR))
+    _MAIN_BIN_DIR = os.path.join(_MAIN_PROJECT_DIR, 'bin')
+    FFMPEG_BIN = os.path.join(_MAIN_BIN_DIR, 'ffmpeg.exe')
+    FFPROBE_BIN = os.path.join(_MAIN_BIN_DIR, 'ffprobe.exe')
+
+# Fall back to system PATH if local binaries are not found.
 if not os.path.exists(FFMPEG_BIN):
     FFMPEG_BIN  = 'ffmpeg'
     FFPROBE_BIN = 'ffprobe'
@@ -125,6 +137,29 @@ def _get_video_resolution(file_path: str) -> str:
     return None
 
 
+def _get_heif_grid_resolution(file_path: str) -> str:
+    """Return the primary composed HEIF/HEIC grid dimensions instead of one tile."""
+    try:
+        result = subprocess.run(
+            [FFPROBE_BIN, '-v', 'error', '-show_stream_groups', '-of', 'json', file_path],
+            capture_output=True, text=True, timeout=15
+        )
+        if result.returncode != 0:
+            return None
+        data = json.loads(result.stdout or '{}')
+        for group in data.get('stream_groups', []):
+            if group.get('type') != 'Tile Grid':
+                continue
+            for component in group.get('components', []):
+                width = component.get('width')
+                height = component.get('height')
+                if isinstance(width, int) and isinstance(height, int) and width > 0 and height > 0:
+                    return f"{width}x{height}"
+    except Exception:
+        pass
+    return None
+
+
 def _get_svg_resolution(file_path: str):
     """Read SVG width/height or viewBox without needing a raster SVG decoder."""
     try:
@@ -159,6 +194,11 @@ def _get_image_resolution(file_path: str):
         svg_resolution = _get_svg_resolution(file_path)
         if svg_resolution:
             return svg_resolution
+
+    if ext in {'.heic', '.heif'}:
+        grid_resolution = _get_heif_grid_resolution(file_path)
+        if grid_resolution:
+            return grid_resolution
 
     try:
         from PIL import Image as _Pil
@@ -235,19 +275,28 @@ def generate_image_thumbnail(file_path: str, output_path: str,
     except Exception:
         pass
 
+    decoded_path = None
     try:
-        result = subprocess.run(
-            [
-                FFMPEG_BIN, '-y', '-v', 'error', '-i', file_path,
-                '-map', '0:0', '-frames:v', '1',
-                '-vf', f'scale={max_size}:{max_size}:force_original_aspect_ratio=decrease',
-                output_path,
-            ],
-            capture_output=True, timeout=60
-        )
-        return result.returncode == 0 and os.path.exists(output_path)
+        from PIL import Image as PilImage
+        output_dir = os.path.dirname(os.path.abspath(output_path))
+        os.makedirs(output_dir, exist_ok=True)
+        fd, decoded_path = tempfile.mkstemp(prefix='myspace-thumb-', suffix='.png', dir=output_dir)
+        os.close(fd)
+        build_composed_png(Path(file_path), Path(decoded_path), Path(FFMPEG_BIN))
+        with PilImage.open(decoded_path) as img:
+            if img.mode not in ("RGB", "RGBA"):
+                img = img.convert("RGB")
+            img.thumbnail((max_size, max_size), PilImage.LANCZOS)
+            img.save(output_path, 'WebP', quality=85, method=4)
+        return os.path.exists(output_path)
     except Exception:
         return False
+    finally:
+        if decoded_path:
+            try:
+                os.remove(decoded_path)
+            except OSError:
+                pass
 
 
 # ─── Video Preview (FFmpeg clip concat) ───────────────────────────────────────

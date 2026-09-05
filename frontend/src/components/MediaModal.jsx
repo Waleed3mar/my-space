@@ -18,23 +18,45 @@ export function MediaModal({ media, onClose, onNext, onPrev }) {
 
     useEffect(() => {
         if (!media) return;
+        const controller = new AbortController();
         // eslint-disable-next-line react-hooks/set-state-in-effect -- loading begins when the selected media item changes
         setLoadingRelated(true);
-        fetch(`${API_BASE}/api/media/${media.id}/related`)
-            .then(res => res.json())
+        fetch(`${API_BASE}/api/media/${media.id}/related`, { signal: controller.signal })
+            .then(res => {
+                if (!res.ok) throw new Error(`Related media request failed: HTTP ${res.status}`);
+                return res.json();
+            })
             .then(data => setRelatedMedia(data))
-            .catch(console.error)
-            .finally(() => setLoadingRelated(false));
+            .catch(error => {
+                if (error.name !== 'AbortError') console.error(error);
+            })
+            .finally(() => {
+                if (!controller.signal.aborted) setLoadingRelated(false);
+            });
+        return () => controller.abort();
     }, [media]);
 
     useEffect(() => {
         const onKey = (e) => {
             if (e.key === 'Escape') {
+                e.preventDefault();
                 if (isFullscreenMedia) setIsFullscreenMedia(false);
                 else onClose();
+                return;
             }
-            if (e.key === 'ArrowRight' && !isFullscreenMedia) onNext();
-            if (e.key === 'ArrowLeft' && !isFullscreenMedia) onPrev();
+            const target = e.target;
+            const isEditing = target instanceof HTMLElement && (
+                target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)
+            );
+            if (isEditing || isFullscreenMedia) return;
+            if (e.key === 'ArrowRight') {
+                e.preventDefault();
+                onNext();
+            }
+            if (e.key === 'ArrowLeft') {
+                e.preventDefault();
+                onPrev();
+            }
         };
         window.addEventListener('keydown', onKey);
         return () => window.removeEventListener('keydown', onKey);
@@ -43,7 +65,8 @@ export function MediaModal({ media, onClose, onNext, onPrev }) {
     if (!media) return null;
 
     const isVideo = media.file_type === 'video' || media.file_path.match(/\.(mp4|mkv|webm|avi|mov)$/i);
-    const srcUrl = `${API_BASE}/api/serve?filepath=${encodeURIComponent(media.file_path)}`;
+    const videoSrcUrl = `${API_BASE}/api/serve?filepath=${encodeURIComponent(media.file_path)}`;
+    const imageSrcUrl = `${API_BASE}/api/media/${media.id}/image`;
 
     const tags = (() => {
         try { return Array.isArray(media.tags) ? media.tags : JSON.parse(media.tags || '[]'); } catch { return []; }
@@ -79,11 +102,11 @@ export function MediaModal({ media, onClose, onNext, onPrev }) {
                     <div className={`transition-all duration-500 relative flex flex-col items-center justify-center bg-black ${isFullscreenMedia ? 'absolute inset-0 z-40 w-full h-full' : 'flex-1 p-4 md:w-2/3 lg:w-3/4'}`}>
                         {isVideo ? (
                             <div className="w-full h-full relative group">
-                                <VideoPlayerWithMarkers media={media} srcUrl={srcUrl} viewMode={isFullscreenMedia ? 'expand' : 'fit'} />
+                                <VideoPlayerWithMarkers media={media} srcUrl={videoSrcUrl} viewMode={isFullscreenMedia ? 'expand' : 'fit'} />
                             </div>
                         ) : (
                             <div className="relative w-full h-full flex justify-center items-center group">
-                                <img src={srcUrl} className={`object-contain max-w-full max-h-full shadow-2xl transition-all ${isFullscreenMedia ? 'w-full h-full object-cover' : 'rounded-2xl'}`} alt={media.file_name} />
+                                <img src={imageSrcUrl} className={`object-contain max-w-full max-h-full shadow-2xl transition-all ${isFullscreenMedia ? 'w-full h-full' : 'rounded-2xl'}`} alt={media.file_name} />
                                 {!isFullscreenMedia && (
                                     <button onClick={() => setIsFullscreenMedia(true)} className="absolute top-4 right-4 bg-black/60 p-2 rounded-lg text-white opacity-0 group-hover:opacity-100 transition-opacity backdrop-blur-md border border-white/20">
                                         <MaximizeIcon />
@@ -176,9 +199,9 @@ export function MediaModal({ media, onClose, onNext, onPrev }) {
                             relatedMedia.map(m => (
                                 <div key={m.id} onClick={() => { /* User could click and trigger a sub-view in the future */ }} className="h-full aspect-video flex-shrink-0 rounded-xl overflow-hidden cursor-pointer relative group border border-slate-800/50 hover:border-pink-500/50 transition-colors">
                                     {m.file_type === 'video' ? (
-                                        <img src={`${API_BASE}/api/thumbnail/${m.id}`} className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" />
+                                        <img src={`${API_BASE}/api/thumbnail/${m.id}`} alt={m.file_name} className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" />
                                     ) : (
-                                        <img src={`${API_BASE}/api/serve?filepath=${encodeURIComponent(m.file_path)}`} className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" />
+                                        <img src={`${API_BASE}/api/media/${m.id}/image`} alt={m.file_name} className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" />
                                     )}
                                     <div className="absolute inset-x-0 bottom-0 p-2 bg-gradient-to-t from-black/80 to-transparent">
                                         <div className="text-[10px] text-white truncate max-w-[120px] font-bold">{m.file_name}</div>

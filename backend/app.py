@@ -13,6 +13,7 @@ import tkinter as tk
 from tkinter import filedialog
 import sqlite3
 from database import delete_media_asset_record, init_db, get_db_connection
+from image_delivery import deliver_image
 from scanner import (
     run_global_scan, run_generate_image_thumbnails, run_generate_video_previews,
     _get_file_metadata, _parse_resolution, generate_image_thumbnail,
@@ -697,6 +698,14 @@ def serve_thumbnail(media_id: int):
     except Exception as e:
         print(f"[Thumbnail ERR] id={media_id} path={file_path} err={e}")
         raise HTTPException(status_code=500, detail=f"Thumbnail generation failed: {e}")
+
+
+@app.get("/api/media/{media_id}/image")
+def serve_browser_image(media_id: int):
+    """Serve original browser-native images or a cached full-resolution PNG derivative."""
+    return deliver_image(media_id)
+
+
 @app.get("/api/serve_by_id/{media_id}")
 def serve_by_id(media_id: int):
     conn = get_db_connection()
