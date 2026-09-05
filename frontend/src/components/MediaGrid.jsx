@@ -657,11 +657,12 @@ const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, onDelete, enableAni
               break;
           case 'move_album':
               try {
-                  await fetch(`${API_BASE}/api/media/${asset.id}/album`, {
+                  const res = await fetch(`${API_BASE}/api/media/${asset.id}/album`, {
                       method: 'PUT',
                       headers: { 'Content-Type': 'application/json' },
                       body: JSON.stringify({ album_name: payload })
                   });
+                  if (!res.ok) throw new Error(`Album update failed: HTTP ${res.status}`);
                   window.dispatchEvent(new Event('media-needs-refresh'));
               } catch(e) { console.error("Album update failed", e); }
               break;
@@ -689,11 +690,12 @@ const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, onDelete, enableAni
                   },
                   onSubmit: async (selectedTags) => {
                       try {
-                          await fetch(`${API_BASE}/api/media/${asset.id}/tags`, {
+                          const res = await fetch(`${API_BASE}/api/media/${asset.id}/tags`, {
                               method: 'PUT',
                               headers: { 'Content-Type': 'application/json' },
                               body: JSON.stringify({ tags: selectedTags })
                           });
+                          if (!res.ok) throw new Error(`Tag update failed: HTTP ${res.status}`);
                           window.dispatchEvent(new Event('media-needs-refresh'));
                       } catch (e) { console.error("Tag update failed", e); }
                   }
@@ -710,11 +712,12 @@ const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, onDelete, enableAni
                   initialSelected: asset.album ? [asset.album] : [],
                   onSubmit: async (albumName) => {
                       try {
-                          await fetch(`${API_BASE}/api/media/${asset.id}/album`, {
+                          const res = await fetch(`${API_BASE}/api/media/${asset.id}/album`, {
                               method: 'PUT',
                               headers: { 'Content-Type': 'application/json' },
                               body: JSON.stringify({ album_name: albumName })
                           });
+                          if (!res.ok) throw new Error(`Album update failed: HTTP ${res.status}`);
                           window.dispatchEvent(new Event('media-needs-refresh'));
                       } catch(e) { console.error("Album update failed", e); }
                   }
@@ -773,7 +776,7 @@ const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, onDelete, enableAni
   const toggleAssetTag = async (asset, tagString) => {
       let currentTags = [];
       try { 
-          currentTags = JSON.parse(asset.tags || '[]'); 
+          currentTags = Array.isArray(asset.tags) ? asset.tags : JSON.parse(asset.tags || '[]');
       } catch(e) {
           console.warn("Could not parse tags", e);
       }
@@ -781,11 +784,12 @@ const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, onDelete, enableAni
                       ? currentTags.filter(t => t !== tagString)
                       : [...currentTags, tagString];
       try {
-          await fetch(`${API_BASE}/api/media/${asset.id}/tags`, {
+          const res = await fetch(`${API_BASE}/api/media/${asset.id}/tags`, {
               method: 'PUT',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ tags: newTags })
           });
+          if (!res.ok) throw new Error(`Tag update failed: HTTP ${res.status}`);
           window.dispatchEvent(new Event('media-needs-refresh'));
       } catch (e) { console.error("Tag update failed", e); }
   };
