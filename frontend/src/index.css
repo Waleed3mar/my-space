@@ -150,6 +150,17 @@ body {
   -webkit-backdrop-filter: blur(var(--t-blur-panel)) !important;
 }
 
+/* Media cards are numerous and scroll continuously. Keep the translucent glass
+   surface at rest, and pay the real backdrop-blur cost only for the active card. */
+[data-theme="apple_glass"] [data-media-card] {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+[data-theme="apple_glass"] [data-media-card]:hover {
+  backdrop-filter: blur(var(--t-blur-panel)) saturate(180%) !important;
+  -webkit-backdrop-filter: blur(var(--t-blur-panel)) saturate(180%) !important;
+}
+
 /* Borders */
 [data-theme="apple_glass"] .border-slate-700,
 [data-theme="apple_glass"] .border-slate-700\/50,

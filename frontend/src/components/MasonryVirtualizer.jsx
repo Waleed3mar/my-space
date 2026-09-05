@@ -5,7 +5,7 @@ import React, { useState, useMemo, useEffect, useRef } from 'react';
  * By strictly rendering ONLY the DOM nodes within the viewport buffer, this achieves
  * 60fps scrolling even with >100,000 items in the data array.
  */
-export const MasonryVirtualizer = ({ items, cols, gap, renderItem, OVERSCAN = 600 }) => {
+export const MasonryVirtualizer = ({ items, cols, gap, renderItem, OVERSCAN = 240 }) => {
     // Container references
     const containerRef = useRef(null);
     const scrollRef = useRef(null);
@@ -169,10 +169,10 @@ export const MasonryVirtualizer = ({ items, cols, gap, renderItem, OVERSCAN = 60
                         key={item.id}
                         className="absolute top-0 left-0 transition-none"
                         style={{
-                             transform: `translate3d(${x}px, ${y}px, 0)`,
+                             left: `${x}px`,
+                             top: `${y}px`,
                              width: `${width}px`,
-                             height: `${height}px`,
-                             willChange: 'transform'
+                             height: `${height}px`
                         }}
                     >
                          {!hasDims && (

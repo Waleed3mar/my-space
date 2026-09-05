@@ -79,6 +79,7 @@ const MemoizedAssetCard = React.memo(({
     showMediaName,
     selectionMode,
     enableAnimations,
+    enableSharedLayout,
     gallerySettings,
     onAssetClick,
     onMouseDown,
@@ -91,6 +92,24 @@ const MemoizedAssetCard = React.memo(({
     const [isHovered, setIsHovered] = useState(false);
     const [isHoveredVideo, setIsHoveredVideo] = useState(false);
     const [useFullVideoFallback, setUseFullVideoFallback] = useState(false);
+    const CardRoot = enableSharedLayout ? motion.div : 'div';
+    const PreviewVideo = enableAnimations ? motion.video : 'video';
+    const HoverBar = enableAnimations ? motion.div : 'div';
+    const HoverPresence = enableAnimations ? AnimatePresence : React.Fragment;
+    const cardMotionProps = enableSharedLayout ? {
+        layoutId: `media-${asset.id}`,
+    } : {};
+    const previewMotionProps = enableAnimations ? {
+        initial: { opacity: 0 },
+        animate: { opacity: 1 },
+        transition: { duration: 0.2 },
+    } : {};
+    const hoverBarMotionProps = enableAnimations ? {
+        initial: { y: '-100%', opacity: 0, scale: 0.95 },
+        animate: { y: '100%', opacity: 1, scale: 1 },
+        exit: { y: '-100%', opacity: 0, scale: 0.95 },
+        transition: { type: 'spring', stiffness: 400, damping: 30 },
+    } : {};
     let fullVideoSrc = `${API_BASE}/api/serve?filepath=${encodeURIComponent(asset.file_path)}`;
     if (asset.file_path.toLowerCase().endsWith('.mkv')) fullVideoSrc += '&ext=.mp4';
     const previewVideoSrc = `${API_BASE}/api/preview/${asset.id}`;
@@ -133,14 +152,10 @@ const MemoizedAssetCard = React.memo(({
     }, []);
 
     return (
-        <motion.div
+        <CardRoot
             key={asset.id}
             data-media-card
-            layoutId={enableAnimations ? `media-${asset.id}` : undefined}
-            initial={enableAnimations ? { opacity: 0, scale: 0.95 } : false}
-            animate={enableAnimations ? { opacity: 1, scale: 1 } : undefined}
-            exit={enableAnimations ? { opacity: 0, scale: 0.95 } : undefined}
-            transition={enableAnimations ? { type: 'spring', stiffness: 300, damping: 25 } : { duration: 0 }}
+            {...cardMotionProps}
             onAuxClick={(e) => onAssetClick(e, asset)}
             onClick={(e) => onAssetClick(e, asset)}
             onMouseDown={(e) => onMouseDown(e, asset)}
@@ -158,7 +173,7 @@ const MemoizedAssetCard = React.memo(({
                 e.stopPropagation(); 
                 onContextMenu(e, asset); 
             }}
-            className={`bg-slate-800/80 backdrop-blur-sm border-2 group relative cursor-pointer shadow-lg transition-all ${
+            className={`bg-slate-800/80 border-2 group relative cursor-pointer shadow-md ${enableAnimations ? 'transition-[border-color,box-shadow,opacity,transform] duration-200' : ''} ${
                 isList ? 'flex flex-row h-24 items-center gap-4 overflow-hidden' : 'flex flex-col h-max w-full overflow-visible'
             } ${isHovered ? 'shadow-2xl' : ''} ${isSelected ? 'border-indigo-500 ring-4 ring-indigo-500/20 shadow-indigo-500/40 opacity-100' : selectionMode ? 'border-slate-500/50 hover:border-slate-400' : 'border-slate-700/60 hover:shadow-indigo-500/20 hover:border-indigo-500/50'} ${selectionMode && !isSelected ? 'opacity-60 scale-95 hover:opacity-100 hover:scale-[0.98]' : ''}`}
             style={{ 
@@ -203,56 +218,47 @@ const MemoizedAssetCard = React.memo(({
                         ))}
                     </div>
                 )}
-                <div style={{ transform: `scale(${zoom / 100})`, width: '100%', height: '100%' }} className="transition-transform duration-300 flex items-center justify-center">
-                    <AnimatePresence mode="wait">
-                        {isVideo && isHoveredVideo ? (
-                            <motion.video
-                                key="video"
-                                initial={{ opacity: 0 }}
-                                animate={{ opacity: 1 }}
-                                exit={{ opacity: 0 }}
-                                transition={{ duration: 0.25 }}
-                                src={videoSrc}
-                                autoPlay
-                                muted
-                                loop
-                                playsInline
-                                onError={handleVideoError}
-                                className={`block w-full object-cover bg-slate-900 ${!selectionMode ? 'scale-110' : ''} ${isBlurred ? 'blur-[16px] grayscale brightness-50' : ''}`}
-                                style={{ 
-                                    height: layoutMode === 'masonry' ? 'auto' : '100%', 
-                                    aspectRatio: layoutMode === 'masonry' ? 'auto' : 'unset',
-                                    borderRadius: Math.max(0, mediaBorderRadius - itemPadding) + 'px' 
-                                }}
-                            />
-                        ) : (
-                            <motion.img 
-                                key="thumb"
-                                initial={{ opacity: 0 }}
-                                animate={{ opacity: 1 }}
-                                exit={{ opacity: 0 }}
-                                transition={{ duration: 0.2 }}
-                                src={`${API_BASE}/api/thumbnail/${asset.id}`}
-                                alt={asset.file_name}
-                                draggable={false}
-                                className={`block w-full transition-all duration-500 object-cover bg-slate-900 ${!selectionMode ? (isVideo ? '' : 'hover:scale-110') : ''} ${isBlurred ? 'blur-[16px] grayscale brightness-50' : ''}`}
-                                style={{ 
-                                    height: layoutMode === 'masonry' ? 'auto' : '100%', 
-                                    width: '100%',
-                                    minHeight: layoutMode === 'masonry' ? '120px' : 'auto', 
-                                    borderRadius: Math.max(0, mediaBorderRadius - itemPadding) + 'px' 
-                                }}
-                                loading="lazy"
-                                decoding="async"
-                                onError={(e) => {
-                                    e.target.onerror = null;
-                                    const ext = asset.file_name.split('.').pop().toUpperCase();
-                                    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="400" height="225" viewBox="0 0 400 225" fill="#0f172a"><rect width="400" height="225" fill="#0f172a"/><path d="M170 80 L250 112.5 L170 145 Z" fill="#4f46e5"/><text x="200" y="180" font-family="sans-serif" font-weight="bold" font-size="20" fill="#94a3b8" text-anchor="middle">${ext} FILE</text></svg>`;
-                                    e.target.src = `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
-                                }}
-                            />
-                        )}
-                    </AnimatePresence>
+                <div style={{ transform: `scale(${zoom / 100})`, width: '100%', height: '100%' }} className={`${enableAnimations ? 'transition-transform duration-300' : ''} flex items-center justify-center`}>
+                    {isVideo && isHoveredVideo ? (
+                        <PreviewVideo
+                            key="video"
+                            {...previewMotionProps}
+                            src={videoSrc}
+                            autoPlay
+                            muted
+                            loop
+                            playsInline
+                            onError={handleVideoError}
+                            className={`block w-full object-cover bg-slate-900 ${!selectionMode ? 'scale-110' : ''} ${isBlurred ? 'blur-[16px] grayscale brightness-50' : ''}`}
+                            style={{
+                                height: layoutMode === 'masonry' ? 'auto' : '100%',
+                                aspectRatio: layoutMode === 'masonry' ? 'auto' : 'unset',
+                                borderRadius: Math.max(0, mediaBorderRadius - itemPadding) + 'px'
+                            }}
+                        />
+                    ) : (
+                        <img
+                            key="thumb"
+                            src={`${API_BASE}/api/thumbnail/${asset.id}`}
+                            alt={asset.file_name}
+                            draggable={false}
+                            className={`block w-full object-cover bg-slate-900 ${enableAnimations ? 'transition-transform duration-300' : ''} ${enableAnimations && !selectionMode ? (isVideo ? '' : 'hover:scale-110') : ''} ${isBlurred ? 'blur-[16px] grayscale brightness-50' : ''}`}
+                            style={{
+                                height: layoutMode === 'masonry' ? 'auto' : '100%',
+                                width: '100%',
+                                minHeight: layoutMode === 'masonry' ? '120px' : 'auto',
+                                borderRadius: Math.max(0, mediaBorderRadius - itemPadding) + 'px'
+                            }}
+                            loading="lazy"
+                            decoding="async"
+                            onError={(e) => {
+                                e.target.onerror = null;
+                                const ext = asset.file_name.split('.').pop().toUpperCase();
+                                const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="400" height="225" viewBox="0 0 400 225" fill="#0f172a"><rect width="400" height="225" fill="#0f172a"/><path d="M170 80 L250 112.5 L170 145 Z" fill="#4f46e5"/><text x="200" y="180" font-family="sans-serif" font-weight="bold" font-size="20" fill="#94a3b8" text-anchor="middle">${ext} FILE</text></svg>`;
+                                e.target.src = `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+                            }}
+                        />
+                    )}
                 </div>
             </div>
 
@@ -292,13 +298,11 @@ const MemoizedAssetCard = React.memo(({
             )}
 
             {/* Hover Floating Bottom Bar */}
-            <AnimatePresence>
+            <HoverPresence>
                 {isHovered && !isList && (
-                    <motion.div
-                        initial={{ y: '-100%', opacity: 0, scale: 0.95 }}
-                        animate={{ y: '100%', opacity: 1, scale: 1 }}
-                        exit={{ y: '-100%', opacity: 0, scale: 0.95 }}
-                        transition={{ type: 'spring', stiffness: 400, damping: 30 }}
+                    <HoverBar
+                        {...hoverBarMotionProps}
+                        style={enableAnimations ? undefined : { transform: 'translateY(100%)' }}
                         className="absolute bottom-0 left-0 right-0 py-1 px-3 z-[5] bg-slate-900/95 backdrop-blur-2xl border border-slate-700/50 rounded-b-xl shadow-2xl flex items-center justify-center gap-3 pointer-events-none"
                     >
                         <div className="flex items-center gap-1.5 group/stat">
@@ -333,10 +337,10 @@ const MemoizedAssetCard = React.memo(({
                                 </div>
                             </>
                         )}
-                    </motion.div>
+                    </HoverBar>
                 )}
-            </AnimatePresence>
-        </motion.div>
+            </HoverPresence>
+        </CardRoot>
     );
 }, (prevProps, nextProps) => {
     return (
@@ -352,6 +356,7 @@ const MemoizedAssetCard = React.memo(({
         prevProps.showMediaName === nextProps.showMediaName &&
         prevProps.selectionMode === nextProps.selectionMode &&
         prevProps.enableAnimations === nextProps.enableAnimations &&
+        prevProps.enableSharedLayout === nextProps.enableSharedLayout &&
         prevProps.gallerySettings.hoverQuality === nextProps.gallerySettings.hoverQuality &&
         prevProps.asset.file_name === nextProps.asset.file_name &&
         prevProps.asset.id === nextProps.asset.id &&
@@ -942,6 +947,7 @@ const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, onDelete, enableAni
               showMediaName={showMediaName}
               selectionMode={selectionMode}
               enableAnimations={enableAnimations}
+              enableSharedLayout={enableAnimations && isViewerOpen}
               gallerySettings={gallerySettings}
               onAssetClick={handleAssetClick}
               onMouseDown={handleMouseDown}
@@ -951,7 +957,7 @@ const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, onDelete, enableAni
       );
   }, [selectedAssets, renamingAssetId, renameValue, layoutMode, zoom, itemPadding,
       mediaBorderRadius, hoverAutoplay, isBlurred, showMediaName, selectionMode,
-      enableAnimations, handleMouseEnter, handleAssetClick, handleMouseDown, handleContextMenu, gallerySettings, handleRenameSubmit]);
+      enableAnimations, isViewerOpen, handleMouseEnter, handleAssetClick, handleMouseDown, handleContextMenu, gallerySettings, handleRenameSubmit]);
 
   return (
     <div className="w-full h-full flex flex-col relative px-0">
