@@ -1,0 +1,18 @@
+{
+  "name": "electron-react-python-hybrid",
+  "version": "1.0.0",
+  "description": "Hybrid desktop application boilerplate",
+  "main": "electron_app/main.js",
+  "scripts": {
+    "start": "concurrently \"npm run start:frontend\" \"npm run start:electron\"",
+    "start:frontend": "npm run dev --prefix frontend",
+    "start:electron": "wait-on tcp:5173 && electron .",
+    "install:all": "npm install && cd frontend && npm install && cd ..",
+    "python:install": "pip install -r backend/requirements.txt"
+  },
+  "devDependencies": {
+    "concurrently": "^8.2.0",
+    "electron": "^28.0.0",
+    "wait-on": "^7.0.0"
+  }
+}

@@ -1,0 +1,34 @@
+{
+  "manifest_version": 3,
+  "name": "My Space Integrator",
+  "version": "2.0.0",
+  "description": "Smart Image Downloader & My Space App Integrator",
+  "permissions": [
+    "storage",
+    "activeTab",
+    "scripting",
+    "downloads"
+  ],
+  "host_permissions": [
+    "<all_urls>",
+    "http://127.0.0.1:8000/*",
+    "http://localhost:8000/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "css": ["content.css"],
+      "js": ["content.js"],
+      "run_at": "document_end",
+      "all_frames": true
+    }
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "My Space Integrator"
+  },
+  "options_page": "options.html"
+}

@@ -1,0 +1,290 @@
+import sqlite3
+import os
+
+_BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DB_NAME = os.path.abspath(
+    os.environ.get("MY_SPACE_DB_PATH", os.path.join(_BASE_DIR, "media.db"))
+)
+
+def get_db_connection():
+    conn = sqlite3.connect(DB_NAME, timeout=15)
+    conn.row_factory = sqlite3.Row
+    # SQLite does not enforce declared foreign keys unless enabled per connection.
+    # Keep this on for every API/scanner connection so link tables cannot silently
+    # accumulate orphan rows.
+    conn.execute("PRAGMA foreign_keys=ON;")
+    # Enable WAL mode for high-concurrency access
+    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA busy_timeout=15000;")
+    return conn
+
+
+def delete_media_asset_record(conn, asset_id: int):
+    """Delete one media row and all relationships that point at it.
+
+    Several legacy tables were created without ON DELETE CASCADE, so this helper
+    keeps deletion behavior consistent now that foreign-key enforcement is on.
+    The caller owns commit/rollback.
+    """
+    conn.execute("UPDATE characters SET avatar_id = NULL WHERE avatar_id = ?", (asset_id,))
+    conn.execute("UPDATE characters SET secondary_id = NULL WHERE secondary_id = ?", (asset_id,))
+    conn.execute("UPDATE characters SET banner_id = NULL WHERE banner_id = ?", (asset_id,))
+    conn.execute("UPDATE tags SET avatar_id = NULL WHERE avatar_id = ?", (asset_id,))
+    conn.execute("DELETE FROM media_tags WHERE media_id = ?", (asset_id,))
+    conn.execute("DELETE FROM character_media WHERE media_asset_id = ?", (asset_id,))
+    conn.execute("DELETE FROM video_markers WHERE media_id = ?", (asset_id,))
+    conn.execute("DELETE FROM media_movies WHERE media_id = ?", (asset_id,))
+    conn.execute("DELETE FROM media_assets WHERE id = ?", (asset_id,))
+
+def init_db():
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS media_assets (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            file_path TEXT UNIQUE NOT NULL,
+            file_type TEXT NOT NULL,
+            file_name TEXT NOT NULL,
+            source_domain TEXT,
+            tags TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    ''')
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS installed_mods (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            mod_name TEXT NOT NULL,
+            game_name TEXT NOT NULL,
+            mod_type TEXT,
+            install_path TEXT,
+            installed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    ''')
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS ai_sessions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title TEXT,
+            prompt TEXT,
+            negative_prompt TEXT,
+            seed TEXT,
+            generator_url TEXT,
+            notes TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    ''')
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS ai_session_images (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id INTEGER,
+            file_path TEXT NOT NULL,
+            metadata TEXT,
+            FOREIGN KEY(session_id) REFERENCES ai_sessions(id)
+        )
+    ''')
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS automation_rules (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            scope TEXT DEFAULT 'Global',
+            conditions TEXT,
+            actions TEXT,
+            active BOOLEAN DEFAULT 1,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    ''')
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS settings (
+            key TEXT PRIMARY KEY,
+            value TEXT
+        )
+    ''')
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS global_settings (
+            key TEXT PRIMARY KEY,
+            value TEXT
+        )
+    ''')
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS saved_filters (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT UNIQUE,
+            filter_data TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    ''')
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS characters (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            age TEXT,
+            nationality TEXT,
+            gender TEXT,
+            race TEXT,
+            avatar_id INTEGER,
+            secondary_id INTEGER,
+            banner_id INTEGER,
+            rating INTEGER DEFAULT 0,
+            custom_fields TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY(avatar_id) REFERENCES media_assets(id),
+            FOREIGN KEY(secondary_id) REFERENCES media_assets(id),
+            FOREIGN KEY(banner_id) REFERENCES media_assets(id)
+        )
+    ''')
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS character_media (
+            character_id INTEGER,
+            media_asset_id INTEGER,
+            PRIMARY KEY (character_id, media_asset_id),
+            FOREIGN KEY(character_id) REFERENCES characters(id),
+            FOREIGN KEY(media_asset_id) REFERENCES media_assets(id)
+        )
+    ''')
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS tags (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT UNIQUE NOT NULL,
+            is_active BOOLEAN DEFAULT 1,
+            avatar_id INTEGER,
+            aliases TEXT, -- JSON array of strings
+            parent_id INTEGER,
+            FOREIGN KEY(avatar_id) REFERENCES media_assets(id),
+            FOREIGN KEY(parent_id) REFERENCES tags(id)
+        )
+    ''')
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS albums (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT UNIQUE NOT NULL,
+            is_active BOOLEAN DEFAULT 1
+        )
+    ''')
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS scan_locations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            path TEXT UNIQUE NOT NULL,
+            is_active BOOLEAN DEFAULT 1,
+            images_enabled BOOLEAN DEFAULT 1,
+            videos_enabled BOOLEAN DEFAULT 1,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    ''')
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS video_markers (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            media_id INTEGER NOT NULL,
+            title TEXT NOT NULL DEFAULT 'Marker',
+            start_time REAL NOT NULL DEFAULT 0,
+            end_time REAL,
+            thumbnail_path TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY(media_id) REFERENCES media_assets(id) ON DELETE CASCADE
+        )
+    ''')
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS movies (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            url TEXT UNIQUE NOT NULL,
+            domain TEXT,
+            title TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    ''')
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS media_movies (
+            media_id INTEGER,
+            movie_id INTEGER,
+            PRIMARY KEY (media_id, movie_id),
+            FOREIGN KEY(media_id) REFERENCES media_assets(id) ON DELETE CASCADE,
+            FOREIGN KEY(movie_id) REFERENCES movies(id) ON DELETE CASCADE
+        )
+    ''')
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS download_history (
+            hash_id TEXT PRIMARY KEY,
+            url TEXT,
+            start_time TEXT,
+            end_time TEXT,
+            tag TEXT,
+            status TEXT DEFAULT 'pending',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    ''')
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS media_tags (
+            media_id INTEGER,
+            tag_id INTEGER,
+            PRIMARY KEY (media_id, tag_id),
+            FOREIGN KEY(media_id) REFERENCES media_assets(id),
+            FOREIGN KEY(tag_id) REFERENCES tags(id)
+        )
+    ''')
+    
+    # Migration for file_hash deduplication
+    try:
+        cursor.execute('ALTER TABLE ai_session_images ADD COLUMN file_hash TEXT')
+    except sqlite3.OperationalError:
+        pass # Column already exists or error
+    # Migration for source_domain and tags
+    try:
+        cursor.execute('ALTER TABLE media_assets ADD COLUMN source_domain TEXT')
+    except sqlite3.OperationalError:
+        pass
+    try:
+        cursor.execute('ALTER TABLE media_assets ADD COLUMN tags TEXT')
+    except sqlite3.OperationalError:
+        pass
+    try:
+        cursor.execute('ALTER TABLE media_assets ADD COLUMN album TEXT')
+    except sqlite3.OperationalError:
+        pass
+    try:
+        cursor.execute('ALTER TABLE media_assets ADD COLUMN is_favorite BOOLEAN DEFAULT 0')
+    except sqlite3.OperationalError:
+        pass
+    try:
+        cursor.execute('ALTER TABLE media_assets ADD COLUMN is_hidden BOOLEAN DEFAULT 0')
+    except sqlite3.OperationalError:
+        pass
+    try:
+        cursor.execute('ALTER TABLE media_assets ADD COLUMN album_id INTEGER REFERENCES albums(id)')
+    except sqlite3.OperationalError:
+        pass
+    cursor.execute("PRAGMA table_info(scan_locations)")
+    scan_location_columns = {row[1] for row in cursor.fetchall()}
+    if 'created_at' not in scan_location_columns:
+        cursor.execute('ALTER TABLE scan_locations ADD COLUMN created_at TIMESTAMP')
+    cursor.execute(
+        'UPDATE scan_locations SET created_at = CURRENT_TIMESTAMP WHERE created_at IS NULL'
+    )
+    try:
+        cursor.execute('ALTER TABLE characters ADD COLUMN alias TEXT')
+    except sqlite3.OperationalError:
+        pass
+    for col_def in [
+        'ALTER TABLE media_assets ADD COLUMN size INTEGER DEFAULT 0',
+        'ALTER TABLE media_assets ADD COLUMN resolution TEXT',
+        'ALTER TABLE media_assets ADD COLUMN width INTEGER',
+        'ALTER TABLE media_assets ADD COLUMN height INTEGER',
+        'ALTER TABLE media_assets ADD COLUMN duration REAL DEFAULT 0',
+        'ALTER TABLE media_assets ADD COLUMN date_modified TIMESTAMP',
+        'ALTER TABLE media_assets ADD COLUMN rating INTEGER DEFAULT 0',
+        'ALTER TABLE media_assets ADD COLUMN custom_fields TEXT DEFAULT \'{}\'',
+        'ALTER TABLE video_markers ADD COLUMN thumbnail_path TEXT',
+        
+        # Ensure characters have missing fields
+        'ALTER TABLE characters ADD COLUMN bio TEXT',
+        'ALTER TABLE characters ADD COLUMN tags TEXT',
+        'ALTER TABLE characters ADD COLUMN root_folder TEXT',
+        'ALTER TABLE tags ADD COLUMN avatar_id INTEGER',
+        'ALTER TABLE tags ADD COLUMN aliases TEXT',
+        'ALTER TABLE tags ADD COLUMN parent_id INTEGER',
+    ]:
+        try:
+            cursor.execute(col_def)
+        except sqlite3.OperationalError:
+            pass
+
+    # Use generic generic storage for JSON in SQLite TEXT columns
+    conn.commit()
+    conn.close()

@@ -1,0 +1,119 @@
+import json
+import os
+import shutil
+import tempfile
+import patoolib
+from database import get_db_connection
+
+RULES_FILE = "rules.json"
+
+def load_rules():
+    if not os.path.exists(RULES_FILE):
+        return {}
+    try:
+        with open(RULES_FILE, 'r') as f:
+            return json.load(f)
+    except Exception as e:
+        print(f"Error loading rules: {e}")
+        return {}
+
+def process_mod_file(file_path, game_name):
+    rules = load_rules()
+    games = rules.get("games", {})
+    
+    if game_name not in games:
+        raise ValueError(f"Game '{game_name}' not configured in rules.")
+    
+    print(f"Processing {file_path} for {game_name}...")
+    
+    game_config = games[game_name]
+    game_root = game_config.get("root_path")
+    
+    # Create temp dir for extraction
+    temp_dir = tempfile.mkdtemp()
+    installed_type = "Unknown"
+    final_destination = ""
+    mod_name = os.path.basename(file_path)
+    
+    try:
+        # Extract archive
+        print(f"Extracting to {temp_dir}...")
+        patoolib.extract_archive(file_path, outdir=temp_dir)
+        
+        # Analyze and Match Rules
+        matched_rule = None
+        matched_path = None
+        
+        for rule in game_config.get("rules", []):
+            target_folder = rule.get("contains_folder")
+            
+            # Walk through temp dir to find the target folder
+            for root, dirs, files in os.walk(temp_dir):
+                print(f"DEBUG WALK | Root: {root} | Dirs: {dirs} | Files: {files}")
+                
+                for d in dirs:
+                    full_path = os.path.join(root, d)
+                    rel_path = os.path.relpath(full_path, temp_dir).replace("\\", "/")
+                    
+                    if rel_path.lower() == target_folder.lower():
+                        matched_rule = rule
+                        matched_path = full_path
+                        print(f"DEBUG MATCH | Found match: {rel_path} -> {matched_path}")
+                        break
+                if matched_rule:
+                    break
+            
+            if matched_rule:
+                break
+        
+        if matched_rule:
+            installed_type = matched_rule.get("type", "Generic")
+            target_rel_path = matched_rule.get("target")
+            destination_parent = os.path.join(game_root, target_rel_path)
+            
+            # Ensure destination parent exists
+            os.makedirs(destination_parent, exist_ok=True)
+            
+            # Determine final destination path (avoid collisions)
+            # Default: Move the CONTENTS of the matched folder to the destination
+            # Or move the folder itself? Rule says "move_to" "Data/Meshes/Actors". 
+            # If the zip has "scripts/body" and we match that, usually we merge contents. 
+            # For this simple prototype, let's move the matched folder INTO the target.
+            
+            folder_name = os.path.basename(matched_path)
+            final_destination = os.path.join(destination_parent, folder_name)
+            
+            if os.path.exists(final_destination):
+                # Simple overwrite strategy: remove old, put new
+                shutil.rmtree(final_destination)
+            
+            print(f"Moving {matched_path} to {final_destination}")
+            shutil.move(matched_path, final_destination)
+            
+            print(f"Successfully installed {mod_name} as {installed_type}")
+            
+            # Record in Database
+            conn = get_db_connection()
+            cursor = conn.cursor()
+            cursor.execute('''
+                INSERT INTO installed_mods (mod_name, game_name, mod_type, install_path)
+                VALUES (?, ?, ?, ?)
+            ''', (mod_name, game_name, installed_type, final_destination))
+            conn.commit()
+            conn.close()
+            
+            return f"Success: Installed '{mod_name}' as '{installed_type}' to '{final_destination}'"
+            
+        else:
+            print("No matching rules found for this archive layout.")
+            return "Warning: No rules matched. Files were extracted but not moved."
+
+    except Exception as e:
+        print(f"Error processing mod: {e}")
+        raise e
+    finally:
+        # Cleanup
+        if os.path.exists(temp_dir):
+            shutil.rmtree(temp_dir)
+
+    return "Processing completed."

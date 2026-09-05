@@ -1,0 +1,264 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   THEME VARIABLE SYSTEM — all colours/effects defined per [data-theme]
+   Components should use var(--t-*) tokens, NOT hardcoded values
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+/* ── Dark Default ── */
+[data-theme="dark_default"],
+:root {
+  /* backgrounds */
+  --t-bg-root:       #0f172a;          /* slate-900 */
+  --t-bg-panel:      rgba(0,0,0,0.5);
+  --t-bg-elevated:   #1e293b;          /* slate-800 */
+  --t-bg-card:       rgba(15,23,42,0.95);
+  --t-bg-input:      #0f172a;
+  --t-bg-header:     rgba(15,23,42,0.92);
+  --t-bg-overlay:    rgba(15,23,42,0.95);
+
+  /* borders */
+  --t-border:        rgba(51,65,85,0.8);   /* slate-700/80 */
+  --t-border-subtle: rgba(51,65,85,0.4);
+
+  /* text */
+  --t-text-primary:  #f1f5f9;
+  --t-text-secondary:#94a3b8;
+  --t-text-muted:    #475569;
+
+  /* accent (Indigo) */
+  --t-accent:        #6366f1;
+  --t-accent-glow:   rgba(99,102,241,0.3);
+
+  /* blur/glass */
+  --t-blur:          0px;
+  --t-blur-panel:    16px;
+  --t-glass-bg:      rgba(15,23,42,0.9);
+  --t-shadow:        0 4px 24px rgba(0,0,0,0.4);
+}
+
+/* ── Apple Glass ── */
+[data-theme="apple_glass"] {
+  --t-bg-root:       #050505;
+  --t-bg-panel:      rgba(255,255,255,0.06);
+  --t-bg-elevated:   rgba(255,255,255,0.1);
+  --t-bg-card:       rgba(255,255,255,0.04);
+  --t-bg-input:      rgba(255,255,255,0.07);
+  --t-bg-header:     rgba(0,0,0,0.4);
+  --t-bg-overlay:    rgba(0,0,0,0.75);
+
+  --t-border:        rgba(255,255,255,0.12);
+  --t-border-subtle: rgba(255,255,255,0.06);
+
+  --t-text-primary:  #f5f5f7;
+  --t-text-secondary:rgba(235,235,245,0.6);
+  --t-text-muted:    rgba(235,235,245,0.3);
+
+  --t-accent:        rgba(10,132,255,0.9);
+  --t-accent-glow:   rgba(10,132,255,0.35);
+
+  --t-blur:          40px;
+  --t-blur-panel:    60px;
+  --t-glass-bg:      rgba(255,255,255,0.06);
+  --t-shadow:        0 8px 32px rgba(0,0,0,0.6), inset 0 1px 0 rgba(255,255,255,0.08);
+}
+
+/* ── Light / White ── */
+[data-theme="white_default"] {
+  --t-bg-root:       #f8fafc;
+  --t-bg-panel:      rgba(255,255,255,0.9);
+  --t-bg-elevated:   #ffffff;
+  --t-bg-card:       #ffffff;
+  --t-bg-input:      #f1f5f9;
+  --t-bg-header:     rgba(248,250,252,0.95);
+  --t-bg-overlay:    rgba(255,255,255,0.95);
+
+  --t-border:        rgba(203,213,225,0.9);
+  --t-border-subtle: rgba(226,232,240,0.8);
+
+  --t-text-primary:  #0f172a;
+  --t-text-secondary:#475569;
+  --t-text-muted:    #94a3b8;
+
+  --t-accent:        #4f46e5;
+  --t-accent-glow:   rgba(79,70,229,0.2);
+
+  --t-blur:          0px;
+  --t-blur-panel:    8px;
+  --t-glass-bg:      rgba(255,255,255,0.9);
+  --t-shadow:        0 2px 12px rgba(0,0,0,0.08);
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   BASE
+   ═══════════════════════════════════════════════════════════════════════════ */
+:root {
+  font-family: Inter, system-ui, Avenir, Helvetica, Arial, sans-serif;
+  line-height: 1.5;
+  font-weight: 400;
+  color-scheme: light dark;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+body {
+  margin: 0;
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+  background-color: var(--t-bg-root);
+  color: var(--t-text-primary);
+  transition: background-color 0.3s, color 0.3s;
+}
+
+#root {
+  width: 100%;
+  height: 100%;
+}
+
+/* ═══════════════════════════════════════════════════════
+   GLOBAL APPLE GLASS OVERRIDES (Tailwind class overrides)
+   ═══════════════════════════════════════════════════════ */
+[data-theme="apple_glass"] body {
+  background: radial-gradient(ellipse at 50% 0%, #141428 0%, #050505 70%) !important;
+}
+
+/* Panels, cards, sidebars */
+[data-theme="apple_glass"] .bg-slate-900,
+[data-theme="apple_glass"] .bg-slate-900\/90,
+[data-theme="apple_glass"] .bg-slate-900\/80,
+[data-theme="apple_glass"] .bg-slate-900\/50,
+[data-theme="apple_glass"] .bg-slate-800,
+[data-theme="apple_glass"] .bg-slate-800\/80,
+[data-theme="apple_glass"] .bg-slate-800\/50,
+[data-theme="apple_glass"] .bg-neutral-900\/95,
+[data-theme="apple_glass"] .bg-black\/40 {
+  background-color: var(--t-bg-panel) !important;
+  backdrop-filter: blur(var(--t-blur-panel)) saturate(180%) !important;
+  -webkit-backdrop-filter: blur(var(--t-blur-panel)) saturate(180%) !important;
+}
+
+[data-theme="apple_glass"] .bg-slate-950,
+[data-theme="apple_glass"] .bg-slate-950\/90,
+[data-theme="apple_glass"] .bg-slate-950\/95 {
+  background-color: rgba(0, 0, 0, 0.55) !important;
+  backdrop-filter: blur(var(--t-blur-panel)) !important;
+  -webkit-backdrop-filter: blur(var(--t-blur-panel)) !important;
+}
+
+/* Borders */
+[data-theme="apple_glass"] .border-slate-700,
+[data-theme="apple_glass"] .border-slate-700\/50,
+[data-theme="apple_glass"] .border-slate-800,
+[data-theme="apple_glass"] .border-white\/10 {
+  border-color: var(--t-border) !important;
+}
+
+/* Text */
+[data-theme="apple_glass"] .text-slate-400  { color: var(--t-text-secondary) !important; }
+[data-theme="apple_glass"] .text-slate-500  { color: var(--t-text-muted) !important; }
+
+/* Accents */
+[data-theme="apple_glass"] .bg-indigo-600,
+[data-theme="apple_glass"] .bg-indigo-500 {
+  background-color: var(--t-accent) !important;
+}
+[data-theme="apple_glass"] .border-indigo-500,
+[data-theme="apple_glass"] .border-indigo-500\/50 {
+  border-color: var(--t-accent) !important;
+}
+
+/* ── GlobalStatusBar expanded panel ── */
+[data-theme="apple_glass"] .gsb-expanded-panel {
+  background: rgba(0, 0, 0, 0.72) !important;
+  backdrop-filter: blur(60px) saturate(180%) !important;
+  -webkit-backdrop-filter: blur(60px) saturate(180%) !important;
+  border-color: var(--t-border) !important;
+}
+[data-theme="apple_glass"] .gsb-section-header {
+  background: rgba(255, 255, 255, 0.05) !important;
+  border-color: var(--t-border-subtle) !important;
+  color: var(--t-text-secondary) !important;
+}
+[data-theme="apple_glass"] .gsb-section-body {
+  background: rgba(0, 0, 0, 0.25) !important;
+  border-color: var(--t-border-subtle) !important;
+}
+[data-theme="apple_glass"] .gsb-queue-item {
+  background: rgba(255, 255, 255, 0.04) !important;
+  border-color: var(--t-border-subtle) !important;
+}
+
+/* ── Sidebar nav ── */
+[data-theme="apple_glass"] .w-64.border-r {
+  background: rgba(0, 0, 0, 0.3) !important;
+  backdrop-filter: blur(30px) !important;
+  border-color: var(--t-border) !important;
+}
+
+/* ═══════════════════════════════════════════════════════
+   GLOBAL SECURE MODE (privacy blur)
+   ═══════════════════════════════════════════════════════ */
+.global-secure-mode img,
+.global-secure-mode video {
+  filter: blur(16px) grayscale(80%) !important;
+}
+
+/* ═══════════════════════════════════════════════════════
+   ELECTRON — no-drag regions
+   ═══════════════════════════════════════════════════════ */
+input, textarea, button, select, [role="button"] {
+  -webkit-app-region: no-drag !important;
+  pointer-events: auto !important;
+}
+input, textarea {
+  user-select: text !important;
+  cursor: text !important;
+}
+
+/* ═══════════════════════════════════════════════════════
+   SELECT DROPDOWNS — dark themed, NO native arrow
+   ═══════════════════════════════════════════════════════ */
+select {
+  appearance: none;
+  -webkit-appearance: none;
+  background-color: var(--t-bg-input, #0f172a);
+  color: var(--t-text-primary, #e2e8f0);
+  border: 1px solid var(--t-border, #334155);
+  border-radius: 5px;
+  padding: 2px 8px;
+  font-size: 12px;
+  cursor: pointer;
+  outline: none;
+  transition: border-color 0.15s;
+}
+select:focus { border-color: var(--t-accent, #6366f1); }
+select option { background-color: #0f172a; color: #e2e8f0; }
+
+/* ═══════════════════════════════════════════════════════
+   CUSTOM SCROLLBAR — thin, smooth, grows on hover
+   ═══════════════════════════════════════════════════════ */
+html { scroll-behavior: smooth; }
+
+/* Default: 5px, fixed width — no layout shift */
+::-webkit-scrollbar            { width: 5px; height: 5px; }
+::-webkit-scrollbar-track      { background: transparent; border-radius: 999px; }
+::-webkit-scrollbar-thumb      { background: rgba(148,163,184,0.2); border-radius: 999px; transition: background 0.2s; }
+::-webkit-scrollbar-thumb:hover{ background: rgba(148,163,184,0.6); width: 8px; }
+::-webkit-scrollbar-corner     { background: transparent; }
+
+/* Reserve space so scrollbar never causes layout shift */
+.overflow-y-auto, .overflow-auto, [style*="overflow"] { scrollbar-gutter: stable; }
+
+/* ═══════════════════════════════════════════════════════
+   NUMBER INPUT — remove spinners
+   ═══════════════════════════════════════════════════════ */
+input[type='number']::-webkit-inner-spin-button,
+input[type='number']::-webkit-outer-spin-button { -webkit-appearance: none; }
+
+/* Custom CSS injection target (managed by SettingsContext) */
+#user-custom-css-target { display: none; }

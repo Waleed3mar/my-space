@@ -1,0 +1,648 @@
+import os
+import asyncio
+import subprocess
+import shutil
+import hashlib
+import datetime
+import re
+import xml.etree.ElementTree as ET
+from database import delete_media_asset_record, get_db_connection
+
+# ─── Extensions ───────────────────────────────────────────────────────────────
+IMAGE_EXTENSIONS = {
+    '.jpg', '.jpeg', '.jfif', '.png', '.gif', '.webp', '.bmp', '.tif', '.tiff',
+    '.avif', '.ico', '.svg', '.heic', '.heif', '.jxl'
+}
+VIDEO_EXTENSIONS = {'.mp4', '.mkv', '.webm', '.avi', '.mov', '.wmv', '.flv'}
+
+# ─── Paths ────────────────────────────────────────────────────────────────────
+_BASE_DIR      = os.path.dirname(os.path.abspath(__file__))
+_PROJECT_DIR   = os.path.dirname(_BASE_DIR)
+THUMBNAILS_DIR = os.path.join(_BASE_DIR, 'data', 'thumbnails')
+PREVIEWS_DIR   = os.path.join(_BASE_DIR, 'data', 'previews')
+
+# Local FFmpeg portable binaries (project/bin/)
+_BIN_DIR    = os.path.join(_PROJECT_DIR, 'bin')
+FFMPEG_BIN  = os.path.join(_BIN_DIR, 'ffmpeg.exe')
+FFPROBE_BIN = os.path.join(_BIN_DIR, 'ffprobe.exe')
+
+# Fall back to system PATH if local binaries not found
+if not os.path.exists(FFMPEG_BIN):
+    FFMPEG_BIN  = 'ffmpeg'
+    FFPROBE_BIN = 'ffprobe'
+
+os.makedirs(THUMBNAILS_DIR, exist_ok=True)
+os.makedirs(PREVIEWS_DIR,   exist_ok=True)
+
+# ─── Helpers ──────────────────────────────────────────────────────────────────
+def _file_hash(file_path: str) -> str:
+    """Legacy path hash kept only to migrate caches created by older builds."""
+    return hashlib.md5(file_path.encode('utf-8')).hexdigest()
+
+
+def _stable_cache_path(cache_dir: str, media_id: int, extension: str) -> str:
+    return os.path.join(cache_dir, f"{media_id}{extension}")
+
+
+def _resolve_cache_path(cache_dir: str, media_id: int, file_path: str,
+                        extension: str) -> str:
+    """Return the ID-based cache path and migrate the legacy path-hash cache."""
+    stable = _stable_cache_path(cache_dir, media_id, extension)
+    if os.path.exists(stable):
+        return stable
+
+    if file_path:
+        legacy = os.path.join(cache_dir, f"{_file_hash(file_path)}{extension}")
+        if os.path.exists(legacy):
+            try:
+                os.replace(legacy, stable)
+            except OSError:
+                shutil.copy2(legacy, stable)
+                try:
+                    os.remove(legacy)
+                except OSError:
+                    pass
+    return stable
+
+
+def thumbnail_cache_path(media_id: int, file_path: str = None) -> str:
+    return _resolve_cache_path(THUMBNAILS_DIR, media_id, file_path, '.webp')
+
+
+def preview_cache_path(media_id: int, file_path: str = None) -> str:
+    return _resolve_cache_path(PREVIEWS_DIR, media_id, file_path, '.webm')
+
+
+def remove_media_cache(media_id: int, file_path: str = None):
+    """Remove stable and legacy thumbnail/preview cache files for one asset."""
+    candidates = [
+        _stable_cache_path(THUMBNAILS_DIR, media_id, '.webp'),
+        _stable_cache_path(PREVIEWS_DIR, media_id, '.webm'),
+    ]
+    if file_path:
+        candidates.extend([
+            os.path.join(THUMBNAILS_DIR, f"{_file_hash(file_path)}.webp"),
+            os.path.join(PREVIEWS_DIR, f"{_file_hash(file_path)}.webm"),
+        ])
+    for path in candidates:
+        try:
+            if os.path.exists(path):
+                os.remove(path)
+        except OSError:
+            pass
+
+
+def _get_video_duration(file_path: str) -> float:
+    try:
+        result = subprocess.run(
+            [FFPROBE_BIN, '-v', 'error', '-show_entries', 'format=duration',
+             '-of', 'default=noprint_wrappers=1:nokey=1', file_path],
+            capture_output=True, text=True, timeout=15
+        )
+        return float(result.stdout.strip())
+    except Exception:
+        return 0.0
+
+
+def _get_video_resolution(file_path: str) -> str:
+    """Returns 'WxH' string for the first video stream, or None."""
+    try:
+        result = subprocess.run(
+            [FFPROBE_BIN, '-v', 'error',
+             '-probesize', '32k', '-analyzeduration', '0',
+             '-select_streams', 'v:0',
+             '-show_entries', 'stream=width,height',
+             '-of', 'csv=p=0', file_path],
+            capture_output=True, text=True, timeout=10
+        )
+        parts = result.stdout.strip().split(',')
+        if len(parts) >= 2 and parts[0].strip().isdigit() and parts[1].strip().isdigit():
+            width, height = int(parts[0].strip()), int(parts[1].strip())
+            if width > 0 and height > 0:
+                return f"{width}x{height}"
+    except Exception:
+        pass
+    return None
+
+
+def _get_svg_resolution(file_path: str):
+    """Read SVG width/height or viewBox without needing a raster SVG decoder."""
+    try:
+        root = ET.parse(file_path).getroot()
+
+        def number(value):
+            if value is None:
+                return None
+            match = re.match(r"\s*([0-9]+(?:\.[0-9]+)?)", str(value))
+            return float(match.group(1)) if match else None
+
+        width = number(root.attrib.get('width'))
+        height = number(root.attrib.get('height'))
+        if width and height and width > 0 and height > 0:
+            return f"{int(round(width))}x{int(round(height))}"
+
+        view_box = root.attrib.get('viewBox') or root.attrib.get('viewbox')
+        if view_box:
+            parts = re.split(r"[\s,]+", view_box.strip())
+            if len(parts) == 4:
+                width, height = float(parts[2]), float(parts[3])
+                if width > 0 and height > 0:
+                    return f"{int(round(width))}x{int(round(height))}"
+    except Exception:
+        pass
+    return None
+
+
+def _get_image_resolution(file_path: str):
+    ext = os.path.splitext(file_path)[1].lower()
+    if ext == '.svg':
+        svg_resolution = _get_svg_resolution(file_path)
+        if svg_resolution:
+            return svg_resolution
+
+    try:
+        from PIL import Image as _Pil
+        with _Pil.open(file_path) as _img:
+            width, height = _img.size
+            if width > 0 and height > 0:
+                return f"{width}x{height}"
+    except Exception:
+        pass
+
+    # FFmpeg supports several formats Pillow/Chromium may not decode directly,
+    # including HEIF/HEIC and JPEG XL in the bundled build.
+    return _get_video_resolution(file_path)
+
+
+def _get_file_metadata(file_path: str, file_type: str):
+    """Returns (file_size, date_modified, resolution, duration)."""
+    file_size  = 0
+    date_mod   = None
+    resolution = None
+    duration   = 0.0
+    try:
+        stat = os.stat(file_path)
+        file_size = stat.st_size
+        date_mod  = datetime.datetime.fromtimestamp(stat.st_mtime).isoformat()
+    except Exception:
+        pass
+
+    if file_type == 'image':
+        resolution = _get_image_resolution(file_path)
+    elif file_type == 'video':
+        duration   = _get_video_duration(file_path)
+        resolution = _get_video_resolution(file_path)
+
+    return file_size, date_mod, resolution, duration
+
+
+def _parse_resolution(resolution):
+    """Return numeric width/height from a scanner resolution string."""
+    if not resolution or 'x' not in resolution:
+        return None, None
+    try:
+        width, height = resolution.lower().split('x', 1)
+        return int(width), int(height)
+    except (TypeError, ValueError):
+        return None, None
+
+
+def _path_is_within(path: str, root: str) -> bool:
+    """Return True when path belongs to root, handling Windows drive/case rules."""
+    try:
+        path_abs = os.path.normcase(os.path.abspath(path))
+        root_abs = os.path.normcase(os.path.abspath(root))
+        return os.path.commonpath([path_abs, root_abs]) == root_abs
+    except (TypeError, ValueError):
+        return False
+
+
+def generate_image_thumbnail(file_path: str, output_path: str,
+                             max_size: int = 400) -> bool:
+    """Create a WebP thumbnail using Pillow first and FFmpeg as a fallback."""
+    if os.path.splitext(file_path)[1].lower() == '.svg':
+        # Chromium renders SVG natively; the thumbnail endpoint serves it direct.
+        return False
+
+    try:
+        from PIL import Image as PilImage
+        with PilImage.open(file_path) as img:
+            if img.mode not in ("RGB", "RGBA"):
+                img = img.convert("RGB")
+            img.thumbnail((max_size, max_size), PilImage.LANCZOS)
+            img.save(output_path, 'WebP', quality=85, method=4)
+        return os.path.exists(output_path)
+    except Exception:
+        pass
+
+    try:
+        result = subprocess.run(
+            [
+                FFMPEG_BIN, '-y', '-v', 'error', '-i', file_path,
+                '-map', '0:0', '-frames:v', '1',
+                '-vf', f'scale={max_size}:{max_size}:force_original_aspect_ratio=decrease',
+                output_path,
+            ],
+            capture_output=True, timeout=60
+        )
+        return result.returncode == 0 and os.path.exists(output_path)
+    except Exception:
+        return False
+
+
+# ─── Video Preview (FFmpeg clip concat) ───────────────────────────────────────
+def generate_video_preview(file_path: str, output_path: str,
+                            num_clips: int = 5, clip_duration: float = 2.0) -> bool:
+    """
+    Extracts `num_clips` short .webm clips from evenly-spaced points and
+    concatenates them — YouTube / Stash hover-preview style.
+    Uses local FFmpeg binary from project/bin/ if available.
+    """
+    duration = _get_video_duration(file_path)
+    if duration < 1.0:
+        return False
+
+    # Guard: can't extract more than fits
+    if num_clips * clip_duration >= duration:
+        num_clips = max(1, int(duration // clip_duration))
+
+    step = (duration - clip_duration) / max(1, num_clips - 1) if num_clips > 1 else 0
+    start_times = [i * step for i in range(num_clips)]
+
+    temp_dir = output_path + '_tmp'
+    os.makedirs(temp_dir, exist_ok=True)
+    clip_files = []
+
+    try:
+        for idx, start in enumerate(start_times):
+            clip_path = os.path.join(temp_dir, f'clip_{idx:03d}.webm')
+            cmd = [
+                FFMPEG_BIN, '-y',
+                '-ss', str(start),
+                '-i', file_path,
+                '-t', str(clip_duration),
+                '-vf', 'scale=480:-2',
+                '-c:v', 'libvpx-vp9',
+                '-b:v', '400k',
+                '-an',
+                '-deadline', 'realtime',
+                '-cpu-used', '5',
+                clip_path
+            ]
+            result = subprocess.run(cmd, capture_output=True, timeout=60)
+            if result.returncode == 0 and os.path.exists(clip_path):
+                clip_files.append(clip_path)
+
+        if not clip_files:
+            return False
+
+        if len(clip_files) == 1:
+            shutil.move(clip_files[0], output_path)
+            return True
+
+        concat_list = os.path.join(temp_dir, 'concat.txt')
+        with open(concat_list, 'w') as f:
+            for cf in clip_files:
+                f.write(f"file '{cf}'\n")
+
+        concat_cmd = [
+            FFMPEG_BIN, '-y',
+            '-f', 'concat', '-safe', '0',
+            '-i', concat_list,
+            '-c', 'copy',
+            output_path
+        ]
+        result = subprocess.run(concat_cmd, capture_output=True, timeout=120)
+        return result.returncode == 0 and os.path.exists(output_path)
+
+    except Exception:
+        return False
+    finally:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+
+
+# ─── Batch helper ─────────────────────────────────────────────────────────────
+async def _batch(items, batch_size: int, process_fn,
+                 log_callback=None, progress_base=0, progress_range=95):
+    total = len(items)
+    sem = asyncio.Semaphore(batch_size)
+
+    async def _run(item):
+        async with sem:
+            loop = asyncio.get_event_loop()
+            return await loop.run_in_executor(None, process_fn, item)
+
+    tasks  = [_run(item) for item in items]
+    done   = 0
+    results = []
+    for coro in asyncio.as_completed(tasks):
+        results.append(await coro)
+        done += 1
+        if log_callback and done % max(1, total // 20) == 0:
+            pct = progress_base + int(progress_range * done / max(1, total))
+            await log_callback(f"Processing {done}/{total}...", pct)
+    return results
+
+
+# ─── Heavy Task: Video Previews ───────────────────────────────────────────────
+async def run_generate_video_previews(log_callback=None, num_clips=5, clip_duration=2.0):
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    cursor.execute("SELECT id, file_path FROM media_assets WHERE file_type = 'video'")
+    videos = cursor.fetchall()
+    conn.close()
+
+    total = len(videos)
+    if log_callback:
+        await log_callback(f"Checking {total} videos for missing previews...", 0)
+
+    pending = []
+    for row in videos:
+        out = preview_cache_path(row['id'], row['file_path'])
+        if not os.path.exists(out) and os.path.exists(row['file_path']):
+            pending.append((row['file_path'], out))
+
+    if not pending:
+        if log_callback:
+            await log_callback("All video previews are already up to date.", 100, "idle")
+        return
+
+    if log_callback:
+        await log_callback(f"{total - len(pending)} already cached. Generating {len(pending)} new previews...", 5)
+
+    def _do_one(item):
+        fpath, out = item
+        ok = generate_video_preview(fpath, out, num_clips=num_clips, clip_duration=clip_duration)
+        return ok
+
+    results = await _batch(pending, batch_size=3, process_fn=_do_one,
+                           log_callback=log_callback, progress_base=5, progress_range=93)
+    succeeded = sum(bool(result) for result in results)
+    failed = len(results) - succeeded
+
+    if log_callback:
+        status = "idle" if failed == 0 else "error"
+        await log_callback(
+            f"Video preview generation complete. {succeeded} generated, {failed} failed.",
+            100, status
+        )
+
+
+# ─── Heavy Task: Image Thumbnails ─────────────────────────────────────────────
+async def run_generate_image_thumbnails(log_callback=None):
+    try:
+        from PIL import Image as PilImage
+    except ImportError:
+        if log_callback:
+            await log_callback("Pillow not installed. Run: pip install Pillow", 100, "error")
+        return
+
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    cursor.execute("SELECT id, file_path FROM media_assets WHERE file_type = 'image'")
+    images = cursor.fetchall()
+    conn.close()
+
+    total = len(images)
+    if log_callback:
+        await log_callback(f"Starting image thumbnail generation for {total} images...", 0)
+
+    pending = []
+    for row in images:
+        if os.path.splitext(row['file_path'])[1].lower() == '.svg':
+            continue
+        out = thumbnail_cache_path(row['id'], row['file_path'])
+        if not os.path.exists(out) and os.path.exists(row['file_path']):
+            pending.append((row['file_path'], out))
+
+    if not pending:
+        if log_callback:
+            await log_callback("All image thumbnails are already up to date.", 100, "idle")
+        return
+
+    if log_callback:
+        await log_callback(f"{total - len(pending)} cached. Generating {len(pending)} thumbnails...", 5)
+
+    def _do_one(item):
+        fpath, out = item
+        return generate_image_thumbnail(fpath, out)
+
+    results = await _batch(pending, batch_size=5, process_fn=_do_one,
+                           log_callback=log_callback, progress_base=5, progress_range=93)
+    succeeded = sum(bool(result) for result in results)
+    failed = len(results) - succeeded
+
+    if log_callback:
+        status = "idle" if failed == 0 else "error"
+        await log_callback(
+            f"Image thumbnails complete. {succeeded} generated, {failed} failed.",
+            100, status
+        )
+
+
+# ─── Lightweight Global Scan ──────────────────────────────────────────────────
+async def run_global_scan(log_callback=None):
+    """
+    LIGHTWEIGHT: only indexes new files and removes ghost DB entries.
+    No thumbnail or preview generation here — those are separate heavy tasks.
+    """
+    if log_callback:
+        await log_callback("Starting Global Scan...", 0)
+
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    cursor.execute("SELECT path, images_enabled, videos_enabled FROM scan_locations WHERE is_active = 1")
+    locations = cursor.fetchall()
+
+    if not locations:
+        if log_callback:
+            await log_callback("No active scan locations. Configure them in Settings > Sources.", 100, "idle")
+        conn.close()
+        return 0
+
+    # Sync: remove ghost assets only from scan roots that are reachable now.
+    # This prevents a disconnected external/network location from looking like
+    # thousands of deleted files and wiping their catalog relationships.
+    if log_callback:
+        await log_callback("Verifying file system integrity...", 5)
+    reachable_roots = [
+        loc["path"] for loc in locations
+        if loc["path"] and os.path.exists(loc["path"])
+    ]
+    cursor.execute("SELECT id, file_path FROM media_assets")
+    existing = cursor.fetchall()
+    deleted = 0
+    for idx, asset in enumerate(existing):
+        managed_by_reachable_root = any(
+            _path_is_within(asset['file_path'], root) for root in reachable_roots
+        )
+        if managed_by_reachable_root and not os.path.exists(asset['file_path']):
+            remove_media_cache(asset['id'], asset['file_path'])
+            delete_media_asset_record(conn, asset['id'])
+            deleted += 1
+        if log_callback and idx % 200 == 0:
+            await log_callback(f"Integrity check... ({idx}/{len(existing)})",
+                               5 + int(10 * idx / max(1, len(existing))))
+
+    if deleted:
+        if log_callback:
+            await log_callback(f"Removed {deleted} ghost records.", 15)
+
+    # Scan directories
+    count = 0
+    from rule_engine import apply_rules
+    total_locs = len(locations)
+
+    for loc_idx, loc in enumerate(locations):
+        root_path  = loc["path"]
+        scan_imgs  = bool(loc["images_enabled"])
+        scan_vids  = bool(loc["videos_enabled"])
+
+        if not root_path or not os.path.exists(root_path):
+            if log_callback:
+                await log_callback(f"⚠ Unreachable: {root_path}", None)
+            continue
+
+        if log_callback:
+            await log_callback(
+                f"Scanning: {root_path}...",
+                15 + int(80 * loc_idx / max(1, total_locs))
+            )
+
+        for root, dirs, files in os.walk(root_path):
+            for file in files:
+                file_path = os.path.join(root, file)
+                _, ext = os.path.splitext(file)
+                ext = ext.lower()
+
+                file_type = None
+                if scan_imgs and ext in IMAGE_EXTENSIONS:
+                    file_type = 'image'
+                elif scan_vids and ext in VIDEO_EXTENSIONS:
+                    file_type = 'video'
+
+                if file_type:
+                    try:
+                        cursor.execute("SELECT id FROM media_assets WHERE file_path = ?", (file_path,))
+                        if not cursor.fetchone():
+                            file_size, date_mod, resolution, duration = _get_file_metadata(file_path, file_type)
+                            width, height = _parse_resolution(resolution)
+
+                            cursor.execute(
+                                """INSERT INTO media_assets
+                                   (file_path, file_type, file_name, size, date_modified,
+                                    resolution, width, height, duration)
+                                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                                (file_path, file_type, file, file_size, date_mod,
+                                 resolution, width, height, duration)
+                            )
+                            item_id = cursor.lastrowid
+                            count += 1
+                            if log_callback and count % 50 == 0:
+                                await log_callback(f"Indexed {count} new assets...", None)
+
+                            rule_result = apply_rules({
+                                "filename": file, "file_path": file_path,
+                                "extension": ext,
+                                "size_mb": round(file_size / (1024 * 1024), 2),
+                                "domain": "LocalLibrary", "id": item_id
+                            }, scope="Knowledge")
+
+                            # ORGANIZE rules may rename/move the file. Persist the
+                            # returned path immediately so the newly-created DB row
+                            # never points at a location that no longer exists.
+                            final_path = rule_result.get("file_path") or file_path
+                            final_name = rule_result.get("filename") or os.path.basename(final_path)
+                            if final_path != file_path or final_name != file:
+                                cursor.execute(
+                                    "UPDATE media_assets SET file_path = ?, file_name = ? WHERE id = ?",
+                                    (final_path, final_name, item_id)
+                                )
+                    except Exception as e:
+                        if log_callback:
+                            await log_callback(f"Error on {file}: {e}", None)
+
+    conn.commit()
+    conn.close()
+
+    if log_callback:
+        await log_callback(
+            f"Scan complete! {count} new assets indexed, {deleted} ghosts removed. "
+            f"Tip: Run thumbnail/preview generation from Settings > Heavy Tasks.",
+            100, "idle"
+        )
+    return count
+
+
+# ─── Metadata Backfill (fills missing columns for already-indexed files) ──────
+async def run_metadata_backfill(log_callback=None):
+    """
+    Lightweight pass: fills in missing dimensions (width/height), sizes, 
+    file names, and durations for existing records.
+    """
+    if log_callback:
+        await log_callback("Starting metadata repair pass...", 0)
+
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    # Find records with missing critical metadata
+    cursor.execute("""
+        SELECT id, file_path, file_type, file_name, size, width, height
+        FROM media_assets
+        WHERE (size IS NULL OR size = 0)
+           OR (width IS NULL OR width = 0)
+           OR (height IS NULL OR height = 0)
+           OR (file_type = 'video' AND (duration IS NULL OR duration = 0))
+           OR date_modified IS NULL
+           OR file_name IS NULL OR file_name = ''
+    """)
+    rows  = cursor.fetchall()
+    total = len(rows)
+
+    if not rows:
+        if log_callback:
+            await log_callback("All records are already healthy.", 100, "idle")
+        conn.close()
+        return
+
+    if log_callback:
+        await log_callback(f"Repairing metadata for {total} assets...", 5)
+
+    updated = 0
+    for idx, row in enumerate(rows):
+        fpath = row['file_path']
+        if not os.path.exists(fpath):
+            continue
+
+        # Extract actual stats from disk
+        file_size, date_mod, resolution, duration = _get_file_metadata(fpath, row['file_type'])
+        
+        # Parse width/height from resolution string "WxH"
+        w, h = _parse_resolution(resolution)
+
+        # Check if file_name needs sync
+        actual_name = os.path.basename(fpath)
+        
+        cursor.execute(
+            """UPDATE media_assets
+               SET size          = COALESCE(NULLIF(size, 0), ?),
+                   date_modified = COALESCE(date_modified, ?),
+                   resolution    = COALESCE(resolution, ?),
+                   width         = COALESCE(NULLIF(width, 0), ?),
+                   height        = COALESCE(NULLIF(height, 0), ?),
+                   duration      = COALESCE(NULLIF(duration, 0), ?),
+                   file_name     = COALESCE(NULLIF(file_name, ''), ?)
+               WHERE id = ?""",
+            (file_size, date_mod, resolution, w, h, duration, actual_name, row['id'])
+        )
+        updated += 1
+
+        if log_callback and idx % 50 == 0:
+            pct = 5 + int(93 * idx / max(1, total))
+            await log_callback(f"Repair progress: {idx}/{total}...", pct)
+
+    conn.commit()
+    conn.close()
+
+    if log_callback:
+        await log_callback(f"Repair complete. {updated} assets updated.", 100, "idle")

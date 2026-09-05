@@ -1,0 +1,60 @@
+.my-space-wrapper {
+    position: relative !important;
+    display: inline-block;
+}
+
+.my-space-overlay {
+    position: absolute;
+    top: 5px;
+    right: 35%;
+    display: flex;
+    gap: 5px;
+    z-index: 99999;
+    opacity: 0;
+    transition: opacity 0.2s ease-in-out;
+}
+
+.my-space-wrapper:hover .my-space-overlay {
+    opacity: 1;
+}
+
+.my-space-btn {
+    background-color: rgba(15, 23, 42, 0.85); /* Slate 900 */
+    color: #38bdf8; /* Sky 400 */
+    border: 1px solid #38bdf8;
+    border-radius: 6px;
+    cursor: pointer;
+    padding: 6px;
+    width: 34px;
+    height: 34px;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    backdrop-filter: blur(4px);
+    transition: all 0.2s;
+    box-shadow: 0 4px 6px -1px rgb(0 0 0 / 0.1);
+}
+
+.my-space-btn:hover {
+    background-color: #38bdf8;
+    color: #0f172a;
+}
+
+.my-space-btn svg {
+    width: 20px;
+    height: 20px;
+}
+
+.my-space-selected {
+    outline: 6px solid #3b82f6 !important;
+    outline-offset: -6px !important;
+    filter: sepia(100%) hue-rotate(190deg) saturate(400%) brightness(0.6) !important;
+    cursor: pointer !important;
+}
+
+.my-space-downloaded {
+    outline: 6px solid #22c55e !important;
+    outline-offset: -6px !important;
+    filter: sepia(100%) hue-rotate(90deg) saturate(400%) brightness(0.6) !important;
+    cursor: not-allowed !important;
+}

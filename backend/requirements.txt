@@ -1,0 +1,7 @@
+fastapi
+uvicorn
+patool
+opencv-python
+pillow
+yt-dlp
+websockets
