@@ -306,6 +306,9 @@ class BulkFavoriteStateRequest(FavoriteStateRequest):
 class BulkHiddenStateRequest(HiddenStateRequest):
     ids: List[int]
 
+class BulkDeleteRequest(BaseModel):
+    ids: List[int]
+
 class PathRequest(BaseModel):
     file_path: str
 
@@ -923,33 +926,103 @@ def serve_file(filepath: str, request: Request):
     return FileResponse(filepath, media_type=content_type)
 
 
+def _delete_media_asset_sync(asset_id: int):
+    """Delete one physical media file and its catalog record.
+
+    This sync worker is shared by the single-item route and queued bulk jobs.
+    Bulk jobs run it through asyncio.to_thread so filesystem I/O does not block
+    the task WebSocket/event loop.
+    """
+    conn = get_db_connection()
+    try:
+        cursor = conn.execute("SELECT file_path FROM media_assets WHERE id = ?", (asset_id,))
+        row = cursor.fetchone()
+        if not row:
+            return {"status": "missing", "id": asset_id}
+
+        file_path = row['file_path']
+        if os.path.exists(file_path):
+            os.remove(file_path)
+
+        remove_media_cache(asset_id, file_path)
+        delete_media_asset_record(conn, asset_id)
+        conn.commit()
+        return {"status": "deleted", "id": asset_id, "file_path": file_path}
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
 @app.delete("/api/media/{asset_id}")
 def delete_media_asset(asset_id: int):
-    conn = get_db_connection()
-    cursor = conn.execute("SELECT file_path FROM media_assets WHERE id = ?", (asset_id,))
-    row = cursor.fetchone()
-    
-    if not row:
-        conn.close()
-        raise HTTPException(status_code=404, detail="Asset not found")
-    
-    file_path = row['file_path']
-    
-    # Remove from disk first. If this fails, keep the catalog record so the UI
-    # does not claim a successful delete while the file is still present.
-    if os.path.exists(file_path):
-        try:
-            os.remove(file_path)
-        except Exception as e:
-            conn.close()
-            raise HTTPException(status_code=500, detail=f"OS Delete failed: {str(e)}")
+    try:
+        result = _delete_media_asset_sync(asset_id)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"OS Delete failed: {str(exc)}") from exc
 
-    remove_media_cache(asset_id, file_path)
-    delete_media_asset_record(conn, asset_id)
-    conn.commit()
-    conn.close()
-            
+    if result["status"] == "missing":
+        raise HTTPException(status_code=404, detail="Asset not found")
     return {"message": "Asset deleted", "id": asset_id}
+
+
+async def bulk_delete_media_task(ids: List[int], log_callback=None):
+    """Delete a selection as one queue job with child-item progress/results."""
+    unique_ids = list(dict.fromkeys(ids))
+    total = len(unique_ids)
+    deleted = []
+    failed = []
+
+    for index, asset_id in enumerate(unique_ids, start=1):
+        if global_tasks["kill_current"]:
+            break
+
+        try:
+            result = await asyncio.to_thread(_delete_media_asset_sync, asset_id)
+            if result["status"] == "deleted":
+                deleted.append(asset_id)
+            else:
+                failed.append({"id": asset_id, "error": "Asset not found"})
+        except Exception as exc:
+            failed.append({"id": asset_id, "error": str(exc)})
+
+        if log_callback:
+            progress = int((index / total) * 100) if total else 100
+            await log_callback(f"Deleting media {index}/{total}", progress, "running")
+
+    if log_callback and not global_tasks["kill_current"]:
+        if failed:
+            await log_callback(
+                f"Deleted {len(deleted)} of {total} media files · {len(failed)} failed",
+                100,
+                "warning",
+            )
+        else:
+            await log_callback(f"Deleted {len(deleted)} media files", 100, "success")
+
+    return {"deleted": deleted, "failed": failed}
+
+
+@app.post("/api/media/bulk_delete")
+async def enqueue_bulk_delete(req: BulkDeleteRequest):
+    unique_ids = list(dict.fromkeys(req.ids))
+    if not unique_ids:
+        raise HTTPException(status_code=400, detail="No media IDs provided")
+
+    task_id = str(uuid.uuid4())
+    global_tasks["queue"].append({
+        "id": task_id,
+        "name": f"Delete {len(unique_ids)} media files",
+        "func": bulk_delete_media_task,
+        "args": [unique_ids],
+    })
+    return {
+        "status": "enqueued",
+        "task_id": task_id,
+        "count": len(unique_ids),
+        "message": f"Queued deletion of {len(unique_ids)} media files",
+    }
 
 @app.post("/api/tools/open_file")
 def open_file(req: PathRequest):

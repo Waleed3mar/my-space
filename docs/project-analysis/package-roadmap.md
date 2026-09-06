@@ -47,6 +47,10 @@ This package must also review whether the current data relationships are genuine
 
 **Current state:** complete for the current repair baseline. Repair passes fixed partial Tag updates, real parent-tag IDs/cycle validation, Saved Filter synchronization/legacy safety, bulk album refresh, Custom Field persistence refresh, Related Media query/navigation, inactive Tag/Album reassignment, and Sources Manager error handling. Favorites and Hidden are explicit media flags rather than magic taxonomy Tags; legacy `FAV`/`HIDDEN` links migrate into those flags, and Privacy Blur remains a separate visual setting. The accepted organization model and future sync boundaries are recorded in `library-organization-architecture.md`.
 
+### Pre-Package 4 cross-cutting infrastructure pass
+
+Before starting Characters, the Gallery bulk-action flow and bottom status bar received a shared infrastructure pass. Bulk delete now uses one confirmation and one queued logical operation with child progress/failure reporting. The bottom bar is being promoted into the Activity Center with separate Summary, Notifications, Operations, and Information drawers, while transient notifications and persistent operations remain independently visible. A reusable `--ui-*` visual token layer now sits above the existing themes so new UI can share surfaces, semantic states, radii, shadows, and motion rules. The design-system baseline is documented in `visual-system.md`.
+
 ## Package 4 - Characters
 
 - Character creation and editing.

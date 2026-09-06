@@ -1,8 +1,10 @@
+import asyncio
 import json
 import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from fastapi import HTTPException
 
@@ -293,6 +295,50 @@ class LibraryOrganizationTests(unittest.TestCase):
         with self.assertRaises(HTTPException) as ctx:
             backend_app.save_filter(backend_app.SaveFilterRequest(name="   ", filter_data={"type": "image"}))
         self.assertEqual(ctx.exception.status_code, 400)
+
+    def test_bulk_delete_rejects_empty_ids(self):
+        with self.assertRaises(HTTPException) as ctx:
+            asyncio.run(backend_app.enqueue_bulk_delete(backend_app.BulkDeleteRequest(ids=[])))
+        self.assertEqual(ctx.exception.status_code, 400)
+
+    def test_bulk_delete_enqueues_one_deduplicated_task(self):
+        original_queue = backend_app.global_tasks["queue"]
+        backend_app.global_tasks["queue"] = []
+        try:
+            result = asyncio.run(
+                backend_app.enqueue_bulk_delete(backend_app.BulkDeleteRequest(ids=[1, 1, 2]))
+            )
+            self.assertEqual(result["count"], 2)
+            self.assertEqual(len(backend_app.global_tasks["queue"]), 1)
+            queued = backend_app.global_tasks["queue"][0]
+            self.assertEqual(queued["name"], "Delete 2 media files")
+            self.assertEqual(queued["args"], [[1, 2]])
+            self.assertIs(queued["func"], backend_app.bulk_delete_media_task)
+        finally:
+            backend_app.global_tasks["queue"] = original_queue
+
+    def test_bulk_delete_task_tracks_child_results_and_progress(self):
+        events = []
+
+        async def log_callback(message, progress=None, status="running"):
+            events.append((message, progress, status))
+
+        backend_app.global_tasks["kill_current"] = False
+        side_effects = [
+            {"status": "deleted", "id": 1},
+            {"status": "missing", "id": 2},
+            OSError("locked"),
+        ]
+        with patch.object(backend_app, "_delete_media_asset_sync", side_effect=side_effects):
+            result = asyncio.run(
+                backend_app.bulk_delete_media_task([1, 2, 3], log_callback=log_callback)
+            )
+
+        self.assertEqual(result["deleted"], [1])
+        self.assertEqual(result["failed"][0], {"id": 2, "error": "Asset not found"})
+        self.assertEqual(result["failed"][1], {"id": 3, "error": "locked"})
+        self.assertEqual(events[-1][1:], (100, "warning"))
+        self.assertIn("1 of 3", events[-1][0])
 
 
 if __name__ == "__main__":

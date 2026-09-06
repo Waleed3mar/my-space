@@ -14,6 +14,7 @@ import CharacterCreator from './CharacterCreator.jsx';
 import { MediaSelectorModal } from './MediaSelectorModal';
 import { API_BASE } from '../config';
 import { GalleryPerformanceMeter } from './GalleryPerformanceMeter';
+import { notifyActivity } from '../lib/activityCenter';
 // SVG Icons
 const GridIcon = () => <svg viewBox="0 0 24 24" fill="none" className="w-5 h-5" stroke="currentColor" strokeWidth="2"><rect x="3" y="3" width="7" height="7" rx="1" /><rect x="14" y="3" width="7" height="7" rx="1" /><rect x="14" y="14" width="7" height="7" rx="1" /><rect x="3" y="14" width="7" height="7" rx="1" /></svg>;
 const ListIcon = () => <svg viewBox="0 0 24 24" fill="none" className="w-5 h-5" stroke="currentColor" strokeWidth="2"><line x1="8" y1="6" x2="21" y2="6" /><line x1="8" y1="12" x2="21" y2="12" /><line x1="8" y1="18" x2="21" y2="18" /><line x1="3" y1="6" x2="3.01" y2="6" /><line x1="3" y1="12" x2="3.01" y2="12" /><line x1="3" y1="18" x2="3.01" y2="18" /></svg>;
@@ -447,7 +448,7 @@ const itemMatchesFilters = (item, filters) => {
     return true;
 };
 
-const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, onDelete, enableAnimations = true, isViewerOpen = false, baseQuery = {} }) => {
+const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, enableAnimations = true, isViewerOpen = false, baseQuery = {} }) => {
   const { gallerySettings, updateGallerySettings, galleryUIState, updateGalleryUIState } = useSettings();
   const { 
     layoutMode, cols, gap, zoom, itemPadding, isBlurred, 
@@ -876,8 +877,32 @@ const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, onDelete, enableAni
       if (ids.length === 0) return;
       
       if (actionType === 'delete') {
-          if(!confirm(`Delete ${ids.length} files?`)) return;
-          for(const id of ids) await onDelete(id);
+          if(!confirm(`Delete ${ids.length} files?\n\nThis will run as one queued operation.`)) return;
+          try {
+              const res = await fetch(`${API_BASE}/api/media/bulk_delete`, {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ ids })
+              });
+              const data = await res.json().catch(() => ({}));
+              if (!res.ok) throw new Error(data.detail || `Bulk delete failed: HTTP ${res.status}`);
+              notifyActivity({
+                  level: 'info',
+                  source: 'Gallery',
+                  title: 'Delete queued',
+                  message: `${data.count || ids.length} files added as one operation`,
+              });
+              window.dispatchEvent(new Event('my-space-task-queue-changed'));
+          } catch (error) {
+              console.error('Bulk delete queue failed', error);
+              notifyActivity({
+                  level: 'error',
+                  source: 'Gallery',
+                  title: 'Delete failed',
+                  message: error.message || 'Could not queue the delete operation',
+              });
+              return;
+          }
       } else if (actionType === 'fav' || actionType === 'hide') {
           const isFavorite = actionType === 'fav';
           const endpoint = isFavorite ? 'favorite' : 'hidden';
@@ -892,6 +917,14 @@ const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, onDelete, enableAni
           if (data.missing?.length) {
               console.warn(`Bulk ${endpoint} skipped missing media IDs`, data.missing);
           }
+          notifyActivity({
+              level: data.missing?.length ? 'warning' : 'success',
+              source: 'Gallery',
+              title: isFavorite ? 'Favorites updated' : 'Visibility updated',
+              message: data.missing?.length
+                  ? `${data.updated?.length || 0} updated · ${data.missing.length} missing`
+                  : `${data.updated?.length || ids.length} files updated`,
+          });
           window.dispatchEvent(new Event('media-needs-refresh'));
       } else if (actionType === 'move_folder') {
           setActionPrompt({
@@ -911,11 +944,14 @@ const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, onDelete, enableAni
                   });
                   const data = await res.json().catch(() => ({}));
                   if (!res.ok) throw new Error(data.detail || 'Move failed.');
-                  if (data.errors?.length) {
-                      alert(`Moved ${data.moved?.length || 0} file(s). ${data.errors.length} failed.`);
-                  } else {
-                      alert("Moved to folder.");
-                  }
+                  notifyActivity({
+                      level: data.errors?.length ? 'warning' : 'success',
+                      source: 'Gallery',
+                      title: data.errors?.length ? 'Move completed with issues' : 'Move completed',
+                      message: data.errors?.length
+                          ? `${data.moved?.length || 0} moved · ${data.errors.length} failed`
+                          : `${data.moved?.length || ids.length} files moved to folder`,
+                  });
                   setSelectedAssets(new Set());
                   setSelectionMode(false);
                   window.dispatchEvent(new Event('media-needs-refresh'));
@@ -938,7 +974,12 @@ const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, onDelete, enableAni
                       });
                       if (!res.ok) throw new Error(`Album update failed for media ${id}: HTTP ${res.status}`);
                   }
-                  alert("Moved to album.");
+                  notifyActivity({
+                      level: 'success',
+                      source: 'Gallery',
+                      title: 'Album updated',
+                      message: `${ids.length} files moved to ${album}`,
+                  });
                   setSelectedAssets(new Set());
                   setSelectionMode(false);
                   window.dispatchEvent(new Event('media-needs-refresh'));
@@ -961,14 +1002,16 @@ const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, onDelete, enableAni
           const data = await res.json().catch(() => ({}));
           if (!res.ok) throw new Error(data.detail || 'Bulk rename failed.');
           if (data.errors?.length) {
-              alert(`Renamed ${data.renamed?.length || 0} file(s). ${data.errors.length} failed.`);
+              notifyActivity({ level: 'warning', source: 'Gallery', title: 'Bulk rename completed with issues', message: `${data.renamed?.length || 0} renamed · ${data.errors.length} failed` });
           } else {
-              alert("Bulk Rename Successful");
+              notifyActivity({ level: 'success', source: 'Gallery', title: 'Bulk rename completed', message: `${data.renamed?.length || ids.length} files renamed` });
           }
           setShowBulkRename(false);
           setSelectedAssets(new Set());
           window.dispatchEvent(new Event('media-needs-refresh'));
-      } catch (err) { alert(err.message); }
+      } catch (err) {
+          notifyActivity({ level: 'error', source: 'Gallery', title: 'Bulk rename failed', message: err.message || 'Bulk rename failed' });
+      }
   };
 
   const renderItem = useCallback((asset) => {
