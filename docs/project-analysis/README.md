@@ -12,10 +12,12 @@ The current UI is cohesive enough to be treated as a real product, not a throwaw
 
 ## Reference files
 
+- `package-roadmap.md` - the agreed eight-package work order, current package status, and cross-cutting mobile/sync constraints.
 - `architecture.md` - runtime architecture, startup flow, data ownership, media pipeline.
 - `product-surface.md` - implemented product areas and feature semantics worth preserving.
 - `technical-debt.md` - confirmed bugs, structural risks, legacy/prototype areas, future refactor candidates.
 - `development-notes.md` - safe run/test baseline and rules for future work on this legacy codebase.
+- `mobile-sync-architecture.md` - future local-first PC/tablet synchronization and capability-routing direction.
 
 ## Current technical judgment
 
