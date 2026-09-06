@@ -52,14 +52,14 @@ export function ContextMenu({ menuState, onClose, onAction }) {
                 
                 <div className="h-px bg-slate-800 my-1 mx-2"></div>
                 
-                <MenuItem label="Add to Favorite" icon={HeartIcon} onClick={() => onAction('fav', asset)} />
+                <MenuItem label={asset.is_favorite ? "Remove from Favorite" : "Add to Favorite"} icon={HeartIcon} onClick={() => onAction('fav', asset)} />
                 <MenuItem label="Rename" icon={PencilIcon} onClick={() => onAction('rename', asset)} />
                 <MenuItem label="Download" icon={DownloadIcon} onClick={() => onAction('download', asset)} />
                 
                 <div className="h-px bg-slate-800 my-1 mx-2"></div>
                 
                 <MenuItem label="Open Location" icon={FolderOpenIcon} onClick={() => onAction('open_location', asset)} />
-                <MenuItem label="Hide" icon={EyeOffIcon} onClick={() => onAction('hide', asset)} />
+                <MenuItem label={asset.is_hidden ? "Unhide" : "Hide"} icon={EyeOffIcon} onClick={() => onAction('hide', asset)} />
             </motion.div>
         </AnimatePresence>
     );

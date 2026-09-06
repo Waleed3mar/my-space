@@ -6,6 +6,8 @@ DB_NAME = os.path.abspath(
     os.environ.get("MY_SPACE_DB_PATH", os.path.join(_BASE_DIR, "media.db"))
 )
 
+RESERVED_MEDIA_STATE_TAGS = ("FAV", "HIDDEN")
+
 def get_db_connection():
     conn = sqlite3.connect(DB_NAME, timeout=15)
     conn.row_factory = sqlite3.Row
@@ -45,6 +47,43 @@ def delete_media_asset_record(conn, asset_id: int):
                 pass
     conn.execute("DELETE FROM media_movies WHERE media_id = ?", (asset_id,))
     conn.execute("DELETE FROM media_assets WHERE id = ?", (asset_id,))
+
+
+def migrate_reserved_media_state_tags(conn):
+    """Promote legacy FAV/HIDDEN tag links into dedicated media flags.
+
+    The tag registry rows are intentionally preserved for compatibility/history,
+    while their media relationships are removed so taxonomy and intrinsic media
+    state cannot drift apart again.
+    """
+    conn.execute('''
+        UPDATE media_assets
+        SET is_favorite = 1
+        WHERE EXISTS (
+            SELECT 1
+            FROM media_tags mt
+            JOIN tags t ON t.id = mt.tag_id
+            WHERE mt.media_id = media_assets.id
+              AND UPPER(t.name) = 'FAV'
+        )
+    ''')
+    conn.execute('''
+        UPDATE media_assets
+        SET is_hidden = 1
+        WHERE EXISTS (
+            SELECT 1
+            FROM media_tags mt
+            JOIN tags t ON t.id = mt.tag_id
+            WHERE mt.media_id = media_assets.id
+              AND UPPER(t.name) = 'HIDDEN'
+        )
+    ''')
+    conn.execute('''
+        DELETE FROM media_tags
+        WHERE tag_id IN (
+            SELECT id FROM tags WHERE UPPER(name) IN ('FAV', 'HIDDEN')
+        )
+    ''')
 
 def init_db():
     conn = get_db_connection()
@@ -257,6 +296,11 @@ def init_db():
         cursor.execute('ALTER TABLE media_assets ADD COLUMN is_hidden BOOLEAN DEFAULT 0')
     except sqlite3.OperationalError:
         pass
+
+    # FAV/HIDDEN used to be represented as ordinary taxonomy tags. Promote
+    # those relationships once the dedicated columns are guaranteed to exist.
+    migrate_reserved_media_state_tags(conn)
+
     try:
         cursor.execute('ALTER TABLE media_assets ADD COLUMN album_id INTEGER REFERENCES albums(id)')
     except sqlite3.OperationalError:

@@ -7,6 +7,7 @@ from pathlib import Path
 from fastapi import HTTPException
 
 import app as backend_app
+import database as backend_database
 
 
 class LibraryOrganizationTests(unittest.TestCase):
@@ -25,6 +26,7 @@ class LibraryOrganizationTests(unittest.TestCase):
                 file_name TEXT NOT NULL,
                 source_domain TEXT,
                 album_id INTEGER,
+                is_favorite INTEGER DEFAULT 0,
                 is_hidden INTEGER DEFAULT 0,
                 created_at TEXT DEFAULT CURRENT_TIMESTAMP
             );
@@ -142,6 +144,91 @@ class LibraryOrganizationTests(unittest.TestCase):
 
         related = backend_app.get_related_media(1)
         self.assertEqual([item["id"] for item in related], [2])
+
+    def test_legacy_favorite_and_hidden_tags_migrate_to_media_flags(self):
+        conn = self.connection_factory()
+        conn.executemany(
+            "INSERT INTO media_assets (id, file_path, file_type, file_name) VALUES (?, ?, 'image', ?)",
+            [(1, "favorite.jpg", "favorite.jpg"), (2, "hidden.jpg", "hidden.jpg")],
+        )
+        conn.execute("INSERT INTO tags (id, name) VALUES (21, 'FAV')")
+        conn.execute("INSERT INTO tags (id, name) VALUES (22, 'HIDDEN')")
+        conn.executemany(
+            "INSERT INTO media_tags (media_id, tag_id) VALUES (?, ?)",
+            [(1, 21), (2, 22)],
+        )
+
+        backend_database.migrate_reserved_media_state_tags(conn)
+        conn.commit()
+
+        favorite = conn.execute("SELECT is_favorite FROM media_assets WHERE id = 1").fetchone()
+        hidden = conn.execute("SELECT is_hidden FROM media_assets WHERE id = 2").fetchone()
+        links = conn.execute("SELECT COUNT(*) FROM media_tags").fetchone()[0]
+        reserved_rows = conn.execute(
+            "SELECT COUNT(*) FROM tags WHERE UPPER(name) IN ('FAV', 'HIDDEN')"
+        ).fetchone()[0]
+        conn.close()
+
+        self.assertEqual(favorite["is_favorite"], 1)
+        self.assertEqual(hidden["is_hidden"], 1)
+        self.assertEqual(links, 0)
+        self.assertEqual(reserved_rows, 2)
+
+    def test_favorite_hidden_single_and_bulk_state_endpoints(self):
+        conn = self.connection_factory()
+        conn.executemany(
+            "INSERT INTO media_assets (id, file_path, file_type, file_name) VALUES (?, ?, 'image', ?)",
+            [(1, "one.jpg", "one.jpg"), (2, "two.jpg", "two.jpg")],
+        )
+        conn.commit()
+        conn.close()
+
+        backend_app.update_media_favorite(
+            1, backend_app.FavoriteStateRequest(is_favorite=True)
+        )
+        bulk_result = backend_app.update_bulk_media_hidden(
+            backend_app.BulkHiddenStateRequest(ids=[1, 2, 999], is_hidden=True)
+        )
+
+        conn = self.connection_factory()
+        rows = conn.execute(
+            "SELECT id, is_favorite, is_hidden FROM media_assets ORDER BY id"
+        ).fetchall()
+        conn.close()
+
+        self.assertEqual(dict(rows[0]), {"id": 1, "is_favorite": 1, "is_hidden": 1})
+        self.assertEqual(dict(rows[1]), {"id": 2, "is_favorite": 0, "is_hidden": 1})
+        self.assertEqual(bulk_result["updated"], [1, 2])
+        self.assertEqual(bulk_result["missing"], [999])
+
+    def test_reserved_state_names_are_not_available_as_taxonomy_tags(self):
+        conn = self.connection_factory()
+        conn.execute(
+            "INSERT INTO media_assets (id, file_path, file_type, file_name) VALUES (1, 'one.jpg', 'image', 'one.jpg')"
+        )
+        conn.execute("INSERT INTO tags (id, name) VALUES (31, 'FAV')")
+        conn.execute("INSERT INTO tags (id, name) VALUES (32, 'Normal')")
+        conn.execute("INSERT INTO media_tags (media_id, tag_id) VALUES (1, 32)")
+        conn.commit()
+        conn.close()
+
+        tags = backend_app.manage_get_tags()
+        self.assertEqual([tag["name"] for tag in tags], ["Normal"])
+
+        with self.assertRaises(HTTPException) as ctx:
+            backend_app.manage_create_tag(backend_app.TagCreateRequest(name="hidden"))
+        self.assertEqual(ctx.exception.status_code, 400)
+
+        with self.assertRaises(HTTPException) as ctx:
+            backend_app.update_media_tags(1, backend_app.TagsRequest(tags=["HIDDEN"]))
+        self.assertEqual(ctx.exception.status_code, 400)
+
+        conn = self.connection_factory()
+        remaining_links = conn.execute(
+            "SELECT COUNT(*) FROM media_tags WHERE media_id = 1 AND tag_id = 32"
+        ).fetchone()[0]
+        conn.close()
+        self.assertEqual(remaining_links, 1)
 
     def test_malformed_saved_filter_is_safe_to_load(self):
         conn = self.connection_factory()

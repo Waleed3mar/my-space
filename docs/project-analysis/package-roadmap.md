@@ -45,7 +45,7 @@ The intent is to avoid polishing or expanding a subsystem whose foundations are 
 
 This package must also review whether the current data relationships are genuinely suitable for the long-term "My World" concept, rather than treating the existing organization model as automatically final.
 
-**Current state:** in progress. The first repair pass fixed partial Tag updates, real parent-tag IDs/cycle validation, Saved Filter synchronization/legacy safety, bulk album refresh, Custom Field persistence refresh, and the Related Media query/navigation path. Deeper review of Favorites/Hidden semantics and the long-term organization relationships is still pending.
+**Current state:** in progress. Repair passes have fixed partial Tag updates, real parent-tag IDs/cycle validation, Saved Filter synchronization/legacy safety, bulk album refresh, Custom Field persistence refresh, and the Related Media query/navigation path. Favorites and Hidden are now explicit media flags rather than magic taxonomy Tags; legacy `FAV`/`HIDDEN` links migrate into those flags, bulk/single state APIs use the canonical columns, and Privacy Blur remains a separate visual setting. The remaining work is the deeper review of long-term organization relationships before Package 3 is closed.
 
 ## Package 4 - Characters
 

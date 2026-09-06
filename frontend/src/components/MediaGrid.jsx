@@ -441,7 +441,7 @@ const itemMatchesFilters = (item, filters) => {
     }
 
     if (filters.showHidden === false) {
-        if (itemTags.includes('HIDDEN')) return false;
+        if (item.is_hidden) return false;
     }
 
     return true;
@@ -672,10 +672,10 @@ const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, onDelete, enableAni
               } catch(e) { console.error("Open location failed", e); }
               break;
           case 'fav':
-              toggleAssetTag(asset, 'FAV');
+              await setAssetFlag(asset, 'favorite', !asset.is_favorite);
               break;
           case 'hide':
-              toggleAssetTag(asset, 'HIDDEN');
+              await setAssetFlag(asset, 'hidden', !asset.is_hidden);
               break;
           case 'toggle_tag':
               toggleAssetTag(asset, payload);
@@ -798,6 +798,24 @@ const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, onDelete, enableAni
       }
   };
 
+  const setAssetFlag = async (asset, stateType, value) => {
+      const isFavorite = stateType === 'favorite';
+      const endpoint = isFavorite ? 'favorite' : 'hidden';
+      const field = isFavorite ? 'is_favorite' : 'is_hidden';
+      try {
+          const res = await fetch(`${API_BASE}/api/media/${asset.id}/${endpoint}`, {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ [field]: value })
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(data.detail || `Media state update failed: HTTP ${res.status}`);
+          window.dispatchEvent(new Event('media-needs-refresh'));
+      } catch (e) {
+          console.error("Media state update failed", e);
+      }
+  };
+
   const toggleAssetTag = async (asset, tagString) => {
       let currentTags = [];
       try { 
@@ -861,11 +879,20 @@ const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, onDelete, enableAni
           if(!confirm(`Delete ${ids.length} files?`)) return;
           for(const id of ids) await onDelete(id);
       } else if (actionType === 'fav' || actionType === 'hide') {
-          const tag = actionType === 'fav' ? 'FAV' : 'HIDDEN';
-          for(const id of ids) {
-              const asset = mediaList.find(a => a.id === id);
-              if(asset) await toggleAssetTag(asset, tag);
+          const isFavorite = actionType === 'fav';
+          const endpoint = isFavorite ? 'favorite' : 'hidden';
+          const field = isFavorite ? 'is_favorite' : 'is_hidden';
+          const res = await fetch(`${API_BASE}/api/media/bulk/${endpoint}`, {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ ids, [field]: true })
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(data.detail || `Bulk media state update failed: HTTP ${res.status}`);
+          if (data.missing?.length) {
+              console.warn(`Bulk ${endpoint} skipped missing media IDs`, data.missing);
           }
+          window.dispatchEvent(new Event('media-needs-refresh'));
       } else if (actionType === 'move_folder') {
           setActionPrompt({
               title: 'Move Selected to Folder',

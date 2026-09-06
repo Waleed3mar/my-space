@@ -294,6 +294,18 @@ class AlbumRequest(BaseModel):
 class TagsRequest(BaseModel):
     tags: List[str]
 
+class FavoriteStateRequest(BaseModel):
+    is_favorite: bool
+
+class HiddenStateRequest(BaseModel):
+    is_hidden: bool
+
+class BulkFavoriteStateRequest(FavoriteStateRequest):
+    ids: List[int]
+
+class BulkHiddenStateRequest(HiddenStateRequest):
+    ids: List[int]
+
 class PathRequest(BaseModel):
     file_path: str
 
@@ -755,7 +767,9 @@ def get_media(sort_by: str = "date_added", order: str = "desc", group_by: str = 
                (SELECT json_group_array(t.name) 
                 FROM media_tags mt 
                 JOIN tags t ON mt.tag_id = t.id 
-                WHERE mt.media_id = m.id AND t.is_active = 1) as tag_list,
+                WHERE mt.media_id = m.id
+                  AND t.is_active = 1
+                  AND UPPER(t.name) NOT IN ('FAV', 'HIDDEN')) as tag_list,
                (SELECT json_group_array(c.name)
                 FROM character_media cm
                 JOIN characters c ON cm.character_id = c.id
@@ -773,6 +787,8 @@ def get_media(sort_by: str = "date_added", order: str = "desc", group_by: str = 
     for row in rows:
         d = dict(row)
         d['album'] = d.get('album_name') or ""
+        d['is_favorite'] = bool(d.get('is_favorite'))
+        d['is_hidden'] = bool(d.get('is_hidden'))
         tags_raw = d.get('tag_list', "[]")
         try:
             d['tags'] = json.loads(tags_raw) if tags_raw else []
@@ -1213,6 +1229,17 @@ class TagUpdateRequest(BaseModel):
     parent_id: Optional[int] = None
 
 
+RESERVED_MEDIA_STATE_TAGS = {"FAV", "HIDDEN"}
+
+
+def _ensure_taxonomy_tag_name(name: str):
+    if name.strip().upper() in RESERVED_MEDIA_STATE_TAGS:
+        raise HTTPException(
+            status_code=400,
+            detail="FAV and HIDDEN are reserved media states, not taxonomy tags",
+        )
+
+
 def _request_fields_set(req: BaseModel):
     """Return explicitly supplied Pydantic fields across v1/v2."""
     fields = getattr(req, "model_fields_set", None)
@@ -1285,7 +1312,12 @@ def manage_clear_album(album_id: int):
 @app.get("/api/manage/sources/tags")
 def manage_get_tags():
     conn = get_db_connection()
-    cursor = conn.execute("SELECT id, name, is_active, avatar_id, aliases, parent_id FROM tags ORDER BY name ASC")
+    cursor = conn.execute('''
+        SELECT id, name, is_active, avatar_id, aliases, parent_id
+        FROM tags
+        WHERE UPPER(name) NOT IN ('FAV', 'HIDDEN')
+        ORDER BY name ASC
+    ''')
     rows = cursor.fetchall()
     res = []
     for r in rows:
@@ -1304,6 +1336,7 @@ def manage_create_tag(req: TagCreateRequest):
         tag_name = req.name.strip()
         if not tag_name:
             raise HTTPException(status_code=400, detail="Tag name cannot be empty")
+        _ensure_taxonomy_tag_name(tag_name)
         _validate_tag_parent(conn, None, req.parent_id)
         cursor = conn.execute(
             "INSERT INTO tags (name, is_active, avatar_id, aliases, parent_id) VALUES (?, ?, ?, ?, ?)",
@@ -1333,6 +1366,7 @@ def manage_update_tag(tag_id: int, req: TagUpdateRequest):
             name = (req.name or "").strip()
             if not name:
                 raise HTTPException(status_code=400, detail="Tag name cannot be empty")
+            _ensure_taxonomy_tag_name(name)
             assignments.append("name = ?")
             values.append(name)
         if "is_active" in supplied:
@@ -1382,7 +1416,12 @@ def manage_clear_tag(tag_id: int):
 @app.get("/api/media/tags")
 def get_tags():
     conn = get_db_connection()
-    cursor = conn.execute("SELECT name FROM tags WHERE is_active = 1")
+    cursor = conn.execute('''
+        SELECT name
+        FROM tags
+        WHERE is_active = 1
+          AND UPPER(name) NOT IN ('FAV', 'HIDDEN')
+    ''')
     all_tags = [row["name"] for row in cursor.fetchall()]
     conn.close()
     return {"tags": all_tags}
@@ -1412,37 +1451,106 @@ def update_media_album(asset_id: int, req: AlbumRequest):
     conn.close()
     return {"message": "Success", "album": album_name}
 
+
+def _set_media_flag(asset_id: int, column: str, value: bool):
+    if column not in {"is_favorite", "is_hidden"}:
+        raise ValueError("Unsupported media flag")
+
+    conn = get_db_connection()
+    try:
+        cursor = conn.execute(
+            f"UPDATE media_assets SET {column} = ? WHERE id = ?",
+            (1 if value else 0, asset_id),
+        )
+        if cursor.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Asset not found")
+        conn.commit()
+        return {"id": asset_id, column: bool(value)}
+    finally:
+        conn.close()
+
+
+def _set_bulk_media_flag(ids: List[int], column: str, value: bool):
+    if column not in {"is_favorite", "is_hidden"}:
+        raise ValueError("Unsupported media flag")
+
+    unique_ids = list(dict.fromkeys(ids))
+    updated = []
+    missing = []
+    conn = get_db_connection()
+    try:
+        for asset_id in unique_ids:
+            cursor = conn.execute(
+                f"UPDATE media_assets SET {column} = ? WHERE id = ?",
+                (1 if value else 0, asset_id),
+            )
+            (updated if cursor.rowcount else missing).append(asset_id)
+        conn.commit()
+        return {"updated": updated, "missing": missing, column: bool(value)}
+    finally:
+        conn.close()
+
+
+@app.put("/api/media/bulk/favorite")
+def update_bulk_media_favorite(req: BulkFavoriteStateRequest):
+    return _set_bulk_media_flag(req.ids, "is_favorite", req.is_favorite)
+
+
+@app.put("/api/media/bulk/hidden")
+def update_bulk_media_hidden(req: BulkHiddenStateRequest):
+    return _set_bulk_media_flag(req.ids, "is_hidden", req.is_hidden)
+
+
+@app.put("/api/media/{asset_id}/favorite")
+def update_media_favorite(asset_id: int, req: FavoriteStateRequest):
+    return _set_media_flag(asset_id, "is_favorite", req.is_favorite)
+
+
+@app.put("/api/media/{asset_id}/hidden")
+def update_media_hidden(asset_id: int, req: HiddenStateRequest):
+    return _set_media_flag(asset_id, "is_hidden", req.is_hidden)
+
 @app.put("/api/media/{asset_id}/tags")
 def update_media_tags(asset_id: int, req: TagsRequest):
-    conn = get_db_connection()
-    cursor = conn.execute("SELECT id FROM media_assets WHERE id = ?", (asset_id,))
-    if not cursor.fetchone():
-        conn.close()
-        raise HTTPException(status_code=404, detail="Asset not found")
-        
-    # Clear existing mapping for this asset
-    conn.execute("DELETE FROM media_tags WHERE media_id = ?", (asset_id,))
-    
-    # Process incoming tags map
+    normalized_tags = []
     for tag_name in req.tags:
         t_name = tag_name.strip()
-        if not t_name: continue
-        cursor = conn.execute("SELECT id FROM tags WHERE name = ?", (t_name,))
-        res = cursor.fetchone()
-        if res:
-            tag_id = res['id']
-        else:
-            cursor = conn.execute("INSERT INTO tags (name, is_active) VALUES (?, 1)", (t_name,))
-            tag_id = cursor.lastrowid
-            
-        try:
-            conn.execute("INSERT INTO media_tags (media_id, tag_id) VALUES (?, ?)", (asset_id, tag_id))
-        except sqlite3.IntegrityError:
-            pass # Skip duplicates
-            
-    conn.commit()
-    conn.close()
-    return {"message": "Success", "tags": req.tags}
+        if not t_name:
+            continue
+        _ensure_taxonomy_tag_name(t_name)
+        normalized_tags.append(t_name)
+
+    conn = get_db_connection()
+    try:
+        cursor = conn.execute("SELECT id FROM media_assets WHERE id = ?", (asset_id,))
+        if not cursor.fetchone():
+            raise HTTPException(status_code=404, detail="Asset not found")
+
+        # Clear existing mapping for this asset only after the complete request
+        # has been validated so a reserved legacy state cannot erase taxonomy.
+        conn.execute("DELETE FROM media_tags WHERE media_id = ?", (asset_id,))
+
+        for t_name in normalized_tags:
+            cursor = conn.execute("SELECT id FROM tags WHERE name = ?", (t_name,))
+            res = cursor.fetchone()
+            if res:
+                tag_id = res['id']
+            else:
+                cursor = conn.execute("INSERT INTO tags (name, is_active) VALUES (?, 1)", (t_name,))
+                tag_id = cursor.lastrowid
+
+            try:
+                conn.execute("INSERT INTO media_tags (media_id, tag_id) VALUES (?, ?)", (asset_id, tag_id))
+            except sqlite3.IntegrityError:
+                pass # Skip duplicates
+
+        conn.commit()
+        return {"message": "Success", "tags": normalized_tags}
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 class GalleryPerformanceRecord(BaseModel):
     session_id: str
