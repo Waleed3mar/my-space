@@ -1329,7 +1329,7 @@ const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, enableAnimations = 
         <div
           className={`activity-context-strip ${selectionMode || selectedAssets.size > 0 ? 'activity-context-strip--selection' : ''}`}
           onClick={(event) => {
-              if (event.target.closest('button, input, select, textarea, a, [role="button"]')) return;
+              if (event.target.closest('button, input, select, textarea, a')) return;
               toggleActivityDrawer('summary');
           }}
         >
