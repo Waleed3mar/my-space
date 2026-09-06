@@ -156,6 +156,7 @@ function AppContent() {
       {activeTab === 'home' && (
            <HomeDashboard 
                mediaList={mediaList} 
+               enableAnimations={enableAnimations}
                onSelectMedia={(m) => {
                    setActiveTab('gallery');
                    setSelectedMedia(m);

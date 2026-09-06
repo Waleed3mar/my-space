@@ -3,18 +3,26 @@ import { API_BASE } from '../config';
 import { DynamicBackground } from './DynamicBackground';
 import { motion } from 'framer-motion';
 
-const ZoomCarousel = ({ media, onSelectMedia, section }) => {
+const normalizeFsPath = (value = '') => value.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+
+const isPathInsideFolder = (filePath, folderPath) => {
+    const file = normalizeFsPath(filePath);
+    const folder = normalizeFsPath(folderPath);
+    return Boolean(folder) && (file === folder || file.startsWith(`${folder}/`));
+};
+
+const ZoomCarousel = ({ media, onSelectMedia, section, enableAnimations }) => {
     const [currentIndex, setCurrentIndex] = useState(0);
     const delays = { slow: 4000, normal: 2500, fast: 1500 };
     const intervalTime = delays[section.speed || 'normal'] || 2500;
 
     useEffect(() => {
-        if (media.length <= 1) return;
+        if (!enableAnimations || media.length <= 1) return;
         const timer = setInterval(() => {
             setCurrentIndex((prev) => (prev + 1) % media.length);
         }, intervalTime);
         return () => clearInterval(timer);
-    }, [media.length, intervalTime]);
+    }, [media.length, intervalTime, enableAnimations]);
 
     return (
         <div className="relative w-full h-[280px] flex items-center justify-center overflow-hidden mb-6">
@@ -59,7 +67,7 @@ const ZoomCarousel = ({ media, onSelectMedia, section }) => {
                             opacity: opacity,
                             zIndex: zIndex
                         }}
-                        transition={{ duration: 0.7, ease: [0.32, 0.72, 0, 1] }}
+                        transition={enableAnimations ? { duration: 0.7, ease: [0.32, 0.72, 0, 1] } : { duration: 0 }}
                         className="absolute w-72 h-44 rounded-2xl overflow-hidden cursor-pointer shadow-[0_0_30px_rgba(0,0,0,0.6)]"
                         onClick={() => {
                             if (offset === 0) onSelectMedia(m);
@@ -67,7 +75,7 @@ const ZoomCarousel = ({ media, onSelectMedia, section }) => {
                         }}
                     >
                         <img 
-                            src={m.file_type === 'video' ? `${API_BASE}/api/thumbnail/${m.id}` : `${API_BASE}/api/serve?filepath=${encodeURIComponent(m.file_path)}`}
+                            src={m.file_type === 'video' ? `${API_BASE}/api/thumbnail/${m.id}` : `${API_BASE}/api/media/${m.id}/image`}
                             className="w-full h-full object-cover"
                             alt={m.file_name}
                             loading="lazy"
@@ -84,7 +92,7 @@ const ZoomCarousel = ({ media, onSelectMedia, section }) => {
 };
 
 // Main Section Dispatcher
-const MediaSectionRenderer = ({ section, allMedia, onSelectMedia }) => {
+const MediaSectionRenderer = ({ section, allMedia, onSelectMedia, enableAnimations }) => {
     const filteredMedia = allMedia.filter(m => {
         if (!m.file_path) return false;
         
@@ -100,9 +108,7 @@ const MediaSectionRenderer = ({ section, allMedia, onSelectMedia }) => {
             if (!rule || !rule.type || !rule.value) return true; // skip empty rules
             
             if (rule.type === 'folder') {
-                const normalizedItemPath = m.file_path.replace(/\\/g, '/').toLowerCase();
-                const normalizedSecValue = rule.value.replace(/\\/g, '/').toLowerCase();
-                return normalizedItemPath.includes(normalizedSecValue);
+                return isPathInsideFolder(m.file_path, rule.value);
             }
             if (rule.type === 'album') {
                 return (m.album && m.album.toLowerCase() === rule.value.toLowerCase());
@@ -157,23 +163,23 @@ const MediaSectionRenderer = ({ section, allMedia, onSelectMedia }) => {
                     <p className="font-medium tracking-wide">No {section.mediaType !== 'all' ? section.mediaType : 'media'} found for this {section.type}</p>
                 </div>
             ) : layout === 'carousel' ? (
-                <ZoomCarousel media={cappedMedia} onSelectMedia={onSelectMedia} section={section} />
+                <ZoomCarousel media={cappedMedia} onSelectMedia={onSelectMedia} section={section} enableAnimations={enableAnimations} />
             ) : (
-                <div className="flex group w-max">
+                <div className={`group w-full ${enableAnimations ? 'overflow-hidden' : 'overflow-x-auto custom-scrollbar'}`}>
                     <div 
-                        className="flex gap-4 px-4 w-max animate-marquee-dynamic group-hover:[animation-play-state:paused]"
-                        style={{ 
+                        className={`flex gap-4 px-4 w-max ${enableAnimations ? 'animate-marquee-dynamic group-hover:[animation-play-state:paused]' : ''}`}
+                        style={enableAnimations ? {
                             animationDuration: `${cappedMedia.length * (section.speed === 'fast' ? 1.5 : section.speed === 'slow' ? 4 : 2.5)}s` 
-                        }}
+                        } : undefined}
                     >
-                        {[...cappedMedia, ...cappedMedia, ...cappedMedia].map((media, idx) => (
+                        {(enableAnimations ? [...cappedMedia, ...cappedMedia, ...cappedMedia] : cappedMedia).map((media, idx) => (
                             <div 
                                 key={`${media.id}-${idx}`} 
                                 onClick={() => onSelectMedia(media)}
-                                className="w-64 h-40 flex-shrink-0 rounded-2xl overflow-hidden cursor-pointer border border-white/5 hover:border-white/30 transition-all shadow-xl hover:shadow-[0_0_25px_rgba(255,255,255,0.15)] hover:scale-105 duration-300 relative bg-neutral-900"
+                                className={`w-64 h-40 flex-shrink-0 rounded-2xl overflow-hidden cursor-pointer border border-white/5 hover:border-white/30 shadow-xl hover:shadow-[0_0_25px_rgba(255,255,255,0.15)] relative bg-neutral-900 ${enableAnimations ? 'transition-all hover:scale-105 duration-300' : ''}`}
                             >
                                 <img 
-                                    src={media.file_type === 'video' ? `${API_BASE}/api/thumbnail/${media.id}` : `${API_BASE}/api/serve?filepath=${encodeURIComponent(media.file_path)}`}
+                                    src={media.file_type === 'video' ? `${API_BASE}/api/thumbnail/${media.id}` : `${API_BASE}/api/media/${media.id}/image`}
                                     className="w-full h-full object-cover"
                                     alt={media.file_name}
                                     loading="lazy"
@@ -195,7 +201,7 @@ const MediaSectionRenderer = ({ section, allMedia, onSelectMedia }) => {
     );
 };
 
-export const HomeDashboard = ({ onSelectMedia, mediaList }) => {
+export const HomeDashboard = ({ onSelectMedia, mediaList, enableAnimations = true }) => {
     const [config, setConfig] = useState({ 
         background: { type: 'particles' }, 
         sections: [],
@@ -260,12 +266,12 @@ export const HomeDashboard = ({ onSelectMedia, mediaList }) => {
             </div>
 
             {/* Sticky Shrinking Header */}
-            <div className={`sticky top-0 z-50 transition-all duration-500 backdrop-blur-md border-b flex justify-between items-center px-8 ${scrolled ? 'py-4 bg-black/60 border-white/10 shadow-2xl' : 'py-16 bg-transparent border-transparent'}`}>
-                <div className={`transition-all duration-500 ${scrolled ? 'scale-75 origin-left' : 'scale-100 origin-center mx-auto text-center'}`}>
-                    <h1 className={`font-extrabold tracking-tight bg-clip-text text-transparent bg-gradient-to-r from-white to-white/50 drop-shadow-lg transition-all duration-500 ${scrolled ? 'text-4xl' : 'text-6xl mb-4'}`}>
+            <div className={`sticky top-0 z-50 backdrop-blur-md border-b flex justify-between items-center px-8 ${enableAnimations ? 'transition-all duration-500' : ''} ${scrolled ? 'py-4 bg-black/60 border-white/10 shadow-2xl' : 'py-16 bg-transparent border-transparent'}`}>
+                <div className={`${enableAnimations ? 'transition-all duration-500' : ''} ${scrolled ? 'scale-75 origin-left' : 'scale-100 origin-center mx-auto text-center'}`}>
+                    <h1 className={`font-extrabold tracking-tight bg-clip-text text-transparent bg-gradient-to-r from-white to-white/50 drop-shadow-lg ${enableAnimations ? 'transition-all duration-500' : ''} ${scrolled ? 'text-4xl' : 'text-6xl mb-4'}`}>
                         {config.welcomeTitle || 'Welcome to Workspace'}
                     </h1>
-                    <p className={`text-white/70 tracking-wide font-light drop-shadow transition-all duration-500 ${scrolled ? 'text-sm opacity-0 hidden' : 'text-xl opacity-100'}`}>
+                    <p className={`text-white/70 tracking-wide font-light drop-shadow ${enableAnimations ? 'transition-all duration-500' : ''} ${scrolled ? 'text-sm opacity-0 hidden' : 'text-xl opacity-100'}`}>
                         {config.welcomeSubtitle || 'Immerse yourself in your infinite library'}
                     </p>
                 </div>
@@ -277,15 +283,16 @@ export const HomeDashboard = ({ onSelectMedia, mediaList }) => {
                     {config.sections && config.sections.length > 0 ? (
                         config.sections.map((section, idx) => (
                             <motion.div 
-                                initial={{ opacity: 0, x: -50 }}
+                                initial={enableAnimations ? { opacity: 0, x: -50 } : false}
                                 animate={{ opacity: 1, x: 0 }}
-                                transition={{ delay: 0.1 * idx }}
+                                transition={enableAnimations ? { delay: 0.1 * idx } : { duration: 0 }}
                                 key={`${section.id}-${mountKey}-${idx}`}
                             >
                                 <MediaSectionRenderer 
                                     section={section} 
                                     allMedia={mediaList} 
                                     onSelectMedia={onSelectMedia} 
+                                    enableAnimations={enableAnimations}
                                 />
                             </motion.div>
                         ))

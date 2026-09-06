@@ -2,6 +2,14 @@ import { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { API_BASE } from '../config';
 
+const normalizeFsPath = (value = '') => value.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+
+const isPathInsideFolder = (filePath, folderPath) => {
+    const file = normalizeFsPath(filePath);
+    const folder = normalizeFsPath(folderPath);
+    return Boolean(folder) && (file === folder || file.startsWith(`${folder}/`));
+};
+
 // 1. Particle System component (Canvas based)
 const ParticleBackground = () => {
     const canvasRef = useRef(null);
@@ -84,16 +92,26 @@ const AlbumSlideshow = ({ albumPath }) => {
 
     useEffect(() => {
         if (!albumPath) return;
-        // Fetch media for this path. For now, fetch all and filter client side
-        // In reality we should use an API param, but let's filter locally for simplicity
+
+        let cancelled = false;
         fetch(`${API_BASE}/api/media`)
-            .then(r => r.json())
+            .then(r => {
+                if (!r.ok) throw new Error(`Media request failed (${r.status})`);
+                return r.json();
+            })
             .then(data => {
-                const filtered = data.filter(m => m.file_path.startsWith(albumPath) && m.file_type === 'image');
-                if (filtered.length > 0) {
-                    setImages(filtered);
-                }
+                if (cancelled || !Array.isArray(data)) return;
+                const filtered = data.filter(m => m.file_type === 'image' && isPathInsideFolder(m.file_path, albumPath));
+                setImages(filtered);
+                setCurrentIndex(0);
+            })
+            .catch(() => {
+                if (!cancelled) setImages([]);
             });
+
+        return () => {
+            cancelled = true;
+        };
     }, [albumPath]);
 
     useEffect(() => {
@@ -111,7 +129,7 @@ const AlbumSlideshow = ({ albumPath }) => {
             <AnimatePresence>
                 <motion.img
                     key={currentIndex}
-                    src={`${API_BASE}/api/serve?filepath=${encodeURIComponent(images[currentIndex].file_path)}`}
+                    src={`${API_BASE}/api/media/${images[currentIndex].id}/image`}
                     initial={{ opacity: 0 }}
                     animate={{ opacity: 0.3 }}
                     exit={{ opacity: 0 }}
@@ -125,10 +143,19 @@ const AlbumSlideshow = ({ albumPath }) => {
 
 
 // Main Wrapper Component
-export const DynamicBackground = ({ config }) => {
+export const DynamicBackground = ({ config, mediaList = [] }) => {
     if (!config) return <div className="absolute inset-0 bg-neutral-900" />;
 
-    const { type, filePath } = config; 
+    const { type, filePath } = config;
+    const configuredMedia = filePath
+        ? mediaList.find(media => normalizeFsPath(media.file_path) === normalizeFsPath(filePath))
+        : null;
+    const videoSource = configuredMedia?.file_type === 'video'
+        ? `${API_BASE}/api/media/${configuredMedia.id}/video`
+        : `${API_BASE}/api/serve?filepath=${encodeURIComponent(filePath || '')}`;
+    const imageSource = configuredMedia?.file_type === 'image'
+        ? `${API_BASE}/api/media/${configuredMedia.id}/image`
+        : `${API_BASE}/api/serve?filepath=${encodeURIComponent(filePath || '')}`;
     // Types: 'video', 'gif', 'album', 'particles', 'none'
 
     return (
@@ -139,13 +166,13 @@ export const DynamicBackground = ({ config }) => {
                     loop 
                     muted 
                     className="absolute inset-0 w-full h-full object-cover opacity-40"
-                    src={`${API_BASE}/api/serve?filepath=${encodeURIComponent(filePath)}`} 
+                    src={videoSource}
                 />
             )}
             
             {type === 'gif' && filePath && (
                 <img 
-                    src={`${API_BASE}/api/serve?filepath=${encodeURIComponent(filePath)}`} 
+                    src={imageSource}
                     className="absolute inset-0 w-full h-full object-cover opacity-40"
                     alt="Background GIF"
                 />
@@ -156,7 +183,7 @@ export const DynamicBackground = ({ config }) => {
             )}
 
             {type === 'album' && filePath && (
-                <AlbumSlideshow albumPath={filePath} />
+                <AlbumSlideshow key={filePath} albumPath={filePath} />
             )}
             
             {/* Gradient Overlay to ensure text readability */}

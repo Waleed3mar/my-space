@@ -75,11 +75,17 @@ const SettingsDashboard = () => {
     };
 
     const saveHomeConfig = async (newConfig) => {
-        await fetch(`${API_BASE}/api/settings/home_config`, {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ value: JSON.stringify(newConfig) })
-        });
+        setHomeConfig(newConfig);
+        try {
+            const response = await fetch(`${API_BASE}/api/settings/home_config`, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ value: JSON.stringify(newConfig) })
+            });
+            if (!response.ok) throw new Error(`Home settings save failed (${response.status})`);
+        } catch (error) {
+            console.error('Failed to persist Home settings', error);
+        }
     };
 
     return (
