@@ -49,7 +49,20 @@ This package must also review whether the current data relationships are genuine
 
 ### Pre-Package 4 cross-cutting infrastructure pass
 
-Before starting Characters, the Gallery bulk-action flow and bottom status bar received a shared infrastructure pass. Bulk delete now uses one confirmation and one queued logical operation with child progress/failure reporting. The bottom bar is being promoted into the Activity Center with separate Summary, Notifications, Operations, and Information drawers, while transient notifications and persistent operations remain independently visible. A reusable `--ui-*` visual token layer now sits above the existing themes so new UI can share surfaces, semantic states, radii, shadows, and motion rules. The design-system baseline is documented in `visual-system.md`.
+Before starting Characters, the Gallery bulk-action flow and bottom status bar received a shared infrastructure pass. Bulk delete now uses one confirmation and one queued logical operation with child progress/failure reporting. The bottom bar is now the Activity Center with separate Summary, Notifications, Operations, and Information drawers, while transient notifications and persistent operations remain independently visible. Notifications use a vertical feed, confirmations render inside the bar instead of native dialogs, Gallery selection/edit mode uses the same visual language, and clicking the normal bar context opens/toggles Summary. A reusable `--ui-*` visual token layer sits above the existing themes so new UI can share surfaces, semantic states, radii, shadows, and motion rules. The design-system baseline is documented in `visual-system.md`.
+
+**Current state:** implemented and verified through commits `3131ae8` and `3e18196`. Frontend lint and production build pass after the latest refinement.
+
+### Package 3B - Organization enhancements before Characters
+
+These agreed enhancements remain in the plan after the repair baseline and Activity Center infrastructure work:
+
+1. Smart Collections / Smart Albums.
+2. Advanced Tag behavior.
+3. Bulk Metadata Editor.
+4. Typed Custom Fields.
+
+**Current state:** pending. Resume these in this order after any immediate Activity Center visual corrections are accepted, then proceed to Package 4.
 
 ## Package 4 - Characters
 
