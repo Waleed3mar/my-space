@@ -45,7 +45,7 @@ The intent is to avoid polishing or expanding a subsystem whose foundations are 
 
 This package must also review whether the current data relationships are genuinely suitable for the long-term "My World" concept, rather than treating the existing organization model as automatically final.
 
-**Current state:** this is the next package in the agreed sequence.
+**Current state:** in progress. The first repair pass fixed partial Tag updates, real parent-tag IDs/cycle validation, Saved Filter synchronization/legacy safety, bulk album refresh, Custom Field persistence refresh, and the Related Media query/navigation path. Deeper review of Favorites/Hidden semantics and the long-term organization relationships is still pending.
 
 ## Package 4 - Characters
 

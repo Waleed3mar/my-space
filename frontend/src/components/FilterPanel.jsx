@@ -23,27 +23,34 @@ export default function FilterPanel({ filters, setFilters, onClose, mediaList })
     const saveCurrentFilter = async () => {
         if (!newFilterName.trim()) return;
         try {
-            await fetch(`${API_BASE}/api/filters`, {
+            const saveRes = await fetch(`${API_BASE}/api/filters`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ name: newFilterName, filter_data: filters })
+                body: JSON.stringify({ name: newFilterName.trim(), filter_data: filters })
             });
+            if (!saveRes.ok) throw new Error(`Filter save failed: HTTP ${saveRes.status}`);
             const res = await fetch(`${API_BASE}/api/filters`);
+            if (!res.ok) throw new Error(`Filter refresh failed: HTTP ${res.status}`);
             const data = await res.json();
             if (data.filters) setSavedFilters(data.filters);
             setNewFilterName('');
             setIsSavingFilter(false);
-        } catch {
+            window.dispatchEvent(new Event('filters-updated'));
+        } catch (error) {
             // Keep the current local filter state if persistence fails.
+            console.error(error);
         }
     };
 
     const deleteFilter = async (id) => {
         try {
-            await fetch(`${API_BASE}/api/filters/${id}`, { method: 'DELETE' });
+            const res = await fetch(`${API_BASE}/api/filters/${id}`, { method: 'DELETE' });
+            if (!res.ok) throw new Error(`Filter delete failed: HTTP ${res.status}`);
             setSavedFilters(prev => prev.filter(f => f.id !== id));
-        } catch {
+            window.dispatchEvent(new Event('filters-updated'));
+        } catch (error) {
             // Keep the current local filter list if deletion fails.
+            console.error(error);
         }
     };
     

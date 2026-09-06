@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { API_BASE } from '../config';
 import { MediaSelectorModal } from './MediaSelectorModal';
@@ -6,19 +6,54 @@ import { MediaSelectorModal } from './MediaSelectorModal';
 const XIcon = () => <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="w-5 h-5"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>;
 const ImageIcon = ({ className }) => <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className={className}><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>;
 
-export function TagCreatorModal({ isOpen, onClose, onCreated, mediaList = [], allTags = [] }) {
+export function TagCreatorModal({ isOpen, onClose, onCreated, mediaList = [] }) {
     const [name, setName] = useState("");
     const [aliases, setAliases] = useState("");
     const [parentId, setParentId] = useState("");
     const [avatarAssetId, setAvatarAssetId] = useState(null);
     const [selectorType, setSelectorType] = useState(null);
+    const [parentTags, setParentTags] = useState([]);
+    const [error, setError] = useState('');
+    const [submitting, setSubmitting] = useState(false);
+
+    useEffect(() => {
+        if (!isOpen) return;
+        setName('');
+        setAliases('');
+        setParentId('');
+        setAvatarAssetId(null);
+        setSelectorType(null);
+        setError('');
+        setSubmitting(false);
+
+        let cancelled = false;
+        fetch(`${API_BASE}/api/manage/sources/tags`)
+            .then(res => {
+                if (!res.ok) throw new Error(`Tag registry request failed: HTTP ${res.status}`);
+                return res.json();
+            })
+            .then(data => {
+                if (!cancelled) setParentTags(Array.isArray(data) ? data : []);
+            })
+            .catch(err => {
+                if (!cancelled) {
+                    setParentTags([]);
+                    console.error('Failed to load parent tags:', err);
+                }
+            });
+        return () => { cancelled = true; };
+    }, [isOpen]);
 
     const handleSubmit = async (e) => {
         e.preventDefault();
+        const cleanName = name.trim();
+        if (!cleanName || submitting) return;
+        setError('');
+        setSubmitting(true);
         const aliasArray = aliases.split(',').map(s => s.trim()).filter(Boolean);
         
         const payload = {
-            name: name.trim(),
+            name: cleanName,
             is_active: true,
             avatar_id: avatarAssetId,
             aliases: aliasArray,
@@ -31,12 +66,16 @@ export function TagCreatorModal({ isOpen, onClose, onCreated, mediaList = [], al
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(payload)
             });
-            if (res.ok) {
-                if (onCreated) onCreated();
-                onClose();
-            }
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(data.detail || `Tag creation failed: HTTP ${res.status}`);
+            window.dispatchEvent(new Event('tags-updated'));
+            if (onCreated) onCreated(data);
+            onClose();
         } catch (error) {
             console.error("Failed to create tag:", error);
+            setError(error.message || 'Failed to create tag.');
+        } finally {
+            setSubmitting(false);
         }
     };
 
@@ -69,7 +108,7 @@ export function TagCreatorModal({ isOpen, onClose, onCreated, mediaList = [], al
                             <label className="text-xs font-bold text-slate-400 uppercase tracking-widest">Parent Tag</label>
                             <select value={parentId} onChange={e => setParentId(e.target.value)} className="bg-slate-800 border-2 border-slate-700 focus:border-emerald-500 text-white rounded-xl px-2 py-2 transition-all outline-none cursor-pointer">
                                 <option value="">None</option>
-                                {allTags.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
+                                {parentTags.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
                             </select>
                         </div>
                         <div className="flex flex-col gap-1.5 flex-none w-24">
@@ -80,8 +119,14 @@ export function TagCreatorModal({ isOpen, onClose, onCreated, mediaList = [], al
                         </div>
                     </div>
 
-                    <button type="submit" className="w-full bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-black tracking-widest uppercase py-3 rounded-xl shadow-lg transition-all mt-2">
-                        CREATE TAG
+                    {error && (
+                        <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-sm text-rose-300">
+                            {error}
+                        </div>
+                    )}
+
+                    <button disabled={submitting} type="submit" className="w-full bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 disabled:opacity-50 disabled:cursor-wait text-white font-black tracking-widest uppercase py-3 rounded-xl shadow-lg transition-all mt-2">
+                        {submitting ? 'CREATING...' : 'CREATE TAG'}
                     </button>
                 </form>
 

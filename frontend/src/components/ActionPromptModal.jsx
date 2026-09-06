@@ -48,6 +48,21 @@ export function ActionPromptModal({ isOpen, onClose, config }) {
         if (isOpen && inputRef.current) setTimeout(() => inputRef.current.focus(), 100);
     }, [isOpen]);
 
+    useEffect(() => {
+        if (!isOpen || config?.entityType !== 'tag') return undefined;
+        const refreshTags = () => {
+            fetch(`${API_BASE}/api/manage/sources/tags`)
+                .then(res => {
+                    if (!res.ok) throw new Error(`Tag registry request failed: HTTP ${res.status}`);
+                    return res.json();
+                })
+                .then(data => setRemoteOptions(Array.isArray(data) ? data : []))
+                .catch(error => console.error(error));
+        };
+        window.addEventListener('tags-updated', refreshTags);
+        return () => window.removeEventListener('tags-updated', refreshTags);
+    }, [isOpen, config?.entityType]);
+
     const filteredOptions = useMemo(() => {
         const s = search.toLowerCase().trim();
         let list = remoteOptions;

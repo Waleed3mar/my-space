@@ -212,6 +212,7 @@ function AppContent() {
                 mediaList={mediaList}
                 onNext={handleNext}
                 onPrev={handlePrev}
+                onSelect={handleSelect}
                 enableAnimations={enableAnimations}
             />
           </Suspense>

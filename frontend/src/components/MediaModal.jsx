@@ -14,7 +14,7 @@ const InfoIcon = () => <span className="flex h-5 w-5 items-center justify-center
 const FullWidthIcon = () => <span className="font-mono text-[12px] font-black tracking-[-0.12em]">&lt;&gt;</span>;
 const FULL_WIDTH_STORAGE_KEY = 'my-space.viewer.fullWidth';
 
-export function MediaModal({ media, onClose, onNext, onPrev }) {
+export function MediaModal({ media, mediaList = [], onClose, onNext, onPrev, onSelect }) {
     const [relatedMedia, setRelatedMedia] = useState([]);
     const [loadingRelated, setLoadingRelated] = useState(false);
     const [isFullscreenMedia, setIsFullscreenMedia] = useState(false);
@@ -45,7 +45,6 @@ export function MediaModal({ media, onClose, onNext, onPrev }) {
     useEffect(() => {
         if (!media) return;
         const controller = new AbortController();
-        // eslint-disable-next-line react-hooks/set-state-in-effect -- loading begins when the selected media item changes
         setLoadingRelated(true);
         setRelatedMedia([]);
         fetch(`${API_BASE}/api/media/${media.id}/related`, { signal: controller.signal })
@@ -102,13 +101,18 @@ export function MediaModal({ media, onClose, onNext, onPrev }) {
         try { return Array.isArray(media.tags) ? media.tags : JSON.parse(media.tags || '[]'); } catch { return []; }
     })();
 
-    const handleCustomFieldsSave = (newFields) => {
-        fetch(`${API_BASE}/api/media/${media.id}/custom_fields`, {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ custom_fields: newFields })
-        });
-        // Optimistic update via event or relying on parent fetch, avoid mutating prop
+    const handleCustomFieldsSave = async (newFields) => {
+        try {
+            const res = await fetch(`${API_BASE}/api/media/${media.id}/custom_fields`, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ custom_fields: newFields })
+            });
+            if (!res.ok) throw new Error(`Custom fields update failed: HTTP ${res.status}`);
+            window.dispatchEvent(new Event('media-needs-refresh'));
+        } catch (error) {
+            console.error(error);
+        }
     };
 
     return (
@@ -250,7 +254,14 @@ export function MediaModal({ media, onClose, onNext, onPrev }) {
                             <div className="flex-1 flex items-center justify-center text-slate-500"><div className="w-6 h-6 border-2 border-slate-600 border-t-pink-500 rounded-full animate-spin"></div></div>
                         ) : relatedMedia.length > 0 ? (
                             relatedMedia.map(m => (
-                                <div key={m.id} onClick={() => { /* User could click and trigger a sub-view in the future */ }} className="viewer-card-surface group relative h-full aspect-video flex-shrink-0 cursor-pointer overflow-hidden rounded-xl border transition-colors hover:border-pink-500/50">
+                                <div
+                                    key={m.id}
+                                    onClick={() => {
+                                        const canonical = mediaList.find(item => item.id === m.id) || m;
+                                        onSelect?.(canonical);
+                                    }}
+                                    className="viewer-card-surface group relative h-full aspect-video flex-shrink-0 cursor-pointer overflow-hidden rounded-xl border transition-colors hover:border-pink-500/50"
+                                >
                                     {m.file_type === 'video' ? (
                                         <img src={`${API_BASE}/api/thumbnail/${m.id}`} alt={m.file_name} className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" />
                                     ) : (

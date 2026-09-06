@@ -388,6 +388,18 @@ const ItemWrapper = forwardRef(({ children, ...props }, ref) => <div ref={ref} {
 const gridComponents = { List: GridList, Item: ItemWrapper };
 // ----------------------------------
 
+const DEFAULT_FILTERS = { type: 'all', keyword: '', tags: [], domain: '', ext: '', showHidden: false };
+
+const normalizeFilters = (value) => {
+    const next = value && typeof value === 'object' ? value : {};
+    return {
+        ...DEFAULT_FILTERS,
+        ...next,
+        tags: Array.isArray(next.tags) ? next.tags : [],
+        showHidden: Boolean(next.showHidden),
+    };
+};
+
 const itemMatchesFilters = (item, filters) => {
     if (filters.type === 'video' && item.file_type !== 'video') return false;
     if (filters.type === 'image' && item.file_type !== 'image') return false;
@@ -446,12 +458,15 @@ const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, onDelete, enableAni
   const { sortBy, sortOrder, groupMode, filters: uiFilters } = galleryUIState;
   
   // Merge UI filters with provided baseQuery (prop overrides UI state)
-  const filters = useMemo(() => ({ ...uiFilters, ...baseQuery }), [uiFilters, baseQuery]);
+  const filters = useMemo(() => normalizeFilters({ ...uiFilters, ...baseQuery }), [uiFilters, baseQuery]);
   
   const setSortBy = (v) => updateGalleryUIState({ sortBy: v });
   const setSortOrder = (v) => updateGalleryUIState({ sortOrder: typeof v === 'function' ? v(sortOrder) : v });
   const setGroupMode = (v) => updateGalleryUIState({ groupMode: v });
-  const setFilters = (v) => updateGalleryUIState({ filters: typeof v === 'function' ? v(uiFilters) : v });
+  const setFilters = (v) => {
+      const next = typeof v === 'function' ? v(normalizeFilters(uiFilters)) : v;
+      updateGalleryUIState({ filters: normalizeFilters(next) });
+  };
   
   const [showSettings, setShowSettings] = useState(false);
   const [performanceRecording, setPerformanceRecording] = useState({
@@ -888,16 +903,18 @@ const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, onDelete, enableAni
               options: [...new Set(mediaList.map(a => a.album).filter(Boolean))],
               allowNew: true,
               onSubmit: async (album) => {
-                  for(const id of ids) {
-                      await fetch(`${API_BASE}/api/media/${id}/album`, {
+                  for (const id of ids) {
+                      const res = await fetch(`${API_BASE}/api/media/${id}/album`, {
                           method: 'PUT',
                           headers: { 'Content-Type': 'application/json' },
                           body: JSON.stringify({ album_name: album })
                       });
+                      if (!res.ok) throw new Error(`Album update failed for media ${id}: HTTP ${res.status}`);
                   }
                   alert("Moved to album.");
                   setSelectedAssets(new Set());
                   setSelectionMode(false);
+                  window.dispatchEvent(new Event('media-needs-refresh'));
               }
           });
           return;
@@ -1347,7 +1364,6 @@ const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, onDelete, enableAni
           isOpen={showTagCreator}
           onClose={() => setShowTagCreator(false)}
           mediaList={mediaList}
-          allTags={[...new Set(mediaList.flatMap(a => { try { return Array.isArray(a.tags) ? a.tags : JSON.parse(a.tags || '[]'); } catch { return []; } }))].map((t, i) => ({id: i, name: t}))}
           onCreated={() => {
               window.dispatchEvent(new Event('media-needs-refresh'));
               // Re-open tag prompt if we had an active asset

@@ -1,7 +1,7 @@
 from fastapi import FastAPI, BackgroundTasks, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 import uvicorn
 import signal
 import sys
@@ -802,9 +802,12 @@ def get_media(sort_by: str = "date_added", order: str = "desc", group_by: str = 
             key = asset.get('album') or "No Album"
         elif group_by == "folder":
             key = os.path.dirname(asset.get('file_path') or '') or "Unknown"
-        elif group_by == "date_added":
+        elif group_by in {"date", "date_added"}:
             dt = asset.get('created_at') or ''
             key = dt[:7] if len(dt) >= 7 else "Unknown" # YYYY-MM
+        elif group_by == "tags":
+            asset_tags = asset.get('tags') or []
+            key = ", ".join(sorted(str(tag) for tag in asset_tags)) if asset_tags else "No Tags"
         elif group_by == "rating":
             r = asset.get('rating') or 0
             key = f"{'★'*int(r)} ({r})" if r else "Unrated"
@@ -1195,12 +1198,49 @@ class SourceUpdateSchema(BaseModel):
     name: str = None
     is_active: bool = None
 
-class TagRequest(BaseModel):
+class TagCreateRequest(BaseModel):
     name: str
     is_active: Optional[bool] = True
     avatar_id: Optional[int] = None
-    aliases: Optional[List[str]] = []
+    aliases: List[str] = Field(default_factory=list)
     parent_id: Optional[int] = None
+
+class TagUpdateRequest(BaseModel):
+    name: Optional[str] = None
+    is_active: Optional[bool] = None
+    avatar_id: Optional[int] = None
+    aliases: Optional[List[str]] = None
+    parent_id: Optional[int] = None
+
+
+def _request_fields_set(req: BaseModel):
+    """Return explicitly supplied Pydantic fields across v1/v2."""
+    fields = getattr(req, "model_fields_set", None)
+    if fields is None:
+        fields = getattr(req, "__fields_set__", set())
+    return set(fields)
+
+
+def _validate_tag_parent(conn, tag_id: Optional[int], parent_id: Optional[int]):
+    if parent_id is None:
+        return
+
+    row = conn.execute("SELECT id, parent_id FROM tags WHERE id = ?", (parent_id,)).fetchone()
+    if not row:
+        raise HTTPException(status_code=400, detail="Parent tag does not exist")
+    if tag_id is None:
+        return
+    if parent_id == tag_id:
+        raise HTTPException(status_code=400, detail="A tag cannot be its own parent")
+
+    current_id = parent_id
+    visited = set()
+    while current_id is not None and current_id not in visited:
+        if current_id == tag_id:
+            raise HTTPException(status_code=400, detail="Tag parent relationship would create a cycle")
+        visited.add(current_id)
+        current = conn.execute("SELECT parent_id FROM tags WHERE id = ?", (current_id,)).fetchone()
+        current_id = current["parent_id"] if current else None
 
 # --- Albums Management ---
 @app.get("/api/manage/sources/albums")
@@ -1258,30 +1298,67 @@ def manage_get_tags():
     return res
 
 @app.post("/api/manage/sources/tags")
-def manage_create_tag(req: TagRequest):
+def manage_create_tag(req: TagCreateRequest):
     conn = get_db_connection()
     try:
-        conn.execute(
+        tag_name = req.name.strip()
+        if not tag_name:
+            raise HTTPException(status_code=400, detail="Tag name cannot be empty")
+        _validate_tag_parent(conn, None, req.parent_id)
+        cursor = conn.execute(
             "INSERT INTO tags (name, is_active, avatar_id, aliases, parent_id) VALUES (?, ?, ?, ?, ?)",
-            (req.name, 1 if req.is_active else 0, req.avatar_id, json.dumps(req.aliases), req.parent_id)
+            (tag_name, 1 if req.is_active else 0, req.avatar_id, json.dumps(req.aliases), req.parent_id)
         )
         conn.commit()
-        return {"status": "success"}
-    except sqlite3.IntegrityError:
-        raise HTTPException(status_code=400, detail="Tag already exists")
+        return {"status": "success", "id": cursor.lastrowid, "name": tag_name}
+    except sqlite3.IntegrityError as exc:
+        conn.rollback()
+        raise HTTPException(status_code=400, detail="Tag already exists or references invalid data") from exc
     finally:
         conn.close()
 
 @app.put("/api/manage/sources/tags/{tag_id}")
-def manage_update_tag(tag_id: int, req: TagRequest):
+def manage_update_tag(tag_id: int, req: TagUpdateRequest):
     conn = get_db_connection()
-    conn.execute(
-        "UPDATE tags SET name=?, is_active=?, avatar_id=?, aliases=?, parent_id=? WHERE id=?",
-        (req.name, 1 if req.is_active else 0, req.avatar_id, json.dumps(req.aliases), req.parent_id, tag_id)
-    )
-    conn.commit()
-    conn.close()
-    return {"message": "Updated"}
+    try:
+        existing = conn.execute("SELECT id FROM tags WHERE id = ?", (tag_id,)).fetchone()
+        if not existing:
+            raise HTTPException(status_code=404, detail="Tag not found")
+
+        supplied = _request_fields_set(req)
+        assignments = []
+        values = []
+
+        if "name" in supplied:
+            name = (req.name or "").strip()
+            if not name:
+                raise HTTPException(status_code=400, detail="Tag name cannot be empty")
+            assignments.append("name = ?")
+            values.append(name)
+        if "is_active" in supplied:
+            assignments.append("is_active = ?")
+            values.append(1 if req.is_active else 0)
+        if "avatar_id" in supplied:
+            assignments.append("avatar_id = ?")
+            values.append(req.avatar_id)
+        if "aliases" in supplied:
+            assignments.append("aliases = ?")
+            values.append(json.dumps(req.aliases or []))
+        if "parent_id" in supplied:
+            _validate_tag_parent(conn, tag_id, req.parent_id)
+            assignments.append("parent_id = ?")
+            values.append(req.parent_id)
+
+        if assignments:
+            values.append(tag_id)
+            conn.execute(f"UPDATE tags SET {', '.join(assignments)} WHERE id = ?", values)
+            conn.commit()
+        return {"message": "Updated"}
+    except sqlite3.IntegrityError as exc:
+        conn.rollback()
+        raise HTTPException(status_code=400, detail="Tag name already exists or references invalid data") from exc
+    finally:
+        conn.close()
 
 @app.delete("/api/manage/sources/tags/{tag_id}")
 def manage_delete_tag(tag_id: int):
@@ -1404,10 +1481,16 @@ def get_saved_filters():
     cursor = conn.execute("SELECT id, name, filter_data, created_at FROM saved_filters ORDER BY name ASC")
     filters = []
     for row in cursor.fetchall():
+        try:
+            filter_data = json.loads(row["filter_data"] or "{}")
+            if not isinstance(filter_data, dict):
+                filter_data = {}
+        except (TypeError, json.JSONDecodeError):
+            filter_data = {}
         filters.append({
             "id": row["id"],
             "name": row["name"],
-            "filter_data": json.loads(row["filter_data"]),
+            "filter_data": filter_data,
             "created_at": row["created_at"]
         })
     conn.close()
@@ -1417,13 +1500,17 @@ def get_saved_filters():
 def save_filter(req: SaveFilterRequest):
     conn = get_db_connection()
     try:
-        conn.execute("INSERT INTO saved_filters (name, filter_data) VALUES (?, ?)", (req.name, json.dumps(req.filter_data)))
+        name = req.name.strip()
+        if not name:
+            raise HTTPException(status_code=400, detail="Filter name cannot be empty")
+        conn.execute("INSERT INTO saved_filters (name, filter_data) VALUES (?, ?)", (name, json.dumps(req.filter_data)))
         conn.commit()
     except sqlite3.IntegrityError:
-        conn.execute("UPDATE saved_filters SET filter_data = ? WHERE name = ?", (json.dumps(req.filter_data), req.name))
+        conn.execute("UPDATE saved_filters SET filter_data = ? WHERE name = ?", (json.dumps(req.filter_data), name))
         conn.commit()
-    conn.close()
-    return {"message": "Filter saved"}
+    finally:
+        conn.close()
+    return {"message": "Filter saved", "name": name}
 
 @app.delete("/api/filters/{filter_id}")
 def delete_filter(filter_id: int):
@@ -1657,31 +1744,46 @@ def update_media_custom_fields(asset_id: int, req: CustomFieldsRequest):
 @app.get("/api/media/{asset_id}/related")
 def get_related_media(asset_id: int):
     conn = get_db_connection()
-    cursor = conn.cursor()
-    
-    # Simple recommendation scoring: 
-    # +5 points for shared character
-    # +2 points for shared tag
-    # +1 point for shared album
-    
-    query = """
-    WITH Target_Chars AS (SELECT character_id FROM character_media WHERE media_asset_id = ?),
-         Target_Tags AS (SELECT tag_id FROM media_tags WHERE media_id = ?),
-         Target_Album AS (SELECT album_id FROM media_assets WHERE id = ?)
-    SELECT m.*,
-           (SELECT COUNT(*) FROM character_media cm WHERE cm.media_asset_id = m.id AND cm.character_id IN Target_Chars) * 5 +
-           (SELECT COUNT(*) FROM media_tags mt WHERE mt.media_id = m.id AND mt.tag_id IN Target_Tags) * 2 +
-           CASE WHEN m.album_id = (SELECT album_id FROM Target_Album) AND m.album_id IS NOT NULL THEN 1 ELSE 0 END as match_score
-    FROM media_assets m
-    WHERE m.id != ? AND m.is_hidden = 0
-    HAVING match_score > 0
-    ORDER BY match_score DESC, m.date_added DESC
-    LIMIT 20
-    """
-    cursor.execute(query, (asset_id, asset_id, asset_id, asset_id))
-    related = [dict(row) for row in cursor.fetchall()]
-    conn.close()
-    return related
+    try:
+        cursor = conn.cursor()
+
+        # Simple recommendation scoring:
+        # +5 points for shared character
+        # +2 points for shared tag
+        # +1 point for shared album
+        #
+        # SQLite does not allow HAVING on this non-aggregate SELECT, so score in
+        # an inner query and filter it in the outer SELECT instead.
+        query = """
+        WITH Target_Chars AS (SELECT character_id FROM character_media WHERE media_asset_id = ?),
+             Target_Tags AS (SELECT tag_id FROM media_tags WHERE media_id = ?),
+             Target_Album AS (SELECT album_id FROM media_assets WHERE id = ?)
+        SELECT *
+        FROM (
+            SELECT m.*,
+                   (SELECT COUNT(*) FROM character_media cm WHERE cm.media_asset_id = m.id AND cm.character_id IN Target_Chars) * 5 +
+                   (SELECT COUNT(*) FROM media_tags mt WHERE mt.media_id = m.id AND mt.tag_id IN Target_Tags) * 2 +
+                   CASE WHEN m.album_id = (SELECT album_id FROM Target_Album) AND m.album_id IS NOT NULL THEN 1 ELSE 0 END AS match_score
+            FROM media_assets m
+            WHERE m.id != ?
+              AND COALESCE(m.is_hidden, 0) = 0
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM media_tags hidden_mt
+                  JOIN tags hidden_t ON hidden_t.id = hidden_mt.tag_id
+                  WHERE hidden_mt.media_id = m.id
+                    AND hidden_t.is_active = 1
+                    AND UPPER(hidden_t.name) = 'HIDDEN'
+              )
+        ) AS scored
+        WHERE match_score > 0
+        ORDER BY match_score DESC, created_at DESC
+        LIMIT 20
+        """
+        cursor.execute(query, (asset_id, asset_id, asset_id, asset_id))
+        return [dict(row) for row in cursor.fetchall()]
+    finally:
+        conn.close()
 
 @app.post("/api/upload_asset")
 async def upload_asset(file: UploadFile = File(...)):
