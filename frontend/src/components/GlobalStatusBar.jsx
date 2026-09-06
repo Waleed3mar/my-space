@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion';
 import { API_BASE } from '../config';
 import { useSettings } from '../context/SettingsContext';
-import { ACTIVITY_EVENT, ACTIVITY_OPEN_EVENT } from '../lib/activityCenter';
+import { ACTIVITY_EVENT, ACTIVITY_OPEN_EVENT, confirmActivity } from '../lib/activityCenter';
 
 const MAX_NOTIFICATIONS = 50;
 const NOTICE_PRIORITY = {
@@ -70,6 +70,7 @@ export function GlobalStatusBar() {
     const [viewerFocusHidden, setViewerFocusHidden] = useState(false);
     const [notifications, setNotifications] = useState([]);
     const [activeNotice, setActiveNotice] = useState(null);
+    const [pendingConfirmation, setPendingConfirmation] = useState(null);
     const noticeTimerRef = useRef(null);
     const noticeDeadlineRef = useRef(0);
     const noticeRemainingRef = useRef(0);
@@ -155,10 +156,15 @@ export function GlobalStatusBar() {
         const onActivity = (event) => {
             const detail = event.detail || {};
             if (detail.type === 'notification') pushNotification(detail);
+            if (detail.type === 'confirmation') setPendingConfirmation(detail);
         };
         const onOpen = (event) => {
             const drawer = event.detail?.drawer || 'summary';
-            setActiveDrawer(drawer);
+            if (event.detail?.toggle) {
+                setActiveDrawer(current => current === drawer ? null : drawer);
+            } else {
+                setActiveDrawer(drawer);
+            }
             if (drawer === 'notifications') markNotificationsRead();
         };
         const onQueueChanged = () => fetchQueueState();
@@ -264,6 +270,12 @@ export function GlobalStatusBar() {
         armNoticeTimer(noticeRemainingRef.current);
     };
 
+    const settleConfirmation = (accepted) => {
+        if (!pendingConfirmation) return;
+        pendingConfirmation.resolve?.(accepted);
+        setPendingConfirmation(null);
+    };
+
     const openFromButton = (event, drawer) => {
         event.stopPropagation();
         toggleDrawer(drawer);
@@ -276,14 +288,24 @@ export function GlobalStatusBar() {
     };
 
     const handleCancelAll = async () => {
-        if (!confirm('Cancel all pending tasks in the queue?')) return;
+        const confirmed = await confirmActivity('Cancel all pending tasks in the queue?', {
+            title: 'Clear task queue?',
+            confirmLabel: 'Yes, clear',
+            tone: 'danger',
+        });
+        if (!confirmed) return;
         const res = await fetch(`${API_BASE}/api/tasks/cancel_all`, { method: 'POST' });
         if (res.ok) fetchQueueState();
     };
 
     const handleKillCurrent = async () => {
         if (!queueData.current_task) return;
-        if (!confirm(`Stop the running task: "${queueData.current_task.name}"?`)) return;
+        const confirmed = await confirmActivity(`Stop the running task: "${queueData.current_task.name}"?`, {
+            title: 'Stop current operation?',
+            confirmLabel: 'Yes, stop',
+            tone: 'danger',
+        });
+        if (!confirmed) return;
         const res = await fetch(`${API_BASE}/api/tasks/kill_current`, { method: 'POST' });
         if (res.ok) window.setTimeout(fetchQueueState, 500);
     };
@@ -455,11 +477,35 @@ export function GlobalStatusBar() {
                     <div
                         id="status-bar-portal-target"
                         className="activity-bar__context"
-                        onClick={(event) => event.stopPropagation()}
+                        onClick={(event) => {
+                            event.stopPropagation();
+                            toggleDrawer('summary');
+                        }}
                     />
 
-                    <AnimatePresence>
-                        {activeNotice && (
+                    <AnimatePresence mode="wait">
+                        {pendingConfirmation ? (
+                            <motion.div
+                                key={`confirm-${pendingConfirmation.id}`}
+                                initial={{ opacity: 0, y: 10, scale: 0.98 }}
+                                animate={{ opacity: 1, y: 0, scale: 1 }}
+                                exit={{ opacity: 0, y: 8, scale: 0.98 }}
+                                className={`activity-confirmation activity-confirmation--${pendingConfirmation.tone || 'warning'}`}
+                                onClick={(event) => event.stopPropagation()}
+                                role="alertdialog"
+                                aria-modal="false"
+                                aria-label={pendingConfirmation.title}
+                            >
+                                <div className="activity-confirmation__copy">
+                                    <span>{pendingConfirmation.title}</span>
+                                    <strong>{pendingConfirmation.message}</strong>
+                                </div>
+                                <div className="activity-confirmation__actions">
+                                    <button className="activity-confirmation__button activity-confirmation__button--cancel" onClick={() => settleConfirmation(false)}>{pendingConfirmation.cancelLabel}</button>
+                                    <button className="activity-confirmation__button activity-confirmation__button--confirm" onClick={() => settleConfirmation(true)}>{pendingConfirmation.confirmLabel}</button>
+                                </div>
+                            </motion.div>
+                        ) : activeNotice ? (
                             <motion.div
                                 key={activeNotice.id}
                                 initial={{ opacity: 0, y: 10, scale: 0.98 }}
@@ -477,7 +523,7 @@ export function GlobalStatusBar() {
                                 </div>
                                 {activeNotice.sticky && <button className="activity-live-notice__dismiss" onClick={() => setActiveNotice(null)} title="Dismiss"><XIcon /></button>}
                             </motion.div>
-                        )}
+                        ) : null}
                     </AnimatePresence>
 
                     <div className="activity-bar__controls" onClick={(event) => event.stopPropagation()}>

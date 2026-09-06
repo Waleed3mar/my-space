@@ -14,7 +14,7 @@ import CharacterCreator from './CharacterCreator.jsx';
 import { MediaSelectorModal } from './MediaSelectorModal';
 import { API_BASE } from '../config';
 import { GalleryPerformanceMeter } from './GalleryPerformanceMeter';
-import { notifyActivity } from '../lib/activityCenter';
+import { confirmActivity, notifyActivity, toggleActivityDrawer } from '../lib/activityCenter';
 // SVG Icons
 const GridIcon = () => <svg viewBox="0 0 24 24" fill="none" className="w-5 h-5" stroke="currentColor" strokeWidth="2"><rect x="3" y="3" width="7" height="7" rx="1" /><rect x="14" y="3" width="7" height="7" rx="1" /><rect x="14" y="14" width="7" height="7" rx="1" /><rect x="3" y="14" width="7" height="7" rx="1" /></svg>;
 const ListIcon = () => <svg viewBox="0 0 24 24" fill="none" className="w-5 h-5" stroke="currentColor" strokeWidth="2"><line x1="8" y1="6" x2="21" y2="6" /><line x1="8" y1="12" x2="21" y2="12" /><line x1="8" y1="18" x2="21" y2="18" /><line x1="3" y1="6" x2="3.01" y2="6" /><line x1="3" y1="12" x2="3.01" y2="12" /><line x1="3" y1="18" x2="3.01" y2="18" /></svg>;
@@ -877,7 +877,12 @@ const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, enableAnimations = 
       if (ids.length === 0) return;
       
       if (actionType === 'delete') {
-          if(!confirm(`Delete ${ids.length} files?\n\nThis will run as one queued operation.`)) return;
+          const confirmed = await confirmActivity('This will run as one queued operation.', {
+              title: `Delete ${ids.length} ${ids.length === 1 ? 'file' : 'files'}?`,
+              confirmLabel: 'Yes, delete',
+              tone: 'danger',
+          });
+          if (!confirmed) return;
           try {
               const res = await fetch(`${API_BASE}/api/media/bulk_delete`, {
                   method: 'POST',
@@ -1321,63 +1326,64 @@ const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, enableAnimations = 
 
       {/* Bottom Bar Container passed to GlobalStatusBar Portal */}
       {showBottomBar && portalTarget && createPortal(
-        <div 
-          className={`w-full h-full flex justify-between items-center text-[10px] font-bold transition-all duration-300 ${
-              selectionMode || selectedAssets.size > 0 ? 'bg-indigo-900/60 text-white border-l-4 border-l-indigo-500' : 'text-slate-400'
-          }`}
+        <div
+          className={`activity-context-strip ${selectionMode || selectedAssets.size > 0 ? 'activity-context-strip--selection' : ''}`}
+          onClick={(event) => {
+              if (event.target.closest('button, input, select, textarea, a, [role="button"]')) return;
+              toggleActivityDrawer('summary');
+          }}
         >
           {selectionMode || selectedAssets.size > 0 ? (
              <>
-             <div className="flex justify-between items-center w-full px-6 text-white overflow-hidden">
-                <div className="flex gap-6 items-center flex-shrink-0 animate-pulse-slow">
-                   <div className="uppercase tracking-widest bg-indigo-950/50 px-3 py-1.5 rounded-lg border border-indigo-500/30 flex items-center gap-2">
-                       <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
-                       Select Mode Active
+             <div className="activity-selection-bar">
+                <div className="activity-selection-meta">
+                   <div className="activity-selection-state">
+                       <span className="activity-selection-state__dot" />
+                       <strong>Select mode</strong>
                    </div>
-                   <div className="text-sm font-bold tracking-wider">{selectedAssets.size} Items</div>
-                   <div className="text-indigo-300 border-l border-indigo-500/50 pl-6 h-4 opacity-80 whitespace-nowrap">
-                       TOTAL: {formatSize(Array.from(selectedAssets).reduce((acc, id) => {
+                   <div className="activity-selection-count"><strong>{selectedAssets.size}</strong><span>items</span></div>
+                   <div className="activity-selection-total">
+                       Total · {formatSize(Array.from(selectedAssets).reduce((acc, id) => {
                            const m = mediaList.find(a => a.id === id);
                            return acc + (m?.size || 0);
                        }, 0))}
                    </div>
                 </div>
 
-                <div className="flex gap-3 items-center ml-auto">
+                <div className="activity-selection-actions">
                     {selectedAssets.size > 0 && (
                         <>
-                        <button onClick={() => setShowBulkRename(!showBulkRename)} className="w-8 h-8 flex items-center justify-center bg-indigo-800/80 hover:bg-emerald-500 hover:text-white text-indigo-400 rounded-lg transition-transform hover:scale-110 shadow-lg" title="Bulk Rename"><PencilIcon /></button>
-                        <button onClick={() => handleBulkAction('move_folder')} className="w-8 h-8 flex items-center justify-center bg-indigo-800/80 hover:bg-emerald-500 hover:text-white text-indigo-400 rounded-lg transition-transform hover:scale-110 shadow-lg" title="Move to Folder"><FolderOpenIcon /></button>
-                        <button onClick={() => handleBulkAction('move_album')} className="w-8 h-8 flex items-center justify-center bg-indigo-800/80 hover:bg-emerald-500 hover:text-white text-indigo-400 rounded-lg transition-transform hover:scale-110 shadow-lg" title="Move to Album"><FolderIcon /></button>
-                        <div className="w-px h-6 bg-indigo-500/50 mx-1"></div>
-                        <button onClick={() => handleBulkAction('fav')} className="w-8 h-8 flex items-center justify-center bg-indigo-800/80 hover:bg-amber-500 hover:text-white text-indigo-400 transition-transform hover:scale-110 shadow-lg" title="Add to Favorites"><HeartIcon /></button>
-                        <button onClick={() => handleBulkAction('hide')} className="w-8 h-8 flex items-center justify-center bg-indigo-800/80 hover:bg-slate-500 hover:text-white text-indigo-400 transition-transform hover:scale-110 shadow-lg" title="Hide Selected"><EyeOffIcon /></button>
-                        <button onClick={() => handleBulkAction('delete')} className="w-8 h-8 flex items-center justify-center bg-rose-900/80 hover:bg-rose-600 border border-rose-500/30 text-rose-300 hover:text-white rounded-lg transition-transform hover:scale-110 shadow-lg" title="Delete Selected"><TrashIcon /></button>
-                        <div className="w-px h-6 bg-indigo-500/50 mx-1"></div>
+                        <button onClick={() => setShowBulkRename(!showBulkRename)} className="activity-selection-action" title="Bulk Rename"><PencilIcon /></button>
+                        <button onClick={() => handleBulkAction('move_folder')} className="activity-selection-action" title="Move to Folder"><FolderOpenIcon /></button>
+                        <button onClick={() => handleBulkAction('move_album')} className="activity-selection-action" title="Move to Album"><FolderIcon /></button>
+                        <div className="activity-selection-separator" />
+                        <button onClick={() => handleBulkAction('fav')} className="activity-selection-action activity-selection-action--favorite" title="Add to Favorites"><HeartIcon /></button>
+                        <button onClick={() => handleBulkAction('hide')} className="activity-selection-action" title="Hide Selected"><EyeOffIcon /></button>
+                        <button onClick={() => handleBulkAction('delete')} className="activity-selection-action activity-selection-action--danger" title="Delete Selected"><TrashIcon /></button>
+                        <div className="activity-selection-separator" />
                         </>
                     )}
-                    <button onClick={() => { setSelectedAssets(new Set()); setSelectionMode(false); setShowBulkRename(false); }} className="w-8 h-8 flex items-center justify-center bg-white/10 hover:bg-white/20 text-white rounded-lg hover:rotate-90 transition-all shadow-lg" title="Close Select Mode"><XIcon /></button>
+                    <button onClick={() => { setSelectedAssets(new Set()); setSelectionMode(false); setShowBulkRename(false); }} className="activity-selection-action activity-selection-action--close" title="Close Select Mode"><XIcon /></button>
                 </div>
              </div>
              <AnimatePresence>
                 {showBulkRename && selectedAssets.size > 0 && (
-                    <motion.div 
-                        initial={{ y: 20, opacity: 0 }}
+                    <motion.div
+                        initial={{ y: 14, opacity: 0 }}
                         animate={{ y: 0, opacity: 1 }}
-                        exit={{ y: 20, opacity: 0 }}
-                        className="absolute bottom-[calc(100%+12px)] left-1/2 -translate-x-1/2 mb-2 w-max max-w-2xl bg-slate-800/95 backdrop-blur-xl border-2 border-slate-600 rounded-xl p-3 shadow-2xl flex items-center justify-between pointer-events-auto"
+                        exit={{ y: 14, opacity: 0 }}
+                        className="activity-selection-popover pointer-events-auto"
                     >
-                        <div className="flex flex-wrap items-center gap-3 w-full justify-center">
-                            <select value={bulkRenameOptions.type} onChange={e => setBulkRenameOptions(o => ({...o, type: e.target.value}))} className="bg-slate-900 border border-slate-700 rounded-lg py-1.5 px-2 text-xs text-slate-300 font-bold outline-none hover:border-indigo-500 focus:border-indigo-500 transition-colors">
+                        <div className="activity-selection-popover__content">
+                            <select value={bulkRenameOptions.type} onChange={e => setBulkRenameOptions(o => ({...o, type: e.target.value}))} className="activity-selection-field">
                                 <option value="name">Apply to Name</option>
                                 <option value="ext">Apply to Extension</option>
                             </select>
-                            <input type="text" placeholder="Prefix ($00)" value={bulkRenameOptions.prefix} onChange={e => setBulkRenameOptions(o => ({...o, prefix: e.target.value}))} className="bg-slate-900 border border-slate-700 rounded-lg py-1.5 px-3 text-xs w-28 text-white outline-none hover:border-indigo-500 focus:border-indigo-500 transition-colors"/>
-                            <input type="text" placeholder="Base Name..." value={bulkRenameOptions.name} onChange={e => setBulkRenameOptions(o => ({...o, name: e.target.value}))} className="bg-slate-900 border border-slate-700 rounded-lg py-1.5 px-3 text-xs flex-1 min-w-[120px] text-white outline-none hover:border-indigo-500 focus:border-indigo-500 transition-colors"/>
-                            <input type="text" placeholder="Suffix ($00)" value={bulkRenameOptions.suffix} onChange={e => setBulkRenameOptions(o => ({...o, suffix: e.target.value}))} className="bg-slate-900 border border-slate-700 rounded-lg py-1.5 px-3 text-xs w-28 text-white outline-none hover:border-indigo-500 focus:border-indigo-500 transition-colors"/>
-                            <div className="w-px h-6 bg-slate-700 mx-2"></div>
-                            <button onClick={executeBulkRename} className="bg-indigo-600 hover:bg-indigo-500 text-white px-5 py-1.5 rounded-lg text-xs font-bold tracking-widest shadow-lg transition-all">APPLY</button>
-                            <button onClick={() => setShowBulkRename(false)} className="text-rose-400 hover:text-white hover:bg-rose-500 p-1.5 rounded-lg transition-all ml-1"><XIcon/></button>
+                            <input type="text" placeholder="Prefix ($00)" value={bulkRenameOptions.prefix} onChange={e => setBulkRenameOptions(o => ({...o, prefix: e.target.value}))} className="activity-selection-field activity-selection-field--short"/>
+                            <input type="text" placeholder="Base Name..." value={bulkRenameOptions.name} onChange={e => setBulkRenameOptions(o => ({...o, name: e.target.value}))} className="activity-selection-field activity-selection-field--wide"/>
+                            <input type="text" placeholder="Suffix ($00)" value={bulkRenameOptions.suffix} onChange={e => setBulkRenameOptions(o => ({...o, suffix: e.target.value}))} className="activity-selection-field activity-selection-field--short"/>
+                            <button onClick={executeBulkRename} className="activity-selection-apply">Apply</button>
+                            <button onClick={() => setShowBulkRename(false)} className="activity-selection-action activity-selection-action--danger" title="Close bulk rename"><XIcon/></button>
                         </div>
                     </motion.div>
                 )}
@@ -1385,17 +1391,17 @@ const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, enableAnimations = 
              </>
           ) : (
             <>
-              <div className="flex gap-4 px-6 flex-1 h-full items-center">
-                <span className="uppercase tracking-widest whitespace-nowrap">Displayed: <span className="text-white ml-1">{filteredMediaList.length}</span> / {mediaList.length}</span>
-                <span className="hidden sm:inline-block uppercase tracking-widest border-l border-slate-700 pl-4 whitespace-nowrap">Mode: <span className="text-indigo-400 ml-1">{layoutMode}</span></span>
-                {isBlurred && <span className="text-rose-400 flex items-center gap-1 ml-4 border-l border-slate-700 pl-4 whitespace-nowrap"><EyeOffIcon /> SECURE</span>}
+              <div className="activity-context-primary">
+                <span>Displayed: <strong>{filteredMediaList.length}</strong> / {mediaList.length}</span>
+                <span>Mode: <strong>{layoutMode}</strong></span>
+                {isBlurred && <span className="activity-context-secure"><EyeOffIcon /> Secure</span>}
               </div>
               {!isViewerOpen && (
-                <div className="flex gap-4 px-6 uppercase tracking-widest text-slate-500 hidden md:flex items-center h-full border-l border-slate-700/50">
-                  <span className="whitespace-nowrap">Scale: {zoom}%</span>
-                  <span className="whitespace-nowrap">Pad: {itemPadding}px</span>
-                  <span className="whitespace-nowrap">Gap: {gap}px</span>
-                  {layoutMode !== 'list' && <span className="whitespace-nowrap">Cols: {cols}</span>}
+                <div className="activity-context-secondary">
+                  <span>Scale: {zoom}%</span>
+                  <span>Pad: {itemPadding}px</span>
+                  <span>Gap: {gap}px</span>
+                  {layoutMode !== 'list' && <span>Cols: {cols}</span>}
                 </div>
               )}
             </>
