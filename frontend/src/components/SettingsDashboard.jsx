@@ -15,6 +15,8 @@ const SettingsDashboard = () => {
     const { globalSettings, updateGlobalSettings, gallerySettings, updateGallerySettings, resetGalleryBarSizes } = useSettings();
     const [activeTab, setActiveTab] = useState('display');
     const [showMissingDimsModal, setShowMissingDimsModal] = useState(false);
+    const [showRoundedAdvanced, setShowRoundedAdvanced] = useState(false);
+    const roundedUI = globalSettings.roundedUI || { enabled: false, radius: 16, overrides: { activityBar: 'inherit' } };
     const [homeConfig, setHomeConfig] = useState({ 
         background: { type: 'particles', filePath: '' }, 
         sections: [],
@@ -182,6 +184,76 @@ const SettingsDashboard = () => {
                                         <option value="white_default">Light Default (Beta)</option>
                                         <option value="apple_glass">Apple Glass (Transparent)</option>
                                     </select>
+                                </div>
+
+                                <div className="appearance-setting-card p-6">
+                                    <div className="flex items-start justify-between gap-6">
+                                        <div>
+                                            <h4 className="font-medium text-lg">Rounded UI</h4>
+                                            <p className="text-sm mt-1 appearance-setting-muted">Use one shared corner language across supported surfaces.</p>
+                                        </div>
+                                        <button
+                                            type="button"
+                                            onClick={() => updateGlobalSettings({ roundedUI: { ...roundedUI, enabled: !roundedUI.enabled } })}
+                                            className={`settings-toggle ${roundedUI.enabled ? 'is-on' : ''}`}
+                                            aria-pressed={roundedUI.enabled}
+                                            title="Toggle Rounded UI"
+                                        >
+                                            <span />
+                                        </button>
+                                    </div>
+
+                                    <div className="mt-5 grid gap-4 md:grid-cols-[1fr_auto] md:items-end">
+                                        <label className="block">
+                                            <span className="appearance-setting-label">Corner radius</span>
+                                            <div className="mt-2 flex items-center gap-3">
+                                                <input
+                                                    type="range"
+                                                    min="0"
+                                                    max="32"
+                                                    step="1"
+                                                    value={roundedUI.radius ?? 16}
+                                                    onChange={(e) => updateGlobalSettings({ roundedUI: { ...roundedUI, radius: Number(e.target.value) } })}
+                                                    className="appearance-range flex-1"
+                                                />
+                                                <span className="appearance-value-chip">{roundedUI.radius ?? 16}px</span>
+                                            </div>
+                                        </label>
+                                        <button
+                                            type="button"
+                                            onClick={() => setShowRoundedAdvanced(value => !value)}
+                                            className={`appearance-advanced-button ${showRoundedAdvanced ? 'is-open' : ''}`}
+                                            aria-expanded={showRoundedAdvanced}
+                                        >
+                                            Advanced
+                                        </button>
+                                    </div>
+
+                                    {showRoundedAdvanced && (
+                                        <div className="appearance-advanced-panel mt-4">
+                                            <div>
+                                                <strong>Activity Center bar</strong>
+                                                <p>Override the global value for this component. More component overrides can plug into the same model later.</p>
+                                            </div>
+                                            <select
+                                                value={roundedUI.overrides?.activityBar || 'inherit'}
+                                                onChange={(e) => updateGlobalSettings({
+                                                    roundedUI: {
+                                                        ...roundedUI,
+                                                        overrides: {
+                                                            ...(roundedUI.overrides || {}),
+                                                            activityBar: e.target.value
+                                                        }
+                                                    }
+                                                })}
+                                                className="appearance-select"
+                                            >
+                                                <option value="inherit">Inherit global</option>
+                                                <option value="on">Always rounded</option>
+                                                <option value="off">Always square</option>
+                                            </select>
+                                        </div>
+                                    )}
                                 </div>
 
                                 <div className="bg-black/20 p-6 rounded-2xl border border-white/5 flex justify-between items-center">

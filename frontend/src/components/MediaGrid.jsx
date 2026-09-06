@@ -470,6 +470,7 @@ const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, enableAnimations = 
   };
   
   const [showSettings, setShowSettings] = useState(false);
+  const [toolbarCollapsed, setToolbarCollapsed] = useState(false);
   const [performanceRecording, setPerformanceRecording] = useState({
     name: `${filters.type === 'image' ? 'images' : filters.type === 'video' ? 'videos' : filters.type === 'animated' ? 'gifs' : 'all'}-${layoutMode}`,
     revision: 0,
@@ -1062,7 +1063,7 @@ const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, enableAnimations = 
       />
       {/* Top Bar */}
       <div 
-      className="flex flex-col gap-2 bg-slate-900/90 p-2 rounded-b-xl mb-4 border-b border-x border-slate-700 shadow-xl backdrop-blur-xl sticky top-0 z-30 mx-auto"
+        className={`gallery-command-bar flex flex-col gap-2 p-2 mb-4 sticky top-0 z-30 mx-auto ${toolbarCollapsed ? 'is-collapsed' : ''}`}
         style={{ 
             width: `${topBarWidth}px`, 
             minWidth: '320px',
@@ -1077,11 +1078,25 @@ const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, enableAnimations = 
             }
         }}
       >
+        <button
+          type="button"
+          className="gallery-toolbar-collapse"
+          onClick={() => {
+            setToolbarCollapsed(value => !value);
+            if (!toolbarCollapsed) setShowSettings(false);
+          }}
+          title={toolbarCollapsed ? 'Show Gallery Toolbar' : 'Hide Gallery Toolbar'}
+          aria-label={toolbarCollapsed ? 'Show Gallery Toolbar' : 'Hide Gallery Toolbar'}
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" className={`w-3.5 h-3.5 transition-transform ${toolbarCollapsed ? 'rotate-180' : ''}`}>
+            <path strokeLinecap="round" strokeLinejoin="round" d="M5 15l7-7 7 7" />
+          </svg>
+        </button>
         {/* ══ 3-Zone Top Bar ══ */}
-        <div className="flex flex-wrap md:flex-nowrap items-center justify-center gap-2 w-full min-w-0 overflow-hidden">
+        <div className={`gallery-toolbar-content flex flex-wrap md:flex-nowrap items-center justify-center gap-2 w-full min-w-0 ${toolbarCollapsed ? 'hidden' : ''}`}>
 
           {/* ZONE LEFT: Quick Type Filters + Title */}
-          <div className="flex flex-wrap items-center justify-center gap-1 bg-black/40 p-1 rounded-lg border border-slate-700/50 flex-shrink-0 w-full md:w-auto">
+          <div className="gallery-toolbar-zone flex flex-wrap items-center justify-center gap-1 p-1 flex-shrink-0 w-full md:w-auto">
             {gallerySettings.galleryTitle !== '__hidden__' && (
               <span className="text-xs font-black text-white tracking-widest mr-1 border-r border-slate-700 pr-2 hidden lg:inline shrink-0">
                 {gallerySettings.galleryTitle || 'GALLERY'}
@@ -1095,9 +1110,7 @@ const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, enableAnimations = 
                   setPerformanceRecording(current => ({ name: perfName, revision: current.revision + 1 }));
                   setFilters(p => ({ ...p, type: id }));
                 }}
-                className={`px-2.5 py-1 text-[11px] font-bold uppercase tracking-wider rounded-md transition-all ${
-                  filters.type === id ? 'bg-indigo-600 text-white shadow-md shadow-indigo-900/50' : 'text-slate-400 hover:text-slate-200 hover:bg-white/5'
-                }`}
+                className={`gallery-toolbar-action px-2.5 py-1 text-[11px] font-bold uppercase tracking-wider ${filters.type === id ? 'is-active' : ''}`}
               >
                 {label}
               </button>
@@ -1105,9 +1118,9 @@ const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, enableAnimations = 
           </div>
 
           {/* ZONE CENTER: Sort / Group / Layout / Search / Privacy */}
-          <div className="flex flex-wrap items-center gap-1 bg-black/40 p-1 rounded-lg border border-slate-700/50 flex-1 min-w-0 justify-center">
+          <div className="gallery-toolbar-zone flex flex-wrap items-center gap-1 p-1 flex-1 min-w-0 justify-center">
             <span className="text-[10px] font-black uppercase tracking-widest text-slate-500 px-1 hidden xl:inline shrink-0">Sort</span>
-            <select value={sortBy} onChange={e => setSortBy(e.target.value)} className="bg-slate-900 border border-slate-700 rounded text-xs outline-none cursor-pointer focus:border-indigo-500 px-1 py-0.5 hidden lg:block shrink-0">
+            <select value={sortBy} onChange={e => setSortBy(e.target.value)} className="gallery-toolbar-select text-xs outline-none cursor-pointer px-1 py-0.5 hidden lg:block shrink-0">
               <option value="date_added">Date</option>
               <option value="name">Name</option>
               <option value="size">Size</option>
@@ -1115,12 +1128,12 @@ const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, enableAnimations = 
               <option value="path">Path</option>
               <option value="album">Album</option>
             </select>
-            <button onClick={() => setSortOrder(o => o === 'asc' ? 'desc' : 'asc')} className="p-1.5 rounded-md text-slate-400 hover:text-white transition-colors hover:bg-white/5">
+            <button onClick={() => setSortOrder(o => o === 'asc' ? 'desc' : 'asc')} className="gallery-toolbar-action p-1.5">
               {sortOrder === 'asc' ? <SortAscIcon /> : <SortDescIcon />}
             </button>
             <div className="w-px bg-slate-700 mx-1 my-1 h-4 hidden sm:block shrink-0" />
             <span className="text-[10px] font-black uppercase tracking-widest text-slate-500 px-1 hidden xl:inline shrink-0">Group</span>
-            <select value={groupMode} onChange={e => setGroupMode(e.target.value)} className="bg-slate-900 border border-slate-700 rounded text-xs outline-none cursor-pointer focus:border-indigo-500 px-1 py-0.5 hidden lg:block shrink-0">
+            <select value={groupMode} onChange={e => setGroupMode(e.target.value)} className="gallery-toolbar-select text-xs outline-none cursor-pointer px-1 py-0.5 hidden lg:block shrink-0">
               <option value="none">None</option>
               <option value="type">Type</option>
               <option value="album">Album</option>
@@ -1137,7 +1150,7 @@ const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, enableAnimations = 
                   setPerformanceRecording(current => ({ name: `${perfFilter}-${mode}`, revision: current.revision + 1 }));
                   updateGallerySettings({ layoutMode: mode });
                 }}
-                className={`p-1.5 rounded-md transition-all shrink-0 ${layoutMode === mode ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'}`}
+                className={`gallery-toolbar-action p-1.5 shrink-0 ${layoutMode === mode ? 'is-active' : ''}`}
                 title={mode === 'masonry' ? 'Masonry' : mode === 'grid' ? 'Grid' : 'List'}
               >
                 {mode === 'masonry' ? <MasonryIcon /> : mode === 'grid' ? <GridIcon /> : <ListIcon />}
@@ -1150,31 +1163,31 @@ const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, enableAnimations = 
                   key="sb"
                   initial={{ width: 0, opacity: 0 }} animate={{ width: 120, opacity: 1 }} exit={{ width: 0, opacity: 0 }}
                   type="text" placeholder="Search..."
-                  className="bg-slate-800 border border-slate-700 text-white text-xs outline-none px-2 rounded-md focus:border-indigo-500"
+                  className="gallery-toolbar-search text-xs outline-none px-2"
                   value={filters.keyword}
                   onChange={e => setFilters(p => ({ ...p, keyword: e.target.value }))}
                   autoFocus
                 />
               )}
             </AnimatePresence>
-            <button onClick={() => setShowSearch(!showSearch)} className={`p-1.5 rounded-md transition-all shrink-0 ${showSearch || filters.keyword ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'}`} title="Search"><SearchIcon /></button>
-            <button onClick={() => setShowFilterPanel(true)} className={`p-1.5 rounded-md transition-all shrink-0 ${filters.type !== 'all' || filters.domain || filters.ext || (filters.tags && filters.tags.length > 0) ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'}`} title="Advanced Filters"><FilterIcon /></button>
+            <button onClick={() => setShowSearch(!showSearch)} className={`gallery-toolbar-action p-1.5 shrink-0 ${showSearch || filters.keyword ? 'is-active' : ''}`} title="Search"><SearchIcon /></button>
+            <button onClick={() => setShowFilterPanel(true)} className={`gallery-toolbar-action p-1.5 shrink-0 ${filters.type !== 'all' || filters.domain || filters.ext || (filters.tags && filters.tags.length > 0) ? 'is-active' : ''}`} title="Advanced Filters"><FilterIcon /></button>
             <div className="w-px bg-slate-700 mx-1 my-1 h-4 hidden sm:block shrink-0" />
-            <button onClick={() => updateGallerySettings({ isBlurred: !isBlurred })} className={`p-1.5 rounded-md transition-all shrink-0 ${isBlurred ? 'bg-rose-600 text-white' : 'text-slate-400 hover:text-white'}`} title="Privacy Blur">
+            <button onClick={() => updateGallerySettings({ isBlurred: !isBlurred })} className={`gallery-toolbar-action p-1.5 shrink-0 ${isBlurred ? 'is-alert' : ''}`} title="Privacy Blur">
               {isBlurred ? <EyeOffIcon /> : <EyeIcon />}
             </button>
-            <button onClick={() => setShowSettings(!showSettings)} className={`p-1.5 rounded-md transition-all shrink-0 ${showSettings ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'}`} title="Display Settings"><SettingsIcon /></button>
+            <button onClick={() => setShowSettings(!showSettings)} className={`gallery-toolbar-action p-1.5 shrink-0 ${showSettings ? 'is-active' : ''}`} title="Display Settings"><SettingsIcon /></button>
           </div>
 
           {/* ZONE RIGHT: Saved Filter Presets Carousel */}
           {savedFilters.length > 0 && (
-            <div className="flex items-center justify-center gap-1 bg-black/40 p-1 rounded-lg border border-slate-700/50 flex-shrink-0 w-full md:w-auto">
+            <div className="gallery-toolbar-zone flex items-center justify-center gap-1 p-1 flex-shrink-0 w-full md:w-auto">
               <div className="flex gap-1 overflow-x-auto hide-scrollbar max-w-full">
                 {savedFilters.slice(savedFiltersOffset, savedFiltersOffset + SAVED_FILTERS_PAGE).map(sf => (
                   <button
                     key={sf.id}
                     onClick={() => setFilters(sf.filter_data)}
-                    className="px-2 py-1 text-[10px] font-bold tracking-wider rounded-md bg-slate-800 text-slate-300 hover:bg-indigo-600 hover:text-white border border-slate-700 hover:border-indigo-500 transition-all truncate max-w-[60px]"
+                    className="gallery-saved-filter px-2 py-1 text-[10px] font-bold tracking-wider truncate max-w-[60px]"
                     title={sf.name}
                   >
                     {sf.name}
@@ -1183,10 +1196,10 @@ const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, enableAnimations = 
               </div>
               {savedFilters.length > SAVED_FILTERS_PAGE && (
                 <div className="hidden sm:flex flex-col gap-0.5 ml-0.5">
-                  <button onClick={() => setSavedFiltersOffset(o => Math.max(0, o - SAVED_FILTERS_PAGE))} disabled={savedFiltersOffset === 0} className="p-0.5 text-slate-500 hover:text-white disabled:opacity-30 transition-colors shrink-0">
+                  <button onClick={() => setSavedFiltersOffset(o => Math.max(0, o - SAVED_FILTERS_PAGE))} disabled={savedFiltersOffset === 0} className="gallery-toolbar-action p-0.5 disabled:opacity-30 shrink-0">
                     <svg viewBox="0 0 24 24" fill="none" className="w-3 h-3" stroke="currentColor" strokeWidth="2.5"><polyline points="18 15 12 9 6 15" /></svg>
                   </button>
-                  <button onClick={() => setSavedFiltersOffset(o => Math.min(savedFilters.length - SAVED_FILTERS_PAGE, o + SAVED_FILTERS_PAGE))} disabled={savedFiltersOffset + SAVED_FILTERS_PAGE >= savedFilters.length} className="p-0.5 text-slate-500 hover:text-white disabled:opacity-30 transition-colors shrink-0">
+                  <button onClick={() => setSavedFiltersOffset(o => Math.min(savedFilters.length - SAVED_FILTERS_PAGE, o + SAVED_FILTERS_PAGE))} disabled={savedFiltersOffset + SAVED_FILTERS_PAGE >= savedFilters.length} className="gallery-toolbar-action p-0.5 disabled:opacity-30 shrink-0">
                     <svg viewBox="0 0 24 24" fill="none" className="w-3 h-3" stroke="currentColor" strokeWidth="2.5"><polyline points="6 9 12 15 18 9" /></svg>
                   </button>
                 </div>
@@ -1195,43 +1208,44 @@ const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, enableAnimations = 
           )}
         </div>
 
-        {/* Settings Accordion (slides down from top bar) */}
+        {/* Contextual display controls — floats without changing gallery layout height */}
         <AnimatePresence>
-          {showSettings && (
+          {showSettings && !toolbarCollapsed && (
             <motion.div
-              initial={{ height: 0, opacity: 0 }}
-              animate={{ height: 'auto', opacity: 1 }}
-              exit={{ height: 0, opacity: 0 }}
-              transition={{ type: 'spring', stiffness: 400, damping: 32 }}
-              className="w-full overflow-hidden mt-1"
+              initial={{ opacity: 0, y: -8, scale: 0.98 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: -6, scale: 0.98 }}
+              transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+              className="gallery-display-popover"
             >
-              <div className="flex flex-wrap gap-x-5 gap-y-2 items-center bg-slate-900/80 border-t border-slate-700/50 pt-2 pb-1.5 px-3">
+              <div className="gallery-display-popover__header">
+                <div>
+                  <span>Display controls</span>
+                  <strong>Gallery layout</strong>
+                </div>
+                <button type="button" onClick={() => setShowSettings(false)} className="gallery-toolbar-action p-1.5" title="Close display controls">
+                  <XIcon />
+                </button>
+              </div>
+              <div className="gallery-display-popover__grid">
                 {layoutMode !== 'list' && (
-                  <div className="flex flex-col gap-1.5 flex-1 min-w-[100px]">
-                    <div className="flex justify-between text-[10px] text-slate-400 font-bold uppercase tracking-widest">
-                      <span>Columns</span><span className="text-indigo-400 bg-indigo-400/10 px-1.5 rounded">{cols}</span>
-                    </div>
-                    <input type="range" min="1" max="12" value={cols} onChange={e => updateGallerySettings({ cols: Number(e.target.value) })} className="w-full h-1.5 bg-slate-700 rounded-lg appearance-none cursor-pointer accent-indigo-500" />
-                  </div>
+                  <label className="gallery-display-control">
+                    <span><b>Columns</b><em>{cols}</em></span>
+                    <input type="range" min="1" max="12" value={cols} onChange={e => updateGallerySettings({ cols: Number(e.target.value) })} />
+                  </label>
                 )}
-                <div className="flex flex-col gap-1.5 flex-1 min-w-[100px]">
-                  <div className="flex justify-between text-[10px] text-slate-400 font-bold uppercase tracking-widest">
-                    <span>Gap</span><span className="text-emerald-400 bg-emerald-400/10 px-1.5 rounded">{gap}px</span>
-                  </div>
-                  <input type="range" min="0" max="64" step="4" value={gap} onChange={e => updateGallerySettings({ gap: Number(e.target.value) })} className="w-full h-1.5 bg-slate-700 rounded-lg appearance-none cursor-pointer accent-emerald-500" />
-                </div>
-                <div className="flex flex-col gap-1.5 flex-1 min-w-[90px]">
-                  <div className="flex justify-between text-[10px] text-slate-400 font-bold uppercase tracking-widest">
-                    <span>Zoom</span><span className="text-cyan-400 bg-cyan-400/10 px-1 rounded">{zoom}%</span>
-                  </div>
-                  <input type="range" min="50" max="200" step="5" value={zoom} onChange={e => updateGallerySettings({ zoom: Number(e.target.value) })} className="w-full h-1.5 bg-slate-700 rounded-lg appearance-none cursor-pointer accent-cyan-500" />
-                </div>
-                <div className="flex flex-col gap-1.5 flex-1 min-w-[90px]">
-                  <div className="flex justify-between text-[10px] text-slate-400 font-bold uppercase tracking-widest">
-                    <span>Padding</span><span className="text-rose-400 bg-rose-400/10 px-1 rounded">{itemPadding}px</span>
-                  </div>
-                  <input type="range" min="0" max="32" step="2" value={itemPadding} onChange={e => updateGallerySettings({ itemPadding: Number(e.target.value) })} className="w-full h-1.5 bg-slate-700 rounded-lg appearance-none cursor-pointer accent-rose-500" />
-                </div>
+                <label className="gallery-display-control">
+                  <span><b>Gap</b><em>{gap}px</em></span>
+                  <input type="range" min="0" max="64" step="4" value={gap} onChange={e => updateGallerySettings({ gap: Number(e.target.value) })} />
+                </label>
+                <label className="gallery-display-control">
+                  <span><b>Zoom</b><em>{zoom}%</em></span>
+                  <input type="range" min="50" max="200" step="5" value={zoom} onChange={e => updateGallerySettings({ zoom: Number(e.target.value) })} />
+                </label>
+                <label className="gallery-display-control">
+                  <span><b>Padding</b><em>{itemPadding}px</em></span>
+                  <input type="range" min="0" max="32" step="2" value={itemPadding} onChange={e => updateGallerySettings({ itemPadding: Number(e.target.value) })} />
+                </label>
               </div>
             </motion.div>
           )}

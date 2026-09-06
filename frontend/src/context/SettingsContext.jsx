@@ -2,6 +2,43 @@ import { createContext, useContext, useState, useEffect } from 'react';
 
 const SettingsContext = createContext();
 
+const DEFAULT_ROUNDED_UI = {
+    enabled: false,
+    radius: 16,
+    overrides: {
+        activityBar: 'inherit'
+    }
+};
+
+const DEFAULT_GLOBAL_SETTINGS = {
+    language: 'en',
+    theme: 'dark_default',
+    enableAnimations: true,
+    startupTab: 'gallery',
+    videoPreviewClips: 5,
+    videoPreviewDuration: 2,
+    showWelcomeScreen: true,
+    customCSS: '',
+    customCSSEnabled: false,
+    viewerZoomMode: 'fit',
+    animationStyle: 'simple',
+    enableAutoCover: true,
+    roundedUI: DEFAULT_ROUNDED_UI
+};
+
+const mergeGlobalSettings = (savedSettings = {}) => ({
+    ...DEFAULT_GLOBAL_SETTINGS,
+    ...savedSettings,
+    roundedUI: {
+        ...DEFAULT_ROUNDED_UI,
+        ...(savedSettings.roundedUI || {}),
+        overrides: {
+            ...DEFAULT_ROUNDED_UI.overrides,
+            ...(savedSettings.roundedUI?.overrides || {})
+        }
+    }
+});
+
 // This module intentionally exports the provider and its companion hook together.
 // eslint-disable-next-line react-refresh/only-export-components
 export const useSettings = () => useContext(SettingsContext);
@@ -31,20 +68,7 @@ export const SettingsProvider = ({ children }) => {
 
     const [globalSettings, setGlobalSettings] = useState(() => {
         const saved = localStorage.getItem('globalSettings');
-        return saved ? JSON.parse(saved) : {
-            language: 'en',
-            theme: 'dark_default',
-            enableAnimations: true,
-            startupTab: 'gallery',
-            videoPreviewClips: 5,
-            videoPreviewDuration: 2,
-            showWelcomeScreen: true,
-            customCSS: '',
-            customCSSEnabled: false,
-            viewerZoomMode: 'fit',
-            animationStyle: 'simple',
-            enableAutoCover: true
-        };
+        return saved ? mergeGlobalSettings(JSON.parse(saved)) : mergeGlobalSettings();
     });
 
     const [galleryUIState, setGalleryUIState] = useState({

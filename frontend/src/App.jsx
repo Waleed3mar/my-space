@@ -225,21 +225,21 @@ function AppContent() {
       
       {/* Navbar */}
       <div className={`w-full transition-all duration-500 z-50 flex-shrink-0 relative ${isNavOpen ? 'h-[60px] md:h-[73px]' : 'h-0 -translate-y-[80px]'}`}>
-        <div className="p-2 md:p-4 border-b border-white/10 flex justify-between items-center gap-2 bg-black/40 backdrop-blur-md absolute top-0 w-full h-[60px] md:h-[73px]">
-          <h1 className="hidden sm:block text-lg md:text-xl font-bold tracking-widest text-white/90 shrink-0">MY SPACE</h1>
+        <div className="app-top-shell p-2 md:p-4 flex justify-between items-center gap-2 absolute top-0 w-full h-[60px] md:h-[73px]">
+          <h1 className="app-brand hidden sm:block text-lg md:text-xl font-bold tracking-widest shrink-0">MY SPACE</h1>
           
-          <div className="flex gap-2 md:gap-4 bg-white/5 rounded-full p-1 overflow-x-auto hide-scrollbar max-w-full flex-1 sm:flex-none scroll-smooth">
-              <button onClick={() => setActiveTab("home")} className={`shrink-0 px-3 md:px-4 py-1.5 rounded-full text-xs md:text-sm font-medium transition-all ${activeTab === 'home' ? 'bg-purple-600 text-white shadow-lg' : 'text-gray-400 hover:text-white'}`}>Home</button>
-              <button onClick={() => setActiveTab("gallery")} className={`shrink-0 px-3 md:px-4 py-1.5 rounded-full text-xs md:text-sm font-medium transition-all ${activeTab === 'gallery' ? 'bg-indigo-600 text-white shadow-lg' : 'text-gray-400 hover:text-white'}`}>Gallery</button>
-              <button onClick={() => setActiveTab("mods")} className={`shrink-0 px-3 md:px-4 py-1.5 rounded-full text-xs md:text-sm font-medium transition-all ${activeTab === 'mods' ? 'bg-emerald-600 text-white shadow-lg' : 'text-gray-400 hover:text-white'}`}>Mod Manager</button>
-              <button onClick={() => setActiveTab("tools")} className={`shrink-0 px-3 md:px-4 py-1.5 rounded-full text-xs md:text-sm font-medium transition-all ${activeTab === 'tools' ? 'bg-rose-600 text-white shadow-lg' : 'text-gray-400 hover:text-white'}`}>Creative Suite</button>
-              <button onClick={() => setActiveTab("automation")} className={`shrink-0 px-3 md:px-4 py-1.5 rounded-full text-xs md:text-sm font-medium transition-all ${activeTab === 'automation' ? 'bg-blue-600 text-white shadow-lg' : 'text-gray-400 hover:text-white'}`}>Automation</button>
-              <button onClick={() => setActiveTab("characters")} className={`shrink-0 px-3 md:px-4 py-1.5 rounded-full text-xs md:text-sm font-medium transition-all ${activeTab === 'characters' ? 'bg-pink-600 text-white shadow-lg' : 'text-gray-400 hover:text-white'}`}>Characters</button>
-              <div className="w-px bg-white/20 mx-1 md:mx-2 my-1 shrink-0"></div>
-              <button onClick={() => setActiveTab("settings")} className={`shrink-0 px-3 md:px-4 py-1.5 rounded-full text-xs md:text-sm font-medium transition-all ${activeTab === 'settings' ? 'bg-amber-600 text-white shadow-lg' : 'text-gray-400 hover:text-white'}`}>Settings</button>
+          <div className="app-nav-pills flex gap-2 md:gap-4 p-1 overflow-x-auto hide-scrollbar max-w-full flex-1 sm:flex-none scroll-smooth">
+              <button onClick={() => setActiveTab("home")} className={`app-nav-pill shrink-0 px-3 md:px-4 py-1.5 text-xs md:text-sm font-medium ${activeTab === 'home' ? 'is-active' : ''}`}>Home</button>
+              <button onClick={() => setActiveTab("gallery")} className={`app-nav-pill shrink-0 px-3 md:px-4 py-1.5 text-xs md:text-sm font-medium ${activeTab === 'gallery' ? 'is-active' : ''}`}>Gallery</button>
+              <button onClick={() => setActiveTab("mods")} className={`app-nav-pill shrink-0 px-3 md:px-4 py-1.5 text-xs md:text-sm font-medium ${activeTab === 'mods' ? 'is-active' : ''}`}>Mod Manager</button>
+              <button onClick={() => setActiveTab("tools")} className={`app-nav-pill shrink-0 px-3 md:px-4 py-1.5 text-xs md:text-sm font-medium ${activeTab === 'tools' ? 'is-active' : ''}`}>Creative Suite</button>
+              <button onClick={() => setActiveTab("automation")} className={`app-nav-pill shrink-0 px-3 md:px-4 py-1.5 text-xs md:text-sm font-medium ${activeTab === 'automation' ? 'is-active' : ''}`}>Automation</button>
+              <button onClick={() => setActiveTab("characters")} className={`app-nav-pill shrink-0 px-3 md:px-4 py-1.5 text-xs md:text-sm font-medium ${activeTab === 'characters' ? 'is-active' : ''}`}>Characters</button>
+              <div className="app-nav-divider w-px mx-1 md:mx-2 my-1 shrink-0"></div>
+              <button onClick={() => setActiveTab("settings")} className={`app-nav-pill shrink-0 px-3 md:px-4 py-1.5 text-xs md:text-sm font-medium ${activeTab === 'settings' ? 'is-active' : ''}`}>Settings</button>
           </div>
 
-          <button onClick={handleScan} className="bg-white/10 hover:bg-white/20 text-white px-3 md:px-4 py-1.5 md:py-2 rounded-lg text-xs md:text-sm font-medium transition-colors shrink-0">
+          <button onClick={handleScan} className="app-scan-button px-3 md:px-4 py-1.5 md:py-2 text-xs md:text-sm font-medium shrink-0">
             Scan Library
           </button>
         </div>
@@ -249,7 +249,7 @@ function AppContent() {
       <div className="absolute top-0 right-2 md:right-4 z-[60]">
         <button 
           onClick={() => setIsNavOpen(!isNavOpen)}
-          className={`bg-black/30 hover:bg-black/60 backdrop-blur-md text-slate-400 hover:text-white p-1 px-4 rounded-b-lg border-b border-x border-white/5 shadow-md transition-transform duration-500 ${isNavOpen ? 'translate-y-[60px] md:translate-y-[73px]' : 'translate-y-0'}`}
+          className={`app-nav-toggle p-1 px-4 transition-transform duration-500 ${isNavOpen ? 'translate-y-[60px] md:translate-y-[73px]' : 'translate-y-0'}`}
           title={isNavOpen ? "Hide Navbar" : "Show Navbar"}
         >
           <svg className={`w-3.5 h-3.5 transition-transform duration-500 ${isNavOpen ? '' : 'rotate-180'}`} fill="none" viewBox="0 0 24 24" stroke="currentColor">

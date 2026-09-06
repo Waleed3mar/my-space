@@ -417,6 +417,11 @@ export function GlobalStatusBar() {
         info: { eyebrow: 'INFORMATION', title: 'System context', description: 'Runtime state and technical feed without mixing it into user alerts.' },
     };
 
+    const roundedUI = globalSettings?.roundedUI || {};
+    const activityBarOverride = roundedUI.overrides?.activityBar || 'inherit';
+    const activityBarRounded = activityBarOverride === 'on' || (activityBarOverride === 'inherit' && roundedUI.enabled);
+    const activityBarRadius = Math.max(0, Math.min(32, Number(roundedUI.radius ?? 16) || 0));
+
     return (
         <div className={`fixed bottom-0 w-full z-[100] flex flex-col pointer-events-none ${viewerFocusHidden ? 'hidden' : ''}`}>
             {collapsed && (
@@ -461,8 +466,11 @@ export function GlobalStatusBar() {
                 </AnimatePresence>
 
                 <div
-                    className="activity-bar pointer-events-auto"
-                    style={{ height: `${globalSettings?.statusBarHeight ?? 48}px` }}
+                    className={`activity-bar pointer-events-auto ${activityBarRounded ? 'activity-bar--rounded' : ''}`}
+                    style={{
+                        height: `${globalSettings?.statusBarHeight ?? 48}px`,
+                        '--activity-bar-radius': `${activityBarRadius}px`
+                    }}
                     onClick={() => toggleDrawer('summary')}
                     role="button"
                     tabIndex={0}
