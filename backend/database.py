@@ -32,7 +32,17 @@ def delete_media_asset_record(conn, asset_id: int):
     conn.execute("UPDATE tags SET avatar_id = NULL WHERE avatar_id = ?", (asset_id,))
     conn.execute("DELETE FROM media_tags WHERE media_id = ?", (asset_id,))
     conn.execute("DELETE FROM character_media WHERE media_asset_id = ?", (asset_id,))
+    marker_rows = conn.execute(
+        "SELECT thumbnail_path FROM video_markers WHERE media_id = ?", (asset_id,)
+    ).fetchall()
     conn.execute("DELETE FROM video_markers WHERE media_id = ?", (asset_id,))
+    for marker_row in marker_rows:
+        thumbnail_path = marker_row["thumbnail_path"]
+        if thumbnail_path:
+            try:
+                os.remove(thumbnail_path)
+            except OSError:
+                pass
     conn.execute("DELETE FROM media_movies WHERE media_id = ?", (asset_id,))
     conn.execute("DELETE FROM media_assets WHERE id = ?", (asset_id,))
 
@@ -176,6 +186,7 @@ def init_db():
             title TEXT NOT NULL DEFAULT 'Marker',
             start_time REAL NOT NULL DEFAULT 0,
             end_time REAL,
+            marker_type TEXT NOT NULL DEFAULT 'point',
             thumbnail_path TEXT,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             FOREIGN KEY(media_id) REFERENCES media_assets(id) ON DELETE CASCADE
@@ -271,6 +282,7 @@ def init_db():
         'ALTER TABLE media_assets ADD COLUMN rating INTEGER DEFAULT 0',
         'ALTER TABLE media_assets ADD COLUMN custom_fields TEXT DEFAULT \'{}\'',
         'ALTER TABLE video_markers ADD COLUMN thumbnail_path TEXT',
+        "ALTER TABLE video_markers ADD COLUMN marker_type TEXT NOT NULL DEFAULT 'point'",
         
         # Ensure characters have missing fields
         'ALTER TABLE characters ADD COLUMN bio TEXT',

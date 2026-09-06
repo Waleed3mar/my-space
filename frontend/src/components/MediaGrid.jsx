@@ -110,8 +110,7 @@ const MemoizedAssetCard = React.memo(({
         exit: { y: '-100%', opacity: 0, scale: 0.95 },
         transition: { type: 'spring', stiffness: 400, damping: 30 },
     } : {};
-    let fullVideoSrc = `${API_BASE}/api/serve?filepath=${encodeURIComponent(asset.file_path)}`;
-    if (asset.file_path.toLowerCase().endsWith('.mkv')) fullVideoSrc += '&ext=.mp4';
+    const fullVideoSrc = `${API_BASE}/api/media/${asset.id}/video`;
     const previewVideoSrc = `${API_BASE}/api/preview/${asset.id}`;
     const preferredVideoSrc = gallerySettings.hoverQuality === 'full' ? fullVideoSrc : previewVideoSrc;
     const videoSrc = isHoveredVideo

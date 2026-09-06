@@ -13,12 +13,13 @@ import tkinter as tk
 from tkinter import filedialog
 import sqlite3
 from database import delete_media_asset_record, init_db, get_db_connection
-from image_delivery import deliver_image
+from image_delivery import deliver_image, DEFAULT_CACHE_DIR
+from video_delivery import deliver_video, DEFAULT_VIDEO_CACHE_DIR
 from scanner import (
     run_global_scan, run_generate_image_thumbnails, run_generate_video_previews,
     _get_file_metadata, _parse_resolution, generate_image_thumbnail,
-    thumbnail_cache_path, preview_cache_path, remove_media_cache,
-    FFMPEG_BIN, FFPROBE_BIN
+    thumbnail_cache_path, preview_cache_path, remove_media_cache, cache_is_fresh,
+    THUMBNAILS_DIR, PREVIEWS_DIR, FFMPEG_BIN, FFPROBE_BIN
 )
 from mod_engine import load_rules, process_mod_file
 from tools_engine import save_perchance_session, get_sessions, get_session_details
@@ -630,9 +631,13 @@ def serve_video_preview(media_id: int):
         
     preview_path = preview_cache_path(media_id, row["file_path"])
     
-    if os.path.exists(preview_path):
-        return FileResponse(preview_path, media_type="video/webm")
-    raise HTTPException(status_code=404, detail="Preview not found")
+    if cache_is_fresh(preview_path, row["file_path"]):
+        return FileResponse(
+            preview_path,
+            media_type="video/webm",
+            headers={"Cache-Control": "no-cache"},
+        )
+    raise HTTPException(status_code=404, detail="Preview not found or stale")
 
 
 @app.get("/api/thumbnail/{media_id}")
@@ -652,14 +657,14 @@ def serve_thumbnail(media_id: int):
 
     if file_type == "image" and os.path.splitext(file_path)[1].lower() == '.svg':
         return FileResponse(file_path, media_type="image/svg+xml",
-                            headers={"Cache-Control": "public, max-age=86400"})
+                            headers={"Cache-Control": "no-cache"})
 
     thumb_path = thumbnail_cache_path(media_id, file_path)
 
-    # Return cached thumbnail if already generated
-    if os.path.exists(thumb_path):
+    # Return the cached thumbnail only while it is at least as new as the source.
+    if cache_is_fresh(thumb_path, file_path):
         return FileResponse(thumb_path, media_type="image/webp",
-                            headers={"Cache-Control": "public, max-age=86400"})
+                            headers={"Cache-Control": "no-cache"})
 
     # On-the-fly generation
     import cv2
@@ -684,7 +689,7 @@ def serve_thumbnail(media_id: int):
             if not generate_image_thumbnail(file_path, thumb_path, max_size=THUMB_SIZE[0]):
                 raise HTTPException(status_code=500, detail="Could not generate image thumbnail")
             return FileResponse(thumb_path, media_type="image/webp",
-                                headers={"Cache-Control": "public, max-age=86400"})
+                                headers={"Cache-Control": "no-cache"})
 
         # WebP requires RGB or RGBA
         if img.mode not in ("RGB", "RGBA"):
@@ -692,7 +697,7 @@ def serve_thumbnail(media_id: int):
 
         img.save(thumb_path, "WebP", quality=82, method=4)
         return FileResponse(thumb_path, media_type="image/webp",
-                            headers={"Cache-Control": "public, max-age=86400"})
+                            headers={"Cache-Control": "no-cache"})
     except HTTPException:
         raise
     except Exception as e:
@@ -704,6 +709,12 @@ def serve_thumbnail(media_id: int):
 def serve_browser_image(media_id: int):
     """Serve original browser-native images or a cached full-resolution PNG derivative."""
     return deliver_image(media_id)
+
+
+@app.api_route("/api/media/{media_id}/video", methods=["GET", "HEAD"])
+def serve_browser_video(media_id: int):
+    """Serve a seekable browser-compatible source or cached MP4 proxy."""
+    return deliver_video(media_id)
 
 
 @app.get("/api/serve_by_id/{media_id}")
@@ -1424,97 +1435,202 @@ def delete_filter(filter_id: int):
 
 # --- Video Markers Endpoints ---
 
+_MARKER_THUMBNAILS_DIR = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "data", "marker_thumbnails"
+)
+os.makedirs(_MARKER_THUMBNAILS_DIR, exist_ok=True)
+
+
+def _validate_marker_times(marker_type: str, start_time: float,
+                           end_time: Optional[float], duration: Optional[float]):
+    import math
+
+    kind = (marker_type or "point").strip().lower()
+    if kind not in {"point", "range"}:
+        raise HTTPException(status_code=400, detail="marker_type must be 'point' or 'range'")
+    if not math.isfinite(start_time) or start_time < 0:
+        raise HTTPException(status_code=400, detail="Invalid marker start time")
+
+    normalized_end = None
+    if kind == "range":
+        if end_time is None or not math.isfinite(end_time) or end_time <= start_time:
+            raise HTTPException(status_code=400, detail="Range marker end must be after start")
+        normalized_end = end_time
+
+    if duration and duration > 0:
+        tolerance = 0.25
+        if start_time > duration + tolerance:
+            raise HTTPException(status_code=400, detail="Marker starts after video duration")
+        if normalized_end is not None and normalized_end > duration + tolerance:
+            raise HTTPException(status_code=400, detail="Marker ends after video duration")
+        start_time = min(start_time, duration)
+        if normalized_end is not None:
+            normalized_end = min(normalized_end, duration)
+
+    return kind, start_time, normalized_end
+
+
+def _decode_marker_thumbnail(data_url: Optional[str]):
+    if not data_url:
+        return None
+    import base64
+    import binascii
+
+    prefix = "data:image/webp;base64,"
+    if not data_url.startswith(prefix):
+        raise HTTPException(status_code=400, detail="Marker thumbnail must be WebP")
+    try:
+        image_data = base64.b64decode(data_url[len(prefix):], validate=True)
+    except (ValueError, binascii.Error) as error:
+        raise HTTPException(status_code=400, detail="Invalid marker thumbnail") from error
+    if len(image_data) > 1024 * 1024:
+        raise HTTPException(status_code=400, detail="Marker thumbnail is too large")
+    if len(image_data) < 12 or image_data[:4] != b"RIFF" or image_data[8:12] != b"WEBP":
+        raise HTTPException(status_code=400, detail="Invalid WebP marker thumbnail")
+    return image_data
+
+
 class CreateMarker(BaseModel):
     title: str = "Marker"
     start_time: float
     end_time: Optional[float] = None
+    marker_type: str = "point"
     thumbnail_base64: Optional[str] = None
+
 
 class UpdateMarker(BaseModel):
     title: Optional[str] = None
     start_time: Optional[float] = None
     end_time: Optional[float] = None
+    marker_type: Optional[str] = None
+
 
 @app.get("/api/media/{media_id}/markers")
 def get_video_markers(media_id: int):
     conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute('''
-        SELECT id, media_id, title, start_time, end_time, thumbnail_path, created_at 
-        FROM video_markers 
-        WHERE media_id = ? 
-        ORDER BY start_time ASC
-    ''', (media_id,))
-    markers = [dict(row) for row in cursor.fetchall()]
-    conn.close()
-    return markers
+    try:
+        rows = conn.execute('''
+            SELECT id, media_id, title, start_time, end_time, marker_type,
+                   thumbnail_path, created_at
+            FROM video_markers
+            WHERE media_id = ?
+            ORDER BY start_time ASC, id ASC
+        ''', (media_id,)).fetchall()
+        return [dict(row) for row in rows]
+    finally:
+        conn.close()
+
 
 @app.post("/api/media/{media_id}/markers")
 def create_video_marker(media_id: int, marker: CreateMarker):
+    image_data = _decode_marker_thumbnail(marker.thumbnail_base64)
     conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute('''
-        INSERT INTO video_markers (media_id, title, start_time, end_time)
-        VALUES (?, ?, ?, ?)
-    ''', (media_id, marker.title, marker.start_time, marker.end_time))
-    marker_id = cursor.lastrowid
-    
-    # Save thumbnail if provided
-    if marker.thumbnail_base64:
-        try:
-            import base64
-            # Strip header if present e.g. data:image/webp;base64,...
-            b64_data = marker.thumbnail_base64
-            if "," in b64_data:
-                b64_data = b64_data.split(",")[1]
-            image_data = base64.b64decode(b64_data)
-            thumb_dir = os.path.join("data", "thumbnails")
-            os.makedirs(thumb_dir, exist_ok=True)
-            t_path = os.path.join(thumb_dir, f"marker_{marker_id}.webp")
-            with open(t_path, "wb") as f:
-                f.write(image_data)
-            cursor.execute("UPDATE video_markers SET thumbnail_path = ? WHERE id = ?", (t_path, marker_id))
-        except Exception as e:
-            print(f"Failed to save marker thumbnail: {e}")
-            
-    conn.commit()
-    conn.close()
-    return {"message": "Marker created", "id": marker_id}
+    try:
+        media_row = conn.execute(
+            "SELECT file_type, duration FROM media_assets WHERE id = ?", (media_id,)
+        ).fetchone()
+        if not media_row:
+            raise HTTPException(status_code=404, detail="Media not found")
+        if media_row["file_type"] != "video":
+            raise HTTPException(status_code=400, detail="Markers are only supported for videos")
+
+        marker_type, start_time, end_time = _validate_marker_times(
+            marker.marker_type, marker.start_time, marker.end_time, media_row["duration"]
+        )
+        title = marker.title.strip() or "Marker"
+        cursor = conn.execute('''
+            INSERT INTO video_markers (media_id, title, start_time, end_time, marker_type)
+            VALUES (?, ?, ?, ?, ?)
+        ''', (media_id, title, start_time, end_time, marker_type))
+        marker_id = cursor.lastrowid
+
+        if image_data:
+            thumbnail_path = os.path.join(_MARKER_THUMBNAILS_DIR, f"marker_{marker_id}.webp")
+            try:
+                with open(thumbnail_path, "wb") as handle:
+                    handle.write(image_data)
+                conn.execute(
+                    "UPDATE video_markers SET thumbnail_path = ? WHERE id = ?",
+                    (thumbnail_path, marker_id),
+                )
+            except OSError as error:
+                print(f"Failed to save marker thumbnail: {error}")
+
+        conn.commit()
+        return {"message": "Marker created", "id": marker_id}
+    finally:
+        conn.close()
+
+
+@app.get("/api/markers/{marker_id}/thumbnail")
+def serve_marker_thumbnail(marker_id: int):
+    conn = get_db_connection()
+    try:
+        row = conn.execute(
+            "SELECT thumbnail_path FROM video_markers WHERE id = ?", (marker_id,)
+        ).fetchone()
+    finally:
+        conn.close()
+    if not row or not row["thumbnail_path"] or not os.path.isfile(row["thumbnail_path"]):
+        raise HTTPException(status_code=404, detail="Marker thumbnail not found")
+    return FileResponse(
+        row["thumbnail_path"], media_type="image/webp", headers={"Cache-Control": "no-cache"}
+    )
+
 
 @app.put("/api/markers/{marker_id}")
 def update_video_marker(marker_id: int, marker: UpdateMarker):
     conn = get_db_connection()
-    cursor = conn.cursor()
-    # Build dynamic update
-    fields = []
-    params = []
-    if marker.title is not None:
-        fields.append("title = ?")
-        params.append(marker.title)
-    if marker.start_time is not None:
-        fields.append("start_time = ?")
-        params.append(marker.start_time)
-    if marker.end_time is not None:
-        fields.append("end_time = ?")
-        params.append(marker.end_time)
-        
-    if not fields:
-        return {"message": "No changes provided"}
-        
-    params.append(marker_id)
-    query = f"UPDATE video_markers SET {', '.join(fields)} WHERE id = ?"
-    cursor.execute(query, params)
-    conn.commit()
-    conn.close()
-    return {"message": "Marker updated"}
+    try:
+        row = conn.execute('''
+            SELECT vm.title, vm.start_time, vm.end_time, vm.marker_type, ma.duration
+            FROM video_markers vm
+            JOIN media_assets ma ON ma.id = vm.media_id
+            WHERE vm.id = ?
+        ''', (marker_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Marker not found")
+
+        provided = marker.model_fields_set
+        title = marker.title.strip() if "title" in provided and marker.title is not None else row["title"]
+        title = title or "Marker"
+        start_time = marker.start_time if "start_time" in provided else row["start_time"]
+        end_time = marker.end_time if "end_time" in provided else row["end_time"]
+        marker_type = marker.marker_type if "marker_type" in provided and marker.marker_type is not None else row["marker_type"]
+        marker_type, start_time, end_time = _validate_marker_times(
+            marker_type, start_time, end_time, row["duration"]
+        )
+
+        conn.execute('''
+            UPDATE video_markers
+            SET title = ?, start_time = ?, end_time = ?, marker_type = ?
+            WHERE id = ?
+        ''', (title, start_time, end_time, marker_type, marker_id))
+        conn.commit()
+        return {"message": "Marker updated"}
+    finally:
+        conn.close()
+
 
 @app.delete("/api/markers/{marker_id}")
 def delete_video_marker(marker_id: int):
     conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute("DELETE FROM video_markers WHERE id = ?", (marker_id,))
-    conn.commit()
-    conn.close()
+    try:
+        row = conn.execute(
+            "SELECT thumbnail_path FROM video_markers WHERE id = ?", (marker_id,)
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Marker not found")
+        conn.execute("DELETE FROM video_markers WHERE id = ?", (marker_id,))
+        conn.commit()
+    finally:
+        conn.close()
+
+    if row["thumbnail_path"]:
+        try:
+            os.remove(row["thumbnail_path"])
+        except OSError:
+            pass
     return {"message": "Marker deleted"}
 
 
@@ -1802,6 +1918,38 @@ def open_location(req: OpenLocationRequest):
         except Exception as e:
             raise HTTPException(status_code=500, detail=str(e))
     raise HTTPException(status_code=404, detail="Path not found")
+
+@app.post("/api/maintenance/clear-derived-cache")
+def clear_derived_media_cache():
+    cache_dirs = {
+        "thumbnails": THUMBNAILS_DIR,
+        "previews": PREVIEWS_DIR,
+        "browser_images": str(DEFAULT_CACHE_DIR),
+        "browser_videos": str(DEFAULT_VIDEO_CACHE_DIR),
+    }
+    removed = {}
+    errors = []
+
+    for label, directory in cache_dirs.items():
+        count = 0
+        os.makedirs(directory, exist_ok=True)
+        for entry in os.scandir(directory):
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    shutil.rmtree(entry.path)
+                else:
+                    os.remove(entry.path)
+                count += 1
+            except OSError as error:
+                errors.append({"path": entry.path, "error": str(error)})
+        removed[label] = count
+
+    return {
+        "message": "Derived media cache cleared.",
+        "removed": removed,
+        "errors": errors,
+    }
+
 
 @app.get("/api/maintenance/missing-dimensions")
 def get_missing_dimensions():

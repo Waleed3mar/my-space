@@ -87,7 +87,8 @@ const MediaViewerInner = ({ media, onClose, onNext, onPrev, enableAnimations = t
 
   if (!media) return null;
 
-  const srcUrl = `${API_BASE}/api/serve?filepath=${encodeURIComponent(media.file_path)}`;
+  const imageSrcUrl = `${API_BASE}/api/media/${media.id}/image`;
+  const videoSrcUrl = `${API_BASE}/api/media/${media.id}/video`;
   const tags   = parseTags(media.tags);
 
   // Image container style based on viewMode
@@ -215,7 +216,7 @@ const MediaViewerInner = ({ media, onClose, onNext, onPrev, enableAnimations = t
             {media.file_type === 'image' ? (
               <div style={imageContainerStyle}>
                 <motion.img
-                  src={srcUrl}
+                  src={imageSrcUrl}
                   alt={media.file_name}
                   className={imageClass}
                   onDoubleClick={() => viewMode === 'fit' && setIsZoomed(!isZoomed)}
@@ -227,7 +228,7 @@ const MediaViewerInner = ({ media, onClose, onNext, onPrev, enableAnimations = t
               </div>
             ) : (
               <div className="relative w-full flex justify-center items-center pointer-events-auto">
-                <VideoPlayerWithMarkers media={media} srcUrl={srcUrl} viewMode={viewMode} />
+                <VideoPlayerWithMarkers media={media} srcUrl={videoSrcUrl} viewMode={viewMode} />
               </div>
             )}
           </motion.div>

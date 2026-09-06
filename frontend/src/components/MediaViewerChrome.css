@@ -1,0 +1,147 @@
+.media-viewer-shell {
+  background: var(--t-bg-root);
+  color: var(--t-text-primary);
+}
+
+.viewer-surface {
+  background: var(--t-bg-panel);
+  border-color: var(--t-border);
+  color: var(--t-text-primary);
+  backdrop-filter: blur(var(--t-blur-panel));
+  -webkit-backdrop-filter: blur(var(--t-blur-panel));
+  box-shadow: var(--t-shadow);
+}
+
+.viewer-surface-header {
+  background: var(--t-bg-header);
+  border-color: var(--t-border-subtle);
+}
+
+.viewer-card-surface {
+  background: var(--t-bg-card);
+  border-color: var(--t-border-subtle);
+}
+
+.viewer-related-surface {
+  background:
+    radial-gradient(circle at 18% 0%, var(--t-accent-glow), transparent 34%),
+    var(--t-bg-panel);
+  border-color: var(--t-border);
+  backdrop-filter: blur(var(--t-blur-panel));
+  -webkit-backdrop-filter: blur(var(--t-blur-panel));
+  box-shadow: var(--t-shadow);
+}
+
+.viewer-chrome-bar {
+  background: var(--t-glass-bg);
+  border: 1px solid var(--t-border);
+  box-shadow: var(--t-shadow);
+  backdrop-filter: blur(var(--t-blur-panel));
+  -webkit-backdrop-filter: blur(var(--t-blur-panel));
+}
+
+.viewer-chrome-button {
+  width: 34px;
+  height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  border-radius: 11px;
+  border: 1px solid var(--t-border);
+  background: var(--t-glass-bg);
+  color: var(--t-text-secondary);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.05);
+  backdrop-filter: blur(var(--t-blur-panel));
+  -webkit-backdrop-filter: blur(var(--t-blur-panel));
+  transition: background-color 160ms ease, color 160ms ease, border-color 160ms ease, transform 160ms ease;
+}
+
+.viewer-chrome-button:hover {
+  color: var(--t-text-primary);
+  border-color: var(--t-accent);
+  background: var(--t-bg-elevated);
+  transform: translateY(-1px);
+}
+
+.viewer-chrome-button[data-active='true'] {
+  color: var(--t-accent);
+  border-color: var(--t-accent);
+  background: var(--t-bg-elevated);
+  box-shadow: 0 0 18px var(--t-accent-glow), inset 0 1px 0 rgb(255 255 255 / 0.08);
+}
+
+.viewer-chrome-button.viewer-close-button:hover {
+  color: #fb7185;
+  border-color: rgb(251 113 133 / 0.65);
+}
+
+/* Keep Vidstack's feature-complete controls, but make them part of the same viewer chrome. */
+.media-viewer-player {
+  --media-brand: var(--t-accent);
+  --media-controls-color: var(--t-text-primary);
+  --media-button-size: 34px;
+  --media-fullscreen-button-size: 34px;
+  --media-button-icon-size: 62%;
+  --media-button-border-radius: 11px;
+  --media-button-border: 1px solid var(--t-border);
+  --media-button-color: var(--t-text-secondary);
+  --media-button-hover-bg: var(--t-bg-elevated);
+  --media-button-hover-transform: translateY(-1px);
+  --media-slider-track-height: 4px;
+  --media-slider-focused-track-height: 5px;
+  --media-slider-track-border-radius: 999px;
+  --media-slider-track-bg: var(--t-bg-elevated);
+  --media-slider-track-fill-bg: var(--t-accent);
+  --media-slider-thumb-size: 12px;
+  --media-slider-thumb-bg: var(--t-text-primary);
+  --media-slider-thumb-border: 2px solid var(--t-accent);
+  --media-slider-focused-thumb-shadow: 0 0 0 4px var(--t-accent-glow);
+}
+
+.media-viewer-player .vds-video-layout .vds-button {
+  background: var(--t-glass-bg);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.05);
+  backdrop-filter: blur(var(--t-blur-panel));
+  -webkit-backdrop-filter: blur(var(--t-blur-panel));
+}
+
+.media-viewer-player .vds-video-layout .vds-button:hover {
+  color: var(--t-text-primary);
+  border-color: var(--t-accent);
+}
+
+.media-viewer-player .vds-video-layout .vds-controls-group:last-child {
+  gap: 4px;
+  padding: 6px 10px 10px;
+}
+
+.media-viewer-player .vds-video-layout .vds-controls-group:nth-last-child(2) {
+  margin: 0 10px 2px;
+  padding: 0 10px;
+  border: 1px solid var(--t-border);
+  border-radius: 999px;
+  background: var(--t-glass-bg);
+  box-shadow: var(--t-shadow);
+  backdrop-filter: blur(var(--t-blur-panel));
+  -webkit-backdrop-filter: blur(var(--t-blur-panel));
+}
+
+.media-viewer-player .vds-video-layout .vds-time-slider {
+  --media-slider-height: 28px;
+  margin-inline: 5px;
+}
+
+.media-viewer-player .vds-video-layout .vds-time,
+.media-viewer-player .vds-video-layout .vds-chapter-title {
+  color: var(--t-text-secondary);
+  text-shadow: none;
+}
+
+.media-viewer-player .vds-video-layout .vds-menu-items {
+  background: var(--t-bg-overlay);
+  border-color: var(--t-border);
+  color: var(--t-text-primary);
+  backdrop-filter: blur(var(--t-blur-panel));
+  -webkit-backdrop-filter: blur(var(--t-blur-panel));
+}

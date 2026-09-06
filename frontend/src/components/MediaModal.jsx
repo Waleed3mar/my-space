@@ -4,17 +4,43 @@ import { API_BASE } from '../config';
 import { VideoPlayerWithMarkers } from './VideoPlayerWithMarkers';
 import { DynamicFieldsManager } from './DynamicFieldsManager';
 
-const XIcon = () => <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" className="w-5 h-5"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>;
-const ChevronLeftIcon = () => <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" className="w-8 h-8"><path strokeLinecap="round" strokeLinejoin="round" d="M15 19l-7-7 7-7"/></svg>;
-const ChevronRightIcon = () => <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" className="w-8 h-8"><path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7"/></svg>;
+const XIcon = () => <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" className="w-4 h-4"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>;
+const ChevronLeftIcon = () => <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" className="w-4 h-4"><path strokeLinecap="round" strokeLinejoin="round" d="M15 19l-7-7 7-7"/></svg>;
+const ChevronRightIcon = () => <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" className="w-4 h-4"><path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7"/></svg>;
 const TagIcon = ({ className }) => <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" className={className}><path strokeLinecap="round" strokeLinejoin="round" d="M7 7h.01M7 3h5c.512 0 1.024.195 1.414.586l7 7a2 2 0 010 2.828l-7 7a2 2 0 01-2.828 0l-7-7A1.994 1.994 0 013 12V7a4 4 0 014-4z" /></svg>;
 const FolderIcon = ({ className }) => <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"/></svg>;
 const MaximizeIcon = () => <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="w-4 h-4"><path strokeLinecap="round" strokeLinejoin="round" d="M8 3H5a2 2 0 00-2 2v3m18 0V5a2 2 0 00-2-2h-3m0 18h3a2 2 0 002-2v-3M3 16v3a2 2 0 002 2h3" /></svg>;
+const InfoIcon = () => <span className="flex h-5 w-5 items-center justify-center rounded-full border border-current text-[11px] font-black leading-none">i</span>;
+const FullWidthIcon = () => <span className="font-mono text-[12px] font-black tracking-[-0.12em]">&lt;&gt;</span>;
+const FULL_WIDTH_STORAGE_KEY = 'my-space.viewer.fullWidth';
 
 export function MediaModal({ media, onClose, onNext, onPrev }) {
     const [relatedMedia, setRelatedMedia] = useState([]);
     const [loadingRelated, setLoadingRelated] = useState(false);
     const [isFullscreenMedia, setIsFullscreenMedia] = useState(false);
+    const [isInfoOpen, setIsInfoOpen] = useState(true);
+    const [isFullWidth, setIsFullWidth] = useState(() => {
+        try {
+            return window.localStorage.getItem(FULL_WIDTH_STORAGE_KEY) === 'true';
+        } catch {
+            return false;
+        }
+    });
+
+    useEffect(() => {
+        try {
+            window.localStorage.setItem(FULL_WIDTH_STORAGE_KEY, String(isFullWidth));
+        } catch { /* local preference persistence is best-effort */ }
+
+        window.dispatchEvent(new CustomEvent('my-space-viewer-focus-mode', {
+            detail: { active: isFullWidth },
+        }));
+        return () => {
+            window.dispatchEvent(new CustomEvent('my-space-viewer-focus-mode', {
+                detail: { active: false },
+            }));
+        };
+    }, [isFullWidth]);
 
     useEffect(() => {
         if (!media) return;
@@ -69,7 +95,7 @@ export function MediaModal({ media, onClose, onNext, onPrev }) {
     if (!media) return null;
 
     const isVideo = media.file_type === 'video' || media.file_path.match(/\.(mp4|mkv|webm|avi|mov)$/i);
-    const videoSrcUrl = `${API_BASE}/api/serve?filepath=${encodeURIComponent(media.file_path)}`;
+    const videoSrcUrl = `${API_BASE}/api/media/${media.id}/video`;
     const imageSrcUrl = `${API_BASE}/api/media/${media.id}/image`;
 
     const tags = (() => {
@@ -93,104 +119,127 @@ export function MediaModal({ media, onClose, onNext, onPrev }) {
                 initial={{ opacity: 0, scale: 0.95 }}
                 animate={{ opacity: 1, scale: 1 }}
                 exit={{ opacity: 0, scale: 0.95 }}
-                className={`bg-slate-950 flex flex-col transition-all duration-300 w-full h-full relative`}
+                className="media-viewer-shell relative flex h-full w-full flex-col transition-all duration-300"
             >
                 {/* Global Close */}
-                <button onClick={onClose} className="absolute z-50 top-4 right-4 bg-slate-900/60 hover:bg-rose-600 backdrop-blur-md p-2 rounded-xl text-white transition-all border border-slate-700/50 shadow-lg">
+                <button onClick={onClose} className="viewer-chrome-button viewer-close-button absolute right-4 top-4 z-50" title="Close viewer" aria-label="Close viewer">
                     <XIcon />
                 </button>
 
-                <div className="flex-1 flex flex-col md:flex-row overflow-hidden relative">
-                    
+                <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden md:flex-row">
                     {/* Main Stage (Player / Image Viewer) */}
-                    <div className={`transition-all duration-500 relative flex flex-col items-center justify-center bg-black ${isFullscreenMedia ? 'absolute inset-0 z-40 w-full h-full' : 'flex-1 p-4 md:w-2/3 lg:w-3/4'}`}>
+                    <div className={`relative flex min-w-0 flex-col items-center justify-center bg-black transition-all duration-300 ${isFullscreenMedia ? 'absolute inset-0 z-40 h-full w-full' : 'flex-1 p-2'}`}>
                         {isVideo ? (
-                            <div className="w-full h-full relative group">
-                                <VideoPlayerWithMarkers key={`${media.id}:${media.file_path}`} media={media} srcUrl={videoSrcUrl} viewMode={isFullscreenMedia ? 'expand' : 'fit'} />
+                            <div className="relative h-full w-full min-h-0">
+                                <VideoPlayerWithMarkers
+                                    key={`${media.id}:${media.file_path}`}
+                                    media={media}
+                                    srcUrl={videoSrcUrl}
+                                    viewMode={isFullscreenMedia ? 'expand' : 'fit'}
+                                    onPrev={onPrev}
+                                    onNext={onNext}
+                                    infoOpen={isInfoOpen}
+                                    onToggleInfo={() => setIsInfoOpen(open => !open)}
+                                    onToggleExpand={() => setIsFullscreenMedia(fullscreen => !fullscreen)}
+                                    fullWidth={isFullWidth}
+                                    onToggleFullWidth={() => setIsFullWidth(active => !active)}
+                                />
                             </div>
                         ) : (
-                            <div className="relative w-full h-full flex justify-center items-center group">
-                                <img src={imageSrcUrl} className={`object-contain max-w-full max-h-full shadow-2xl transition-all ${isFullscreenMedia ? 'w-full h-full' : 'rounded-2xl'}`} alt={media.file_name} />
+                            <div className="group relative flex h-full w-full items-center justify-center overflow-hidden rounded-xl">
+                                <img src={imageSrcUrl} className={`max-h-full max-w-full object-contain shadow-2xl transition-all ${isFullscreenMedia ? 'h-full w-full' : 'rounded-2xl'}`} alt={media.file_name} />
                                 {!isFullscreenMedia && (
-                                    <button onClick={() => setIsFullscreenMedia(true)} className="absolute top-4 right-4 bg-black/60 p-2 rounded-lg text-white opacity-0 group-hover:opacity-100 transition-opacity backdrop-blur-md border border-white/20">
+                                    <>
+                                        <button onClick={onPrev} className="viewer-chrome-button absolute left-3 top-1/2 -translate-y-1/2 opacity-0 shadow-lg transition-opacity group-hover:opacity-100" aria-label="Previous media" title="Previous">
+                                            <ChevronLeftIcon />
+                                        </button>
+                                        <button onClick={onNext} className="viewer-chrome-button absolute right-3 top-1/2 -translate-y-1/2 opacity-0 shadow-lg transition-opacity group-hover:opacity-100" aria-label="Next media" title="Next">
+                                            <ChevronRightIcon />
+                                        </button>
+                                        <div className="viewer-chrome-bar absolute bottom-4 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-2xl p-1 opacity-0 transition-opacity group-hover:opacity-100">
+                                            {!isFullWidth && (
+                                                <button onClick={() => setIsInfoOpen(open => !open)} className="viewer-chrome-button" data-active={isInfoOpen ? 'true' : 'false'} title={isInfoOpen ? 'Hide information' : 'Show information'} aria-label={isInfoOpen ? 'Hide information' : 'Show information'}>
+                                                    <InfoIcon />
+                                                </button>
+                                            )}
+                                            <button onClick={() => setIsFullWidth(active => !active)} className="viewer-chrome-button" data-active={isFullWidth ? 'true' : 'false'} title={isFullWidth ? 'Exit full width' : 'Full width'} aria-label={isFullWidth ? 'Exit full width' : 'Full width'}>
+                                                <FullWidthIcon />
+                                            </button>
+                                            <button onClick={() => setIsFullscreenMedia(true)} className="viewer-chrome-button" title="Expand image" aria-label="Expand image">
+                                                <MaximizeIcon />
+                                            </button>
+                                        </div>
+                                    </>
+                                )}
+                                {isFullscreenMedia && (
+                                    <button onClick={() => setIsFullscreenMedia(false)} className="viewer-chrome-button absolute right-4 top-16 z-50" title="Exit full view" aria-label="Exit full view">
                                         <MaximizeIcon />
                                     </button>
                                 )}
                             </div>
                         )}
-                        
-                        {/* Navigation Overlay (when not fullscreen) */}
-                        {!isFullscreenMedia && (
-                            <>
-                                <button onClick={onPrev} className="absolute left-4 top-1/2 -translate-y-1/2 p-3 bg-black/40 hover:bg-black/80 rounded-full text-white backdrop-blur-sm border border-white/10 transition-all opacity-0 md:opacity-100 shadow-xl hover:scale-110">
-                                    <ChevronLeftIcon />
-                                </button>
-                                <button onClick={onNext} className="absolute right-4 top-1/2 -translate-y-1/2 p-3 bg-black/40 hover:bg-black/80 rounded-full text-white backdrop-blur-sm border border-white/10 transition-all opacity-0 md:opacity-100 shadow-xl hover:scale-110">
-                                    <ChevronRightIcon />
-                                </button>
-                            </>
-                        )}
-                        {isFullscreenMedia && (
-                             <button onClick={() => setIsFullscreenMedia(false)} className="absolute top-4 right-4 z-50 bg-black/60 p-2 rounded-lg text-white backdrop-blur-md border border-white/20">
-                                 Minimize
-                             </button>
-                        )}
                     </div>
 
-                    {/* Right Panel / Details */}
-                    <div className={`w-full md:w-1/3 lg:w-1/4 bg-slate-900 border-l border-slate-800 flex flex-col transition-all duration-300 ${isFullscreenMedia ? 'hidden' : 'flex'}`}>
-                        <div className="p-6 border-b border-slate-800">
-                            <h2 className="text-lg font-black text-white break-words drop-shadow-md">{media.file_name}</h2>
-                            <div className="flex gap-2 text-xs text-slate-400 mt-2 font-mono">
-                                <span>{media.size > 0 ? (media.size / (1024*1024)).toFixed(1) + ' MB' : 'Size Unknown'}</span>
-                                {media.width && media.height && (
-                                    <><span>•</span><span>{media.width}x{media.height}</span></>
-                                )}
-                            </div>
-                        </div>
-
-                        <div className="flex-1 overflow-y-auto p-6 space-y-6 scrollbar-thin scrollbar-thumb-slate-700">
-                            {/* Albums & Folders Info */}
-                            <div className="space-y-3">
-                                {media.album && (
-                                    <div className="flex items-center gap-2 bg-slate-800/80 p-2.5 rounded-lg border border-slate-700/50">
-                                        <AlbumIcon className="w-4 h-4 text-emerald-400" />
-                                        <span className="text-sm font-semibold text-emerald-100">{media.album}</span>
+                    {/* Collapsible compact details panel */}
+                    {!isFullscreenMedia && (
+                        <div className={`viewer-surface flex-shrink-0 overflow-hidden border-l transition-[width,opacity,border-color] duration-300 ${isInfoOpen && !isFullWidth ? 'w-[300px] opacity-100' : 'pointer-events-none w-0 border-transparent opacity-0'}`}>
+                            <div className="flex h-full w-[300px] flex-col">
+                                <div className="viewer-surface-header flex items-start gap-3 border-b p-4 pr-14">
+                                    <div className="min-w-0 flex-1">
+                                        <h2 className="break-words text-base font-black leading-snug text-white drop-shadow-md">{media.file_name}</h2>
+                                        <div className="mt-1.5 flex gap-2 font-mono text-[11px] text-slate-400">
+                                            <span>{media.size > 0 ? (media.size / (1024*1024)).toFixed(1) + ' MB' : 'Size Unknown'}</span>
+                                            {media.width && media.height && (
+                                                <><span>•</span><span>{media.width}x{media.height}</span></>
+                                            )}
+                                        </div>
                                     </div>
-                                )}
-                                <div className="flex items-center gap-2 bg-slate-800/80 p-2.5 rounded-lg border border-slate-700/50 truncate">
-                                    <FolderIcon className="w-4 h-4 text-amber-400 flex-shrink-0" />
-                                    <span className="text-xs font-medium text-amber-100/70 truncate flex-1 block" title={media.file_path}>{media.file_path}</span>
+                                    <button onClick={() => setIsInfoOpen(false)} className="viewer-chrome-button" data-active="true" title="Hide information" aria-label="Hide information">
+                                        <InfoIcon />
+                                    </button>
                                 </div>
-                            </div>
 
-                            {/* Tags Section */}
-                            <div>
-                                <h3 className="text-xs font-black text-slate-500 uppercase tracking-widest mb-3 flex items-center gap-2">
-                                    <TagIcon className="w-3.5 h-3.5" /> Tags
-                                </h3>
-                                <div className="flex gap-1.5 flex-wrap">
-                                    {tags.length > 0 ? tags.map((t, i) => (
-                                        <span key={i} className="px-2.5 py-1 text-xs font-bold bg-indigo-900/50 text-indigo-300 rounded-md border border-indigo-500/30">#{t}</span>
-                                    )) : <span className="text-xs text-slate-600 italic">No tags attached.</span>}
+                                <div className="flex-1 space-y-4 overflow-y-auto p-4 scrollbar-thin scrollbar-thumb-slate-700">
+                                    <div className="space-y-2">
+                                        {media.album && (
+                                            <div className="viewer-card-surface flex items-center gap-2 rounded-lg border p-2">
+                                                <AlbumIcon className="h-4 w-4 text-emerald-400" />
+                                                <span className="text-xs font-semibold text-emerald-100">{media.album}</span>
+                                            </div>
+                                        )}
+                                        <div className="viewer-card-surface flex items-center gap-2 truncate rounded-lg border p-2">
+                                            <FolderIcon className="h-4 w-4 flex-shrink-0 text-amber-400" />
+                                            <span className="block flex-1 truncate text-[11px] font-medium text-amber-100/70" title={media.file_path}>{media.file_path}</span>
+                                        </div>
+                                    </div>
+
+                                    <div>
+                                        <h3 className="mb-2 flex items-center gap-2 text-[10px] font-black uppercase tracking-widest text-slate-500">
+                                            <TagIcon className="h-3.5 w-3.5" /> Tags
+                                        </h3>
+                                        <div className="flex flex-wrap gap-1.5">
+                                            {tags.length > 0 ? tags.map((t, i) => (
+                                                <span key={i} className="rounded-md border border-indigo-500/30 bg-indigo-900/50 px-2 py-0.5 text-[10px] font-bold text-indigo-300">#{t}</span>
+                                            )) : <span className="text-[11px] italic text-slate-600">No tags attached.</span>}
+                                        </div>
+                                    </div>
+
+                                    <div className="min-h-[220px]">
+                                        <DynamicFieldsManager
+                                            customFields={media.custom_fields || '{}'}
+                                            onSave={handleCustomFieldsSave}
+                                            title="Media Metadata"
+                                        />
+                                    </div>
                                 </div>
-                            </div>
-                            
-                            {/* Dynamic Fields Section */}
-                            <div className="flex-1 min-h-[300px]">
-                                <DynamicFieldsManager 
-                                    customFields={media.custom_fields || '{}'} 
-                                    onSave={handleCustomFieldsSave} 
-                                    title="Media Metadata" 
-                                />
                             </div>
                         </div>
-                    </div>
+                    )}
                 </div>
 
                 {/* Bottom Panel / Recommendation Engine */}
-                <div className={`h-48 bg-slate-950 border-t border-slate-800 flex flex-col flex-shrink-0 transition-all ${isFullscreenMedia ? 'hidden' : 'flex'}`}>
-                    <div className="flex justify-between items-center px-6 py-3 border-b border-slate-800 bg-slate-900/40">
+                <div className={`viewer-related-surface h-40 flex-col flex-shrink-0 border-t transition-all ${isFullscreenMedia || isFullWidth ? 'hidden' : 'flex'}`}>
+                    <div className="viewer-surface-header flex items-center justify-between border-b px-6 py-3">
                         <h3 className="text-sm font-black text-white uppercase tracking-widest flex items-center gap-2">
                             <span className="w-2 h-2 rounded-full bg-pink-500 shadow-[0_0_10px_rgba(236,72,153,0.8)]"></span>
                             Related Media
@@ -201,7 +250,7 @@ export function MediaModal({ media, onClose, onNext, onPrev }) {
                             <div className="flex-1 flex items-center justify-center text-slate-500"><div className="w-6 h-6 border-2 border-slate-600 border-t-pink-500 rounded-full animate-spin"></div></div>
                         ) : relatedMedia.length > 0 ? (
                             relatedMedia.map(m => (
-                                <div key={m.id} onClick={() => { /* User could click and trigger a sub-view in the future */ }} className="h-full aspect-video flex-shrink-0 rounded-xl overflow-hidden cursor-pointer relative group border border-slate-800/50 hover:border-pink-500/50 transition-colors">
+                                <div key={m.id} onClick={() => { /* User could click and trigger a sub-view in the future */ }} className="viewer-card-surface group relative h-full aspect-video flex-shrink-0 cursor-pointer overflow-hidden rounded-xl border transition-colors hover:border-pink-500/50">
                                     {m.file_type === 'video' ? (
                                         <img src={`${API_BASE}/api/thumbnail/${m.id}`} alt={m.file_name} className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" />
                                     ) : (

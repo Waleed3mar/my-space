@@ -85,11 +85,51 @@ def preview_cache_path(media_id: int, file_path: str = None) -> str:
     return _resolve_cache_path(PREVIEWS_DIR, media_id, file_path, '.webm')
 
 
+def _preview_metadata_path(media_id: int) -> str:
+    return _stable_cache_path(PREVIEWS_DIR, media_id, '.json')
+
+
+def cache_is_fresh(cache_path: str, file_path: str) -> bool:
+    """Return True when a derivative exists and is at least as new as its source."""
+    try:
+        return os.path.getmtime(cache_path) >= os.path.getmtime(file_path)
+    except OSError:
+        return False
+
+
+def preview_cache_is_current(media_id: int, file_path: str,
+                             num_clips: int, clip_duration: float) -> bool:
+    preview_path = preview_cache_path(media_id, file_path)
+    if not cache_is_fresh(preview_path, file_path):
+        return False
+    try:
+        with open(_preview_metadata_path(media_id), 'r', encoding='utf-8') as handle:
+            metadata = json.load(handle)
+        return (
+            int(metadata.get('num_clips')) == int(num_clips)
+            and float(metadata.get('clip_duration')) == float(clip_duration)
+        )
+    except (OSError, TypeError, ValueError, json.JSONDecodeError):
+        return False
+
+
+def _write_preview_metadata(media_id: int, num_clips: int, clip_duration: float):
+    metadata_path = _preview_metadata_path(media_id)
+    temp_path = metadata_path + '.tmp'
+    with open(temp_path, 'w', encoding='utf-8') as handle:
+        json.dump({
+            'num_clips': int(num_clips),
+            'clip_duration': float(clip_duration),
+        }, handle)
+    os.replace(temp_path, metadata_path)
+
+
 def remove_media_cache(media_id: int, file_path: str = None):
-    """Remove stable and legacy thumbnail/preview cache files for one asset."""
+    """Remove generated thumbnail, preview, and browser-video cache for one asset."""
     candidates = [
         _stable_cache_path(THUMBNAILS_DIR, media_id, '.webp'),
         _stable_cache_path(PREVIEWS_DIR, media_id, '.webm'),
+        _preview_metadata_path(media_id),
     ]
     if file_path:
         candidates.extend([
@@ -102,6 +142,13 @@ def remove_media_cache(media_id: int, file_path: str = None):
                 os.remove(path)
         except OSError:
             pass
+
+    # Lazy import avoids a module cycle: video_delivery reuses scanner FFmpeg paths.
+    try:
+        from video_delivery import remove_browser_video_cache
+        remove_browser_video_cache(media_id)
+    except ImportError:
+        pass
 
 
 def _get_video_duration(file_path: str) -> float:
@@ -408,8 +455,10 @@ async def run_generate_video_previews(log_callback=None, num_clips=5, clip_durat
     pending = []
     for row in videos:
         out = preview_cache_path(row['id'], row['file_path'])
-        if not os.path.exists(out) and os.path.exists(row['file_path']):
-            pending.append((row['file_path'], out))
+        if os.path.exists(row['file_path']) and not preview_cache_is_current(
+            row['id'], row['file_path'], num_clips, clip_duration
+        ):
+            pending.append((row['id'], row['file_path'], out))
 
     if not pending:
         if log_callback:
@@ -420,9 +469,25 @@ async def run_generate_video_previews(log_callback=None, num_clips=5, clip_durat
         await log_callback(f"{total - len(pending)} already cached. Generating {len(pending)} new previews...", 5)
 
     def _do_one(item):
-        fpath, out = item
-        ok = generate_video_preview(fpath, out, num_clips=num_clips, clip_duration=clip_duration)
-        return ok
+        media_id, fpath, out = item
+        staged_out = out + '.next'
+        try:
+            if os.path.exists(staged_out):
+                os.remove(staged_out)
+            ok = generate_video_preview(
+                fpath, staged_out, num_clips=num_clips, clip_duration=clip_duration
+            )
+            if not ok:
+                return False
+            os.replace(staged_out, out)
+            _write_preview_metadata(media_id, num_clips, clip_duration)
+            return True
+        finally:
+            try:
+                if os.path.exists(staged_out):
+                    os.remove(staged_out)
+            except OSError:
+                pass
 
     results = await _batch(pending, batch_size=3, process_fn=_do_one,
                            log_callback=log_callback, progress_base=5, progress_range=93)
@@ -461,7 +526,7 @@ async def run_generate_image_thumbnails(log_callback=None):
         if os.path.splitext(row['file_path'])[1].lower() == '.svg':
             continue
         out = thumbnail_cache_path(row['id'], row['file_path'])
-        if not os.path.exists(out) and os.path.exists(row['file_path']):
+        if os.path.exists(row['file_path']) and not cache_is_fresh(out, row['file_path']):
             pending.append((row['file_path'], out))
 
     if not pending:

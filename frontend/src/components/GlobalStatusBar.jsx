@@ -26,6 +26,7 @@ export function GlobalStatusBar() {
     // 3. UI State
     const [expanded, setExpanded] = useState(false);
     const [collapsed, setCollapsed] = useState(false); // Ctrl+` toggles
+    const [viewerFocusHidden, setViewerFocusHidden] = useState(false);
 
     // Keyboard shortcut: Ctrl+` or Ctrl+ذ to collapse/restore
     useEffect(() => {
@@ -37,6 +38,14 @@ export function GlobalStatusBar() {
         };
         window.addEventListener('keydown', onKey);
         return () => window.removeEventListener('keydown', onKey);
+    }, []);
+
+    useEffect(() => {
+        const onViewerFocusMode = (event) => {
+            setViewerFocusHidden(Boolean(event.detail?.active));
+        };
+        window.addEventListener('my-space-viewer-focus-mode', onViewerFocusMode);
+        return () => window.removeEventListener('my-space-viewer-focus-mode', onViewerFocusMode);
     }, []);
 
     // Fetch queue initial state
@@ -121,7 +130,7 @@ export function GlobalStatusBar() {
     };
 
     return (
-        <div className="fixed bottom-0 w-full z-[100] flex flex-col pointer-events-none">
+        <div className={`fixed bottom-0 w-full z-[100] flex flex-col pointer-events-none ${viewerFocusHidden ? 'hidden' : ''}`}>
 
             {/* Collapsed mode: thin glowing line */}
             {collapsed && (

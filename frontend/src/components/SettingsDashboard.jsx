@@ -1049,6 +1049,33 @@ const SettingsDashboard = () => {
                                         {isGenerating ? 'Running...' : '⚡ Rescan & Fix'}
                                     </button>
                                 </div>
+
+                                {/* Derived Cache Maintenance Card */}
+                                <div className="bg-black/20 p-6 rounded-2xl border border-cyan-500/20 flex flex-col md:flex-row justify-between items-center gap-6">
+                                    <div className="flex-1">
+                                        <h4 className="font-medium text-lg text-white mb-1">🧹 Clear Generated Media Cache</h4>
+                                        <p className="text-sm text-slate-400 leading-relaxed">
+                                            Removes generated thumbnails, hover previews, browser-compatible image derivatives, and seekable video proxies only. Original media files and database records are untouched.
+                                        </p>
+                                    </div>
+                                    <button
+                                        onClick={async () => {
+                                            if (!confirm('Clear generated media cache? Original media files and database records will not be touched.')) return;
+                                            try {
+                                                const response = await fetch(`${API_BASE}/api/maintenance/clear-derived-cache`, { method: 'POST' });
+                                                const data = await response.json();
+                                                if (!response.ok) throw new Error(data.detail || 'Cache cleanup failed');
+                                                const removed = data.removed || {};
+                                                alert(`Cache cleared. Thumbnails: ${removed.thumbnails || 0}, previews: ${removed.previews || 0}, browser images: ${removed.browser_images || 0}, browser videos: ${removed.browser_videos || 0}`);
+                                            } catch (error) {
+                                                alert(error.message || 'Cache cleanup failed');
+                                            }
+                                        }}
+                                        className="px-6 py-3 rounded-xl font-medium shadow-lg transition-all whitespace-nowrap bg-cyan-700 hover:bg-cyan-600 text-white hover:scale-105"
+                                    >
+                                        Clear Cache
+                                    </button>
+                                </div>
                             </div>
                         </div>
                     )}
