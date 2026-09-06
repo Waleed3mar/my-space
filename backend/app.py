@@ -1281,32 +1281,57 @@ def manage_get_albums():
 @app.put("/api/manage/sources/albums/{album_id}")
 def manage_update_album(album_id: int, req: SourceUpdateSchema):
     conn = get_db_connection()
-    if req.name is not None and req.is_active is not None:
-        conn.execute("UPDATE albums SET name=?, is_active=? WHERE id=?", (req.name, req.is_active, album_id))
-    elif req.name is not None:
-        conn.execute("UPDATE albums SET name=? WHERE id=?", (req.name, album_id))
-    elif req.is_active is not None:
-        conn.execute("UPDATE albums SET is_active=? WHERE id=?", (req.is_active, album_id))
-    conn.commit()
-    conn.close()
-    return {"message": "Updated"}
+    try:
+        if not conn.execute("SELECT id FROM albums WHERE id = ?", (album_id,)).fetchone():
+            raise HTTPException(status_code=404, detail="Album not found")
+
+        assignments = []
+        values = []
+        if req.name is not None:
+            name = req.name.strip()
+            if not name:
+                raise HTTPException(status_code=400, detail="Album name cannot be empty")
+            assignments.append("name = ?")
+            values.append(name)
+        if req.is_active is not None:
+            assignments.append("is_active = ?")
+            values.append(1 if req.is_active else 0)
+
+        if assignments:
+            values.append(album_id)
+            conn.execute(f"UPDATE albums SET {', '.join(assignments)} WHERE id = ?", values)
+            conn.commit()
+        return {"message": "Updated"}
+    except sqlite3.IntegrityError as exc:
+        conn.rollback()
+        raise HTTPException(status_code=400, detail="Album name already exists") from exc
+    finally:
+        conn.close()
 
 @app.delete("/api/manage/sources/albums/{album_id}")
 def manage_delete_album(album_id: int):
     conn = get_db_connection()
-    conn.execute("UPDATE media_assets SET album_id = NULL WHERE album_id = ?", (album_id,))
-    conn.execute("DELETE FROM albums WHERE id=?", (album_id,))
-    conn.commit()
-    conn.close()
-    return {"message": "Deleted"}
+    try:
+        if not conn.execute("SELECT id FROM albums WHERE id = ?", (album_id,)).fetchone():
+            raise HTTPException(status_code=404, detail="Album not found")
+        conn.execute("UPDATE media_assets SET album_id = NULL WHERE album_id = ?", (album_id,))
+        conn.execute("DELETE FROM albums WHERE id=?", (album_id,))
+        conn.commit()
+        return {"message": "Deleted"}
+    finally:
+        conn.close()
 
 @app.post("/api/manage/sources/albums/{album_id}/clear")
 def manage_clear_album(album_id: int):
     conn = get_db_connection()
-    conn.execute("UPDATE media_assets SET album_id = NULL WHERE album_id = ?", (album_id,))
-    conn.commit()
-    conn.close()
-    return {"message": "Cleared"}
+    try:
+        if not conn.execute("SELECT id FROM albums WHERE id = ?", (album_id,)).fetchone():
+            raise HTTPException(status_code=404, detail="Album not found")
+        conn.execute("UPDATE media_assets SET album_id = NULL WHERE album_id = ?", (album_id,))
+        conn.commit()
+        return {"message": "Cleared"}
+    finally:
+        conn.close()
 
 # --- Tags Management ---
 @app.get("/api/manage/sources/tags")
@@ -1397,21 +1422,29 @@ def manage_update_tag(tag_id: int, req: TagUpdateRequest):
 @app.delete("/api/manage/sources/tags/{tag_id}")
 def manage_delete_tag(tag_id: int):
     conn = get_db_connection()
-    # Preserve child tags when removing a parent now that FK enforcement is on.
-    conn.execute("UPDATE tags SET parent_id = NULL WHERE parent_id = ?", (tag_id,))
-    conn.execute("DELETE FROM media_tags WHERE tag_id = ?", (tag_id,))
-    conn.execute("DELETE FROM tags WHERE id=?", (tag_id,))
-    conn.commit()
-    conn.close()
-    return {"message": "Deleted"}
+    try:
+        if not conn.execute("SELECT id FROM tags WHERE id = ?", (tag_id,)).fetchone():
+            raise HTTPException(status_code=404, detail="Tag not found")
+        # Preserve child tags when removing a parent now that FK enforcement is on.
+        conn.execute("UPDATE tags SET parent_id = NULL WHERE parent_id = ?", (tag_id,))
+        conn.execute("DELETE FROM media_tags WHERE tag_id = ?", (tag_id,))
+        conn.execute("DELETE FROM tags WHERE id=?", (tag_id,))
+        conn.commit()
+        return {"message": "Deleted"}
+    finally:
+        conn.close()
 
 @app.post("/api/manage/sources/tags/{tag_id}/clear")
 def manage_clear_tag(tag_id: int):
     conn = get_db_connection()
-    conn.execute("DELETE FROM media_tags WHERE tag_id = ?", (tag_id,))
-    conn.commit()
-    conn.close()
-    return {"message": "Cleared"}
+    try:
+        if not conn.execute("SELECT id FROM tags WHERE id = ?", (tag_id,)).fetchone():
+            raise HTTPException(status_code=404, detail="Tag not found")
+        conn.execute("DELETE FROM media_tags WHERE tag_id = ?", (tag_id,))
+        conn.commit()
+        return {"message": "Cleared"}
+    finally:
+        conn.close()
 
 @app.get("/api/media/tags")
 def get_tags():
@@ -1442,6 +1475,9 @@ def update_media_album(asset_id: int, req: AlbumRequest):
         res = cursor.fetchone()
         if res:
             album_id = res['id']
+            # Explicitly assigning an archived album means it is in use again.
+            # Reactivate it so the media does not disappear from /api/media.
+            conn.execute("UPDATE albums SET is_active = 1 WHERE id = ?", (album_id,))
         else:
             cursor = conn.execute("INSERT INTO albums (name, is_active) VALUES (?, 1)", (album_name,))
             album_id = cursor.lastrowid
@@ -1535,6 +1571,10 @@ def update_media_tags(asset_id: int, req: TagsRequest):
             res = cursor.fetchone()
             if res:
                 tag_id = res['id']
+                # A tag selected for an asset is active taxonomy again. Without
+                # this, the relationship is saved but immediately hidden by the
+                # media serializer's active-tag filter.
+                conn.execute("UPDATE tags SET is_active = 1 WHERE id = ?", (tag_id,))
             else:
                 cursor = conn.execute("INSERT INTO tags (name, is_active) VALUES (?, 1)", (t_name,))
                 tag_id = cursor.lastrowid

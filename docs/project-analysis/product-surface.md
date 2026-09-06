@@ -27,7 +27,7 @@ These interaction semantics are important product knowledge and should survive f
 
 The character system models more than a simple album: avatar/banner, rating, gender, aliases, race/nationality, biography, custom fields, linked media, and statistics are represented in the current UI/backend design.
 
-The feature concept is valuable, but duplicate backend routes currently make part of the newer character implementation unreachable at runtime.
+The current live backend has one active Character route set. A remaining legacy coupling still mirrors Character names into taxonomy Tags when media is linked; this should be repaired in the Character package so Characters remain first-class relationships.
 
 ## Automation
 

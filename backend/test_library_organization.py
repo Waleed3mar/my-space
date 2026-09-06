@@ -201,6 +201,53 @@ class LibraryOrganizationTests(unittest.TestCase):
         self.assertEqual(bulk_result["updated"], [1, 2])
         self.assertEqual(bulk_result["missing"], [999])
 
+    def test_assigning_inactive_album_and_tag_reactivates_them(self):
+        conn = self.connection_factory()
+        conn.execute(
+            "INSERT INTO media_assets (id, file_path, file_type, file_name) VALUES (1, 'one.jpg', 'image', 'one.jpg')"
+        )
+        conn.execute("INSERT INTO albums (id, name, is_active) VALUES (41, 'Archived Album', 0)")
+        conn.execute("INSERT INTO tags (id, name, is_active) VALUES (42, 'Archived Tag', 0)")
+        conn.commit()
+        conn.close()
+
+        backend_app.update_media_album(1, backend_app.AlbumRequest(album_name="Archived Album"))
+        backend_app.update_media_tags(1, backend_app.TagsRequest(tags=["Archived Tag"]))
+
+        conn = self.connection_factory()
+        album = conn.execute("SELECT is_active FROM albums WHERE id = 41").fetchone()
+        tag = conn.execute("SELECT is_active FROM tags WHERE id = 42").fetchone()
+        media = conn.execute("SELECT album_id FROM media_assets WHERE id = 1").fetchone()
+        tag_link = conn.execute(
+            "SELECT COUNT(*) FROM media_tags WHERE media_id = 1 AND tag_id = 42"
+        ).fetchone()[0]
+        conn.close()
+
+        self.assertEqual(album["is_active"], 1)
+        self.assertEqual(tag["is_active"], 1)
+        self.assertEqual(media["album_id"], 41)
+        self.assertEqual(tag_link, 1)
+
+    def test_album_management_reports_duplicate_and_missing_records(self):
+        conn = self.connection_factory()
+        conn.execute("INSERT INTO albums (id, name) VALUES (51, 'One')")
+        conn.execute("INSERT INTO albums (id, name) VALUES (52, 'Two')")
+        conn.commit()
+        conn.close()
+
+        with self.assertRaises(HTTPException) as ctx:
+            backend_app.manage_update_album(52, backend_app.SourceUpdateSchema(name="One"))
+        self.assertEqual(ctx.exception.status_code, 400)
+
+        with self.assertRaises(HTTPException) as ctx:
+            backend_app.manage_update_album(999, backend_app.SourceUpdateSchema(name="Missing"))
+        self.assertEqual(ctx.exception.status_code, 404)
+
+        conn = self.connection_factory()
+        album = conn.execute("SELECT name FROM albums WHERE id = 52").fetchone()
+        conn.close()
+        self.assertEqual(album["name"], "Two")
+
     def test_reserved_state_names_are_not_available_as_taxonomy_tags(self):
         conn = self.connection_factory()
         conn.execute(

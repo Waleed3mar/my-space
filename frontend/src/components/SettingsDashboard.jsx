@@ -3,6 +3,14 @@ import { useSettings } from '../context/SettingsContext';
 import { API_BASE } from '../config';
 import { MissingDimensionsModal } from './MissingDimensionsModal';
 
+const requireApiSuccess = async (response, fallbackMessage) => {
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+        throw new Error(data.detail || fallbackMessage || `Request failed (${response.status})`);
+    }
+    return data;
+};
+
 const SettingsDashboard = () => {
     const { globalSettings, updateGlobalSettings, gallerySettings, updateGallerySettings, resetGalleryBarSizes } = useSettings();
     const [activeTab, setActiveTab] = useState('display');
@@ -816,12 +824,20 @@ const SettingsDashboard = () => {
                                                 type="text" 
                                                 defaultValue={alb.name}
                                                 onBlur={async (e) => {
+                                                    const input = e.currentTarget;
                                                     const newName = e.target.value.trim();
                                                     if(newName && newName !== alb.name) {
-                                                        await fetch(`${API_BASE}/api/manage/sources/albums/${alb.id}`, {
-                                                            method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ name: newName })
-                                                        });
-                                                        setManageAlbums(prev => prev.map(a => a.id === alb.id ? { ...a, name: newName } : a));
+                                                        try {
+                                                            const response = await fetch(`${API_BASE}/api/manage/sources/albums/${alb.id}`, {
+                                                                method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ name: newName })
+                                                            });
+                                                            await requireApiSuccess(response, 'Album rename failed');
+                                                            setManageAlbums(prev => prev.map(a => a.id === alb.id ? { ...a, name: newName } : a));
+                                                        } catch (error) {
+                                                            input.value = alb.name;
+                                                            console.error(error);
+                                                            alert(error.message);
+                                                        }
                                                     }
                                                 }}
                                                 className="bg-transparent border-none outline-none w-32 min-w-[100px] text-sm font-medium"
@@ -830,10 +846,16 @@ const SettingsDashboard = () => {
                                             <button 
                                                 onClick={async () => {
                                                     const newActive = !alb.is_active;
-                                                    await fetch(`${API_BASE}/api/manage/sources/albums/${alb.id}`, {
-                                                        method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ is_active: newActive })
-                                                    });
-                                                    setManageAlbums(prev => prev.map(a => a.id === alb.id ? { ...a, is_active: newActive ? 1 : 0 } : a));
+                                                    try {
+                                                        const response = await fetch(`${API_BASE}/api/manage/sources/albums/${alb.id}`, {
+                                                            method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ is_active: newActive })
+                                                        });
+                                                        await requireApiSuccess(response, 'Album visibility update failed');
+                                                        setManageAlbums(prev => prev.map(a => a.id === alb.id ? { ...a, is_active: newActive ? 1 : 0 } : a));
+                                                    } catch (error) {
+                                                        console.error(error);
+                                                        alert(error.message);
+                                                    }
                                                 }}
                                                 className={`text-xs hover:text-white transition-colors ${alb.is_active ? 'text-indigo-400' : 'text-slate-500'}`}
                                             >
@@ -842,8 +864,14 @@ const SettingsDashboard = () => {
                                             <button 
                                                 onClick={async () => {
                                                     if(window.confirm(`Permanently wipe the album "${alb.name}"? Media will be unlinked but not deleted.`)) {
-                                                        await fetch(`${API_BASE}/api/manage/sources/albums/${alb.id}`, { method: 'DELETE' });
-                                                        setManageAlbums(prev => prev.filter(a => a.id !== alb.id));
+                                                        try {
+                                                            const response = await fetch(`${API_BASE}/api/manage/sources/albums/${alb.id}`, { method: 'DELETE' });
+                                                            await requireApiSuccess(response, 'Album delete failed');
+                                                            setManageAlbums(prev => prev.filter(a => a.id !== alb.id));
+                                                        } catch (error) {
+                                                            console.error(error);
+                                                            alert(error.message);
+                                                        }
                                                     }
                                                 }}
                                                 className="text-xs text-red-500 hover:text-red-400 ml-1"
@@ -870,12 +898,20 @@ const SettingsDashboard = () => {
                                                 type="text" 
                                                 defaultValue={tag.name}
                                                 onBlur={async (e) => {
+                                                    const input = e.currentTarget;
                                                     const newName = e.target.value.trim();
                                                     if(newName && newName !== tag.name) {
-                                                        await fetch(`${API_BASE}/api/manage/sources/tags/${tag.id}`, {
-                                                            method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ name: newName })
-                                                        });
-                                                        setManageTags(prev => prev.map(t => t.id === tag.id ? { ...t, name: newName } : t));
+                                                        try {
+                                                            const response = await fetch(`${API_BASE}/api/manage/sources/tags/${tag.id}`, {
+                                                                method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ name: newName })
+                                                            });
+                                                            await requireApiSuccess(response, 'Tag rename failed');
+                                                            setManageTags(prev => prev.map(t => t.id === tag.id ? { ...t, name: newName } : t));
+                                                        } catch (error) {
+                                                            input.value = tag.name;
+                                                            console.error(error);
+                                                            alert(error.message);
+                                                        }
                                                     }
                                                 }}
                                                 className="bg-transparent border-none outline-none w-20 min-w-max text-sm"
@@ -884,10 +920,16 @@ const SettingsDashboard = () => {
                                                 <button 
                                                     onClick={async () => {
                                                         const newActive = !tag.is_active;
-                                                        await fetch(`${API_BASE}/api/manage/sources/tags/${tag.id}`, {
-                                                            method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ is_active: newActive })
-                                                        });
-                                                        setManageTags(prev => prev.map(t => t.id === tag.id ? { ...t, is_active: newActive ? 1 : 0 } : t));
+                                                        try {
+                                                            const response = await fetch(`${API_BASE}/api/manage/sources/tags/${tag.id}`, {
+                                                                method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ is_active: newActive })
+                                                            });
+                                                            await requireApiSuccess(response, 'Tag visibility update failed');
+                                                            setManageTags(prev => prev.map(t => t.id === tag.id ? { ...t, is_active: newActive ? 1 : 0 } : t));
+                                                        } catch (error) {
+                                                            console.error(error);
+                                                            alert(error.message);
+                                                        }
                                                     }}
                                                     className="w-4 h-4 rounded-full flex items-center justify-center hover:bg-white/10 transition-colors"
                                                     title="Toggle Visibility"
@@ -897,8 +939,14 @@ const SettingsDashboard = () => {
                                                 <button 
                                                     onClick={async () => {
                                                         if(window.confirm(`Delete tag #${tag.name} from all media?`)) {
-                                                            await fetch(`${API_BASE}/api/manage/sources/tags/${tag.id}`, { method: 'DELETE' });
-                                                            setManageTags(prev => prev.filter(t => t.id !== tag.id));
+                                                            try {
+                                                                const response = await fetch(`${API_BASE}/api/manage/sources/tags/${tag.id}`, { method: 'DELETE' });
+                                                                await requireApiSuccess(response, 'Tag delete failed');
+                                                                setManageTags(prev => prev.filter(t => t.id !== tag.id));
+                                                            } catch (error) {
+                                                                console.error(error);
+                                                                alert(error.message);
+                                                            }
                                                         }
                                                     }}
                                                     className="w-4 h-4 flex items-center justify-center text-[10px] text-red-500 hover:bg-white/10 rounded-full font-bold"

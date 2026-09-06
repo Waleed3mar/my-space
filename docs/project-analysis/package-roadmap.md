@@ -45,7 +45,7 @@ The intent is to avoid polishing or expanding a subsystem whose foundations are 
 
 This package must also review whether the current data relationships are genuinely suitable for the long-term "My World" concept, rather than treating the existing organization model as automatically final.
 
-**Current state:** in progress. Repair passes have fixed partial Tag updates, real parent-tag IDs/cycle validation, Saved Filter synchronization/legacy safety, bulk album refresh, Custom Field persistence refresh, and the Related Media query/navigation path. Favorites and Hidden are now explicit media flags rather than magic taxonomy Tags; legacy `FAV`/`HIDDEN` links migrate into those flags, bulk/single state APIs use the canonical columns, and Privacy Blur remains a separate visual setting. The remaining work is the deeper review of long-term organization relationships before Package 3 is closed.
+**Current state:** complete for the current repair baseline. Repair passes fixed partial Tag updates, real parent-tag IDs/cycle validation, Saved Filter synchronization/legacy safety, bulk album refresh, Custom Field persistence refresh, Related Media query/navigation, inactive Tag/Album reassignment, and Sources Manager error handling. Favorites and Hidden are explicit media flags rather than magic taxonomy Tags; legacy `FAV`/`HIDDEN` links migrate into those flags, and Privacy Blur remains a separate visual setting. The accepted organization model and future sync boundaries are recorded in `library-organization-architecture.md`.
 
 ## Package 4 - Characters
 
@@ -57,6 +57,8 @@ This package must also review whether the current data relationships are genuine
 - Statistics.
 
 Characters remain a first-class domain entity, not merely an advanced Tag.
+
+**Next audit target:** the current Character-media add path still mirrors a Character name into a taxonomy Tag for legacy compatibility, while unlinking the Character does not remove that Tag. Package 4 should remove or safely migrate that coupling and keep user-created taxonomy independent.
 
 ## Package 5 - Tasks & Automation
 
