@@ -578,6 +578,7 @@ const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, enableAnimations = 
   }, [toolbarHovered, toolbarCollapsed, showSearch, showSettings]);
 
   const toolbarScrollMinimized = toolbarAutoMinimized && !toolbarHovered && !showSearch && !showSettings && !toolbarCollapsed;
+  const toolbarMinimized = toolbarCollapsed || toolbarScrollMinimized;
 
   useEffect(() => {
     const handleMouseUp = () => setIsDragging(false);
@@ -1115,7 +1116,7 @@ const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, enableAnimations = 
       />
       {/* Top Bar */}
       <div 
-        className={`gallery-command-bar flex flex-col gap-2 p-2 ${galleryToolbarRounded ? 'gallery-command-bar--rounded' : 'gallery-command-bar--square'} ${toolbarCollapsed ? 'is-collapsed' : ''} ${toolbarScrollMinimized ? 'is-auto-minimized' : ''}`}
+        className={`gallery-command-bar flex flex-col gap-2 p-2 ${galleryToolbarRounded ? 'gallery-command-bar--rounded' : 'gallery-command-bar--square'} ${toolbarMinimized ? 'is-minimized' : ''}`}
         style={{ 
             width: `${topBarWidth}px`, 
             minWidth: '320px',
@@ -1149,7 +1150,7 @@ const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, enableAnimations = 
           title={toolbarCollapsed ? 'Show Gallery Toolbar' : 'Hide Gallery Toolbar'}
           aria-label={toolbarCollapsed ? 'Show Gallery Toolbar' : 'Hide Gallery Toolbar'}
         >
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" className={`w-3.5 h-3.5 transition-transform ${toolbarCollapsed ? 'rotate-180' : ''}`}>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" className={`w-3.5 h-3.5 transition-transform ${toolbarMinimized ? 'rotate-180' : ''}`}>
             <path strokeLinecap="round" strokeLinejoin="round" d="M5 15l7-7 7 7" />
           </svg>
         </button>
