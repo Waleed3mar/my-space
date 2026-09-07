@@ -1208,44 +1208,44 @@ const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, enableAnimations = 
           )}
         </div>
 
-        {/* Contextual display controls — floats without changing gallery layout height */}
-        <AnimatePresence>
+        {/* Secondary display strip */}
+        <AnimatePresence initial={false}>
           {showSettings && !toolbarCollapsed && (
             <motion.div
-              initial={{ opacity: 0, y: -8, scale: 0.98 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: -6, scale: 0.98 }}
-              transition={{ type: 'spring', stiffness: 420, damping: 32 }}
-              className="gallery-display-popover"
+              initial={{ height: 0, opacity: 0 }}
+              animate={{ height: 'auto', opacity: 1 }}
+              exit={{ height: 0, opacity: 0 }}
+              transition={{ type: 'spring', stiffness: 420, damping: 34 }}
+              className="gallery-display-strip"
             >
-              <div className="gallery-display-popover__header">
-                <div>
-                  <span>Display controls</span>
-                  <strong>Gallery layout</strong>
+              <div className="gallery-display-strip__inner">
+                <div className="gallery-display-strip__heading">
+                  <span>Display</span>
+                  <strong>Layout controls</strong>
                 </div>
-                <button type="button" onClick={() => setShowSettings(false)} className="gallery-toolbar-action p-1.5" title="Close display controls">
+                <div className="gallery-display-strip__controls">
+                  {layoutMode !== 'list' && (
+                    <label className="gallery-display-control">
+                      <span><b>Columns</b><em>{cols}</em></span>
+                      <input type="range" min="1" max="12" value={cols} onChange={e => updateGallerySettings({ cols: Number(e.target.value) })} />
+                    </label>
+                  )}
+                  <label className="gallery-display-control">
+                    <span><b>Gap</b><em>{gap}px</em></span>
+                    <input type="range" min="0" max="64" step="4" value={gap} onChange={e => updateGallerySettings({ gap: Number(e.target.value) })} />
+                  </label>
+                  <label className="gallery-display-control">
+                    <span><b>Zoom</b><em>{zoom}%</em></span>
+                    <input type="range" min="50" max="200" step="5" value={zoom} onChange={e => updateGallerySettings({ zoom: Number(e.target.value) })} />
+                  </label>
+                  <label className="gallery-display-control">
+                    <span><b>Padding</b><em>{itemPadding}px</em></span>
+                    <input type="range" min="0" max="32" step="2" value={itemPadding} onChange={e => updateGallerySettings({ itemPadding: Number(e.target.value) })} />
+                  </label>
+                </div>
+                <button type="button" onClick={() => setShowSettings(false)} className="gallery-toolbar-action gallery-display-strip__close p-1.5" title="Close display controls">
                   <XIcon />
                 </button>
-              </div>
-              <div className="gallery-display-popover__grid">
-                {layoutMode !== 'list' && (
-                  <label className="gallery-display-control">
-                    <span><b>Columns</b><em>{cols}</em></span>
-                    <input type="range" min="1" max="12" value={cols} onChange={e => updateGallerySettings({ cols: Number(e.target.value) })} />
-                  </label>
-                )}
-                <label className="gallery-display-control">
-                  <span><b>Gap</b><em>{gap}px</em></span>
-                  <input type="range" min="0" max="64" step="4" value={gap} onChange={e => updateGallerySettings({ gap: Number(e.target.value) })} />
-                </label>
-                <label className="gallery-display-control">
-                  <span><b>Zoom</b><em>{zoom}%</em></span>
-                  <input type="range" min="50" max="200" step="5" value={zoom} onChange={e => updateGallerySettings({ zoom: Number(e.target.value) })} />
-                </label>
-                <label className="gallery-display-control">
-                  <span><b>Padding</b><em>{itemPadding}px</em></span>
-                  <input type="range" min="0" max="32" step="2" value={itemPadding} onChange={e => updateGallerySettings({ itemPadding: Number(e.target.value) })} />
-                </label>
               </div>
             </motion.div>
           )}

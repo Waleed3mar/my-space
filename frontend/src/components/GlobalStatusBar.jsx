@@ -442,7 +442,8 @@ export function GlobalStatusBar() {
                             animate={{ height: 390, opacity: 1, y: 0 }}
                             exit={{ height: 0, opacity: 0, y: 18 }}
                             transition={{ type: 'spring', stiffness: 360, damping: 32 }}
-                            className={`activity-drawer activity-drawer--${activeDrawer} pointer-events-auto`}
+                            className={`activity-drawer activity-drawer--${activeDrawer} ${activityBarRounded ? 'activity-drawer--rounded' : ''} pointer-events-auto`}
+                            style={activityBarRounded ? { '--activity-bar-radius': `${activityBarRadius}px` } : undefined}
                             data-drawer={activeDrawer}
                         >
                             <DrawerHeader
