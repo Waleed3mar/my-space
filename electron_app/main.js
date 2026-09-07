@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu } = require('electron');
+const { app, BrowserWindow, Menu, ipcMain } = require('electron');
 const path = require('path');
 const { spawn } = require('child_process');
 
@@ -7,11 +7,18 @@ const { spawn } = require('child_process');
 let mainWindow;
 let pythonProcess;
 
+ipcMain.on('window:close', (event) => {
+  const targetWindow = BrowserWindow.fromWebContents(event.sender);
+  if (targetWindow && !targetWindow.isDestroyed()) targetWindow.close();
+});
+
 function createWindow() {
   // Create the browser window.
   mainWindow = new BrowserWindow({
     width: 1200,
     height: 800,
+    frame: false,
+    backgroundColor: '#0a0a0a',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       nodeIntegration: false,

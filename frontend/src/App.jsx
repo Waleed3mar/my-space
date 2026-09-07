@@ -14,6 +14,16 @@ const RulesManager = lazy(() => import('./components/RulesManager'));
 const SettingsDashboard = lazy(() => import('./components/SettingsDashboard'));
 const CharactersDashboard = lazy(() => import('./components/CharactersDashboard').then(module => ({ default: module.CharactersDashboard })));
 
+const NAV_ITEMS = [
+  { id: 'home', label: 'Home', color: '#f59e0b' },
+  { id: 'gallery', label: 'Gallery', color: '#38bdf8' },
+  { id: 'mods', label: 'Mod Manager', color: '#8b5cf6' },
+  { id: 'tools', label: 'Creative Suite', color: '#ec4899' },
+  { id: 'automation', label: 'Automation', color: '#34d399' },
+  { id: 'characters', label: 'Characters', color: '#fb7185' },
+  { id: 'settings', label: 'Settings', color: '#94a3b8' },
+];
+
 function TabLoadingFallback() {
   return (
     <div className="h-full w-full flex items-center justify-center text-sm text-slate-500">
@@ -26,6 +36,7 @@ function AppContent() {
   const { globalSettings, galleryUIState } = useSettings();
   const enableAnimations = globalSettings?.enableAnimations ?? true;
   const showWelcomeScreen = globalSettings?.showWelcomeScreen ?? true;
+  const hasNativeWindowControls = Boolean(window.electronAPI?.closeWindow);
   
   const { sortBy, sortOrder, groupMode } = galleryUIState;
   
@@ -223,20 +234,38 @@ function AppContent() {
   return (
     <div className="h-screen bg-neutral-900 text-white flex flex-col overflow-hidden relative">
       
+      {hasNativeWindowControls && <div className="app-window-drag-strip" aria-hidden="true" />}
+      {hasNativeWindowControls && (
+        <button
+          type="button"
+          className="app-window-close"
+          onClick={() => window.electronAPI.closeWindow()}
+          title="Close My Space"
+          aria-label="Close My Space"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.25">
+            <path strokeLinecap="round" strokeLinejoin="round" d="M6 6l12 12M18 6L6 18" />
+          </svg>
+        </button>
+      )}
+
       {/* Navbar */}
       <div className={`w-full transition-all duration-500 z-50 flex-shrink-0 relative ${isNavOpen ? 'h-[60px] md:h-[73px]' : 'h-0 -translate-y-[80px]'}`}>
-        <div className="app-top-shell p-2 md:p-4 flex justify-between items-center gap-2 absolute top-0 w-full h-[60px] md:h-[73px]">
+        <div className={`app-top-shell px-2 md:px-4 flex justify-between items-center gap-2 absolute top-0 w-full h-[60px] md:h-[73px] ${hasNativeWindowControls ? 'pr-12 md:pr-14' : ''}`}>
           <h1 className="app-brand hidden sm:block text-lg md:text-xl font-bold tracking-widest shrink-0">MY SPACE</h1>
-          
-          <div className="app-nav-pills flex gap-2 md:gap-4 p-1 overflow-x-auto hide-scrollbar max-w-full flex-1 sm:flex-none scroll-smooth">
-              <button onClick={() => setActiveTab("home")} className={`app-nav-pill shrink-0 px-3 md:px-4 py-1.5 text-xs md:text-sm font-medium ${activeTab === 'home' ? 'is-active' : ''}`}>Home</button>
-              <button onClick={() => setActiveTab("gallery")} className={`app-nav-pill shrink-0 px-3 md:px-4 py-1.5 text-xs md:text-sm font-medium ${activeTab === 'gallery' ? 'is-active' : ''}`}>Gallery</button>
-              <button onClick={() => setActiveTab("mods")} className={`app-nav-pill shrink-0 px-3 md:px-4 py-1.5 text-xs md:text-sm font-medium ${activeTab === 'mods' ? 'is-active' : ''}`}>Mod Manager</button>
-              <button onClick={() => setActiveTab("tools")} className={`app-nav-pill shrink-0 px-3 md:px-4 py-1.5 text-xs md:text-sm font-medium ${activeTab === 'tools' ? 'is-active' : ''}`}>Creative Suite</button>
-              <button onClick={() => setActiveTab("automation")} className={`app-nav-pill shrink-0 px-3 md:px-4 py-1.5 text-xs md:text-sm font-medium ${activeTab === 'automation' ? 'is-active' : ''}`}>Automation</button>
-              <button onClick={() => setActiveTab("characters")} className={`app-nav-pill shrink-0 px-3 md:px-4 py-1.5 text-xs md:text-sm font-medium ${activeTab === 'characters' ? 'is-active' : ''}`}>Characters</button>
-              <div className="app-nav-divider w-px mx-1 md:mx-2 my-1 shrink-0"></div>
-              <button onClick={() => setActiveTab("settings")} className={`app-nav-pill shrink-0 px-3 md:px-4 py-1.5 text-xs md:text-sm font-medium ${activeTab === 'settings' ? 'is-active' : ''}`}>Settings</button>
+
+          <div className="app-nav-bookmarks flex overflow-x-auto hide-scrollbar max-w-full flex-1 sm:flex-none scroll-smooth">
+            {NAV_ITEMS.map(({ id, label, color }) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setActiveTab(id)}
+                className={`app-nav-bookmark shrink-0 px-3 md:px-4 text-xs md:text-sm font-semibold ${activeTab === id ? 'is-active' : ''}`}
+                style={{ '--nav-tab-color': color }}
+              >
+                <span>{label}</span>
+              </button>
+            ))}
           </div>
 
           <button onClick={handleScan} className="app-scan-button px-3 md:px-4 py-1.5 md:py-2 text-xs md:text-sm font-medium shrink-0">
@@ -246,8 +275,8 @@ function AppContent() {
       </div>
 
       {/* Toggle Navbar */}
-      <div className="absolute top-0 right-2 md:right-4 z-[60]">
-        <button 
+      <div className={`absolute top-0 ${hasNativeWindowControls ? 'right-12 md:right-14' : 'right-2 md:right-4'} z-[70]`}>
+        <button
           onClick={() => setIsNavOpen(!isNavOpen)}
           className={`app-nav-toggle p-1 px-4 transition-transform duration-500 ${isNavOpen ? 'translate-y-[60px] md:translate-y-[73px]' : 'translate-y-0'}`}
           title={isNavOpen ? "Hide Navbar" : "Show Navbar"}

@@ -175,19 +175,24 @@ body {
 
 .app-top-shell {
   border-bottom: 1px solid var(--ui-stroke);
+  -webkit-app-region: drag;
+  user-select: none;
 }
 
 .app-brand {
   color: var(--ui-text);
 }
 
-.app-nav-pills {
+.app-nav-bookmarks {
+  align-self: stretch;
+  align-items: flex-start;
+  gap: clamp(4px, .6vw, 10px);
+  padding: 0 4px;
   background: transparent;
   border: 0;
-  border-radius: var(--ui-radius-pill);
 }
 
-.app-nav-pill,
+.app-nav-bookmark,
 .app-scan-button,
 .app-nav-toggle,
 .gallery-toolbar-action,
@@ -197,31 +202,80 @@ body {
   transition: color var(--ui-motion-fast) var(--ui-ease), background var(--ui-motion-fast) var(--ui-ease), border-color var(--ui-motion-fast) var(--ui-ease), box-shadow var(--ui-motion-fast) var(--ui-ease);
 }
 
-.app-nav-pill {
-  color: var(--ui-text-secondary);
-  background: var(--ui-surface-soft);
-  border: 1px solid var(--ui-hairline);
-  border-radius: var(--ui-radius-pill);
+.app-nav-bookmark {
+  --nav-tab-color: var(--ui-accent);
+  position: relative;
+  display: inline-flex;
+  align-items: flex-end;
+  justify-content: center;
+  min-height: 40px;
+  padding-top: 6px;
+  padding-bottom: 8px;
+  color: color-mix(in srgb, white 82%, var(--nav-tab-color));
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--nav-tab-color) 28%, var(--ui-surface-bar)),
+    color-mix(in srgb, var(--nav-tab-color) 16%, var(--ui-surface-raised))
+  );
+  border: 1px solid color-mix(in srgb, var(--nav-tab-color) 45%, var(--ui-hairline));
+  border-top: 0;
+  border-radius: 0 0 17px 17px;
+  box-shadow: inset 0 -8px 16px color-mix(in srgb, var(--nav-tab-color) 10%, transparent), 0 6px 18px rgba(0,0,0,.18);
+  opacity: .78;
+  transform: translateY(-5px);
+  transition: transform var(--ui-motion-standard) var(--ui-ease), min-height var(--ui-motion-standard) var(--ui-ease), opacity var(--ui-motion-fast) var(--ui-ease), color var(--ui-motion-fast) var(--ui-ease), background var(--ui-motion-standard) var(--ui-ease), border-color var(--ui-motion-fast) var(--ui-ease), box-shadow var(--ui-motion-standard) var(--ui-ease);
 }
 
-.app-nav-pill:hover,
+.app-nav-bookmark::after {
+  content: '';
+  position: absolute;
+  left: 22%;
+  right: 22%;
+  bottom: 3px;
+  height: 1px;
+  border-radius: var(--ui-radius-pill);
+  background: color-mix(in srgb, white 42%, var(--nav-tab-color));
+  opacity: .42;
+}
+
+.app-nav-bookmark:hover {
+  color: white;
+  opacity: 1;
+  transform: translateY(0);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--nav-tab-color) 42%, var(--ui-surface-bar)),
+    color-mix(in srgb, var(--nav-tab-color) 26%, var(--ui-surface-raised))
+  );
+  border-color: color-mix(in srgb, var(--nav-tab-color) 68%, var(--ui-stroke));
+}
+
+.app-nav-bookmark.is-active {
+  min-height: 50px;
+  color: white;
+  opacity: 1;
+  transform: translateY(0);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--nav-tab-color) 66%, var(--ui-surface-bar)),
+    color-mix(in srgb, var(--nav-tab-color) 40%, var(--ui-surface-raised))
+  );
+  border-color: color-mix(in srgb, var(--nav-tab-color) 78%, var(--ui-stroke));
+  box-shadow: inset 0 -10px 20px color-mix(in srgb, var(--nav-tab-color) 18%, transparent), 0 10px 28px color-mix(in srgb, var(--nav-tab-color) 28%, transparent);
+}
+
 .gallery-toolbar-action:hover,
 .appearance-advanced-button:hover {
   color: var(--ui-text);
   background: var(--ui-surface-raised);
 }
 
-.app-nav-pill.is-active,
 .gallery-toolbar-action.is-active,
 .appearance-advanced-button.is-open {
   color: var(--ui-text);
   background: color-mix(in srgb, var(--ui-accent) 16%, var(--ui-surface-raised));
   border-color: color-mix(in srgb, var(--ui-accent) 62%, var(--ui-stroke));
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--ui-accent-soft) 45%, transparent);
-}
-
-.app-nav-divider {
-  background: var(--ui-hairline);
 }
 
 .app-scan-button {
@@ -234,6 +288,53 @@ body {
 .app-scan-button:hover {
   background: color-mix(in srgb, var(--ui-surface-raised) 86%, var(--ui-accent) 14%);
   border-color: color-mix(in srgb, var(--ui-accent) 42%, var(--ui-stroke));
+}
+
+.app-window-close {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 10000;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  color: var(--ui-text-secondary);
+  background: color-mix(in srgb, var(--ui-surface-bar) 88%, transparent);
+  border: 1px solid var(--ui-stroke);
+  border-radius: var(--ui-radius-pill);
+  box-shadow: var(--ui-shadow-raised);
+  backdrop-filter: blur(var(--t-blur-panel)) saturate(145%);
+  -webkit-backdrop-filter: blur(var(--t-blur-panel)) saturate(145%);
+  -webkit-app-region: no-drag;
+  transition: transform var(--ui-motion-fast) var(--ui-ease), color var(--ui-motion-fast) var(--ui-ease), background var(--ui-motion-fast) var(--ui-ease), border-color var(--ui-motion-fast) var(--ui-ease), box-shadow var(--ui-motion-fast) var(--ui-ease);
+}
+
+.app-window-close svg {
+  width: 15px;
+  height: 15px;
+}
+
+.app-window-close:hover {
+  color: white;
+  background: color-mix(in srgb, var(--ui-error) 74%, var(--ui-surface-raised));
+  border-color: color-mix(in srgb, var(--ui-error) 76%, var(--ui-stroke));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ui-error) 18%, transparent), var(--ui-shadow-raised);
+  transform: scale(1.04);
+}
+
+.app-window-close:active {
+  transform: scale(.96);
+}
+
+.app-window-drag-strip {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 92px;
+  z-index: 80;
+  height: 7px;
+  -webkit-app-region: drag;
 }
 
 .app-nav-toggle {
