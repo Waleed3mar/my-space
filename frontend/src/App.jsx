@@ -1,8 +1,8 @@
-import { lazy, Suspense, useState, useEffect, useRef } from 'react';
+import { lazy, Suspense, useState, useEffect, useRef, useCallback } from 'react';
 import { HomeDashboard } from './components/HomeDashboard'
 import { GlobalStatusBar } from './components/GlobalStatusBar'
 import { SettingsProvider, useSettings } from './context/SettingsContext'
-import { AnimatePresence, LayoutGroup } from 'framer-motion';
+import { AnimatePresence, LayoutGroup, motion } from 'framer-motion';
 import { API_BASE } from './config';
 import './index.css';
 
@@ -15,14 +15,22 @@ const SettingsDashboard = lazy(() => import('./components/SettingsDashboard'));
 const CharactersDashboard = lazy(() => import('./components/CharactersDashboard').then(module => ({ default: module.CharactersDashboard })));
 
 const NAV_ITEMS = [
-  { id: 'home', label: 'Home', color: '#f59e0b' },
-  { id: 'gallery', label: 'Gallery', color: '#38bdf8' },
-  { id: 'mods', label: 'Mod Manager', color: '#8b5cf6' },
-  { id: 'tools', label: 'Creative Suite', color: '#ec4899' },
-  { id: 'automation', label: 'Automation', color: '#34d399' },
-  { id: 'characters', label: 'Characters', color: '#fb7185' },
-  { id: 'settings', label: 'Settings', color: '#94a3b8' },
+  { id: 'home', label: 'Home', color: 'var(--section-home)' },
+  { id: 'gallery', label: 'Gallery', color: 'var(--section-gallery)' },
+  { id: 'mods', label: 'Mod Manager', color: 'var(--section-mods)' },
+  { id: 'tools', label: 'Creative Suite', color: 'var(--section-tools)' },
+  { id: 'automation', label: 'Automation', color: 'var(--section-automation)' },
+  { id: 'characters', label: 'Characters', color: 'var(--section-characters)' },
+  { id: 'settings', label: 'Settings', color: 'var(--section-settings)' },
 ];
+
+const NAV_INDEX = Object.fromEntries(NAV_ITEMS.map((item, index) => [item.id, index]));
+
+const PAGE_SLIDE_VARIANTS = {
+  enter: direction => ({ opacity: 0, x: direction > 0 ? '9%' : '-9%' }),
+  center: { opacity: 1, x: 0 },
+  exit: direction => ({ opacity: 0, x: direction > 0 ? '-9%' : '9%' }),
+};
 
 function TabLoadingFallback() {
   return (
@@ -35,6 +43,9 @@ function TabLoadingFallback() {
 function AppContent() {
   const { globalSettings, galleryUIState } = useSettings();
   const enableAnimations = globalSettings?.enableAnimations ?? true;
+  const navCardAnimation = enableAnimations ? (globalSettings?.navCardAnimation || 'slide') : 'none';
+  const pageTransitionAnimation = enableAnimations ? (globalSettings?.pageTransitionAnimation || 'slide') : 'none';
+  const brandNeonAnimation = enableAnimations && (globalSettings?.brandNeonAnimation ?? true);
   const showWelcomeScreen = globalSettings?.showWelcomeScreen ?? true;
   const hasNativeWindowControls = Boolean(window.electronAPI?.closeWindow);
   
@@ -46,7 +57,16 @@ function AppContent() {
   
   const [selectedMedia, setSelectedMedia] = useState(null);
   const [activeTab, setActiveTab] = useState(showWelcomeScreen ? "home" : "gallery");
-  const [isNavOpen, setIsNavOpen] = useState(true);
+  const [pageDirection, setPageDirection] = useState(1);
+  const activeTabRef = useRef(activeTab);
+
+  const activateTab = useCallback((nextTab) => {
+    const currentTab = activeTabRef.current;
+    if (!nextTab || nextTab === currentTab) return;
+    setPageDirection((NAV_INDEX[nextTab] ?? 0) >= (NAV_INDEX[currentTab] ?? 0) ? 1 : -1);
+    activeTabRef.current = nextTab;
+    setActiveTab(nextTab);
+  }, []);
 
   const lastFetchedDataRef = useRef("");
 
@@ -83,14 +103,14 @@ function AppContent() {
     // Refresh when sort/group changes OR explicit refresh events (scan, delete, rename, etc.)
     window.addEventListener('media-needs-refresh', fetchMedia);
     
-    const handleSwitchToGallery = () => setActiveTab('gallery');
+    const handleSwitchToGallery = () => activateTab('gallery');
     window.addEventListener('switch-to-gallery', handleSwitchToGallery);
     
     return () => {
       window.removeEventListener('media-needs-refresh', fetchMedia);
       window.removeEventListener('switch-to-gallery', handleSwitchToGallery);
     };
-  }, [refreshTrigger, sortBy, sortOrder, groupMode]);
+  }, [refreshTrigger, sortBy, sortOrder, groupMode, activateTab]);
 
   const handleScan = async () => {
     try {
@@ -163,13 +183,13 @@ function AppContent() {
   };
 
   const mainContent = (
-    <div className="flex-1 overflow-hidden relative">
+    <div className="h-full w-full overflow-hidden relative">
       {activeTab === 'home' && (
            <HomeDashboard 
                mediaList={mediaList} 
                enableAnimations={enableAnimations}
                onSelectMedia={(m) => {
-                   setActiveTab('gallery');
+                   activateTab('gallery');
                    setSelectedMedia(m);
                }} 
            />
@@ -182,6 +202,7 @@ function AppContent() {
                     groupedMedia={groupedMedia}
                     onSelect={handleSelect}  
                     onDelete={handleDeleteMedia}
+                    onScan={handleScan}
                     isActive={activeTab === 'gallery'}
                     isViewerOpen={!!selectedMedia}
                     enableAnimations={enableAnimations}
@@ -210,6 +231,31 @@ function AppContent() {
              </div>
         )}
       </Suspense>
+    </div>
+  );
+
+  const pageStage = (
+    <div className="flex-1 min-h-0 relative overflow-hidden">
+      {pageTransitionAnimation === 'none' ? (
+        <div className="absolute inset-0">{mainContent}</div>
+      ) : (
+        <AnimatePresence initial={false} mode="sync" custom={pageDirection}>
+          <motion.div
+            key={activeTab}
+            className="absolute inset-0 overflow-hidden"
+            custom={pageDirection}
+            variants={pageTransitionAnimation === 'slide' ? PAGE_SLIDE_VARIANTS : undefined}
+            initial={pageTransitionAnimation === 'slide' ? 'enter' : { opacity: 0 }}
+            animate={pageTransitionAnimation === 'slide' ? 'center' : { opacity: 1 }}
+            exit={pageTransitionAnimation === 'slide' ? 'exit' : { opacity: 0 }}
+            transition={pageTransitionAnimation === 'slide'
+              ? { duration: 0.32, ease: [0.22, 1, 0.36, 1] }
+              : { duration: 0.18, ease: 'easeOut' }}
+          >
+            {mainContent}
+          </motion.div>
+        </AnimatePresence>
+      )}
     </div>
   );
 
@@ -250,52 +296,58 @@ function AppContent() {
       )}
 
       {/* Navbar */}
-      <div className={`w-full transition-all duration-500 z-50 flex-shrink-0 relative ${isNavOpen ? 'h-[60px] md:h-[73px]' : 'h-0 -translate-y-[80px]'}`}>
-        <div className={`app-top-shell px-2 md:px-4 flex justify-between items-center gap-2 absolute top-0 w-full h-[60px] md:h-[73px] ${hasNativeWindowControls ? 'pr-12 md:pr-14' : ''}`}>
-          <h1 className="app-brand hidden sm:block text-lg md:text-xl font-bold tracking-widest shrink-0">MY SPACE</h1>
+      <div className="w-full z-50 flex-shrink-0 relative h-[54px]">
+        <div className={`app-top-shell px-2 md:px-3 flex items-center gap-2 absolute top-0 w-full h-[54px] ${hasNativeWindowControls ? 'pr-12 md:pr-14' : ''}`}>
+          <h1
+            className={`app-brand hidden sm:block text-sm md:text-base font-bold tracking-[0.16em] shrink-0 ${brandNeonAnimation ? 'is-animated' : 'is-static'}`}
+            data-text="MY SPACE"
+          >MY SPACE</h1>
 
-          <div className="app-nav-bookmarks flex overflow-x-auto hide-scrollbar max-w-full flex-1 sm:flex-none scroll-smooth">
-            {NAV_ITEMS.map(({ id, label, color }) => (
-              <button
-                key={id}
-                type="button"
-                onClick={() => setActiveTab(id)}
-                className={`app-nav-bookmark shrink-0 px-3 md:px-4 text-xs md:text-sm font-semibold ${activeTab === id ? 'is-active' : ''}`}
-                style={{ '--nav-tab-color': color }}
-              >
-                <span>{label}</span>
-              </button>
-            ))}
+          <div className="app-nav-bookmarks flex overflow-x-auto hide-scrollbar max-w-full flex-1 scroll-smooth">
+            {NAV_ITEMS.map(({ id, label, color }) => {
+              const isActive = activeTab === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => activateTab(id)}
+                  className={`app-nav-bookmark shrink-0 px-2.5 md:px-3 text-[11px] md:text-xs font-semibold ${isActive ? 'is-active' : ''}`}
+                  style={{ '--nav-tab-color': color }}
+                >
+                  {isActive && navCardAnimation === 'slide' && (
+                    <motion.span
+                      layoutId="app-nav-neon-indicator"
+                      className="app-nav-neon-indicator"
+                      transition={{ type: 'spring', stiffness: 430, damping: 34, mass: 0.72 }}
+                    />
+                  )}
+                  {navCardAnimation === 'fade' && (
+                    <motion.span
+                      className="app-nav-neon-indicator"
+                      initial={false}
+                      animate={{ opacity: isActive ? 1 : 0, scale: isActive ? 1 : 0.96 }}
+                      transition={{ duration: 0.18, ease: 'easeOut' }}
+                    />
+                  )}
+                  {isActive && navCardAnimation === 'none' && <span className="app-nav-neon-indicator" />}
+                  <span className="app-nav-bookmark__label">{label}</span>
+                </button>
+              );
+            })}
           </div>
 
-          <button onClick={handleScan} className="app-scan-button px-3 md:px-4 py-1.5 md:py-2 text-xs md:text-sm font-medium shrink-0">
-            Scan Library
-          </button>
         </div>
-      </div>
-
-      {/* Toggle Navbar */}
-      <div className={`absolute top-0 ${hasNativeWindowControls ? 'right-12 md:right-14' : 'right-2 md:right-4'} z-[70]`}>
-        <button
-          onClick={() => setIsNavOpen(!isNavOpen)}
-          className={`app-nav-toggle p-1 px-4 transition-transform duration-500 ${isNavOpen ? 'translate-y-[60px] md:translate-y-[73px]' : 'translate-y-0'}`}
-          title={isNavOpen ? "Hide Navbar" : "Show Navbar"}
-        >
-          <svg className={`w-3.5 h-3.5 transition-transform duration-500 ${isNavOpen ? '' : 'rotate-180'}`} fill="none" viewBox="0 0 24 24" stroke="currentColor">
-             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M5 15l7-7 7 7" />
-          </svg>
-        </button>
       </div>
 
       {/* Main Content Area - conditionally wrap with LayoutGroup */}
       {enableAnimations ? (
         <LayoutGroup>
-          {mainContent}
+          {pageStage}
           {viewerOverlay}
         </LayoutGroup>
       ) : (
         <>
-          {mainContent}
+          {pageStage}
           {viewerOverlay}
         </>
       )}

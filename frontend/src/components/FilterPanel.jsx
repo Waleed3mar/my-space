@@ -2,7 +2,7 @@ import { useMemo, useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { API_BASE } from '../config';
 import { notifyActivity } from '../lib/activityCenter';
-import { DEFAULT_FILTERS, itemMatchesFilters, normalizeFilters } from '../utils/mediaFilters';
+import { itemMatchesFilters, normalizeFilters } from '../utils/mediaFilters';
 
 const FilterIcon = () => <svg viewBox="0 0 24 24" fill="none" className="w-5 h-5 pr-1" stroke="currentColor" strokeWidth="2"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3" /></svg>;
 const CloseIcon = () => <svg viewBox="0 0 24 24" fill="none" className="w-5 h-5" stroke="currentColor" strokeWidth="2"><line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" /></svg>;
@@ -165,243 +165,235 @@ export default function FilterPanel({ filters, setFilters, onClose, mediaList })
         return Array.from(tags);
     }, [mediaList]);
 
-    const handleTypeChange = (type) => setFilters(prev => ({ ...prev, type }));
     const handleDomainChange = (e) => setFilters(prev => ({ ...prev, domain: e.target.value }));
     const handleExtChange = (e) => setFilters(prev => ({ ...prev, ext: e.target.value }));
     const handleTagToggle = (tag) => {
         setFilters(prev => {
-            const newTags = prev.tags.includes(tag) 
-                ? prev.tags.filter(t => t !== tag) 
+            const newTags = prev.tags.includes(tag)
+                ? prev.tags.filter(t => t !== tag)
                 : [...prev.tags, tag];
             return { ...prev, tags: newTags };
         });
     };
+    const clearAdvancedFilters = () => setFilters(prev => ({
+        ...prev,
+        tags: [],
+        domain: '',
+        ext: '',
+        showHidden: false,
+    }));
+    const advancedFilterCount = Number(Boolean(filters.ext))
+        + Number(Boolean(filters.domain))
+        + Number(Boolean(filters.showHidden))
+        + Number(Boolean(filters.tags?.length));
 
     return (
-        <motion.div 
-            initial={{ x: '100%', opacity: 0 }}
-            animate={{ x: 0, opacity: 1 }}
-            exit={{ x: '100%', opacity: 0 }}
-            transition={{ type: 'spring', damping: 25, stiffness: 200 }}
-            className="fixed top-0 right-0 h-full w-80 bg-slate-900/95 backdrop-blur-3xl border-l border-slate-700 shadow-2xl z-[60] flex flex-col"
+        <motion.div
+            initial={{ height: 0, opacity: 0, y: -6 }}
+            animate={{ height: 'auto', opacity: 1, y: 0 }}
+            exit={{ height: 0, opacity: 0, y: -6 }}
+            transition={{ type: 'spring', stiffness: 420, damping: 34 }}
+            className="gallery-filter-strip"
         >
-            <div className="flex justify-between items-center p-4 border-b border-slate-700/50 bg-slate-800/30">
-                <h2 className="text-lg font-bold text-transparent bg-clip-text bg-gradient-to-r from-blue-400 to-indigo-500 flex items-center">
-                    <FilterIcon /> Advanced Filters
-                </h2>
-                <button onClick={onClose} className="p-1 rounded hover:bg-slate-700 text-slate-400 hover:text-white transition">
-                    <CloseIcon />
-                </button>
-            </div>
-
-            <div className="p-5 overflow-y-auto flex-1 space-y-6 flex flex-col">
-                
-                {/* Media Type */}
-                <div>
-                    <label className="block text-xs font-bold text-slate-500 uppercase tracking-widest mb-2 border-b border-slate-700/50 pb-1">Media Type</label>
-                    <div className="flex gap-2 bg-slate-800 p-1 rounded-lg border border-slate-700">
-                        {['all', 'image', 'video', 'animated'].map(t => (
-                            <button 
-                                key={t}
-                                onClick={() => handleTypeChange(t)}
-                                className={`flex-1 py-1.5 text-xs font-bold uppercase tracking-wider rounded-md transition ${filters.type === t ? 'bg-indigo-600 text-white shadow-md' : 'text-slate-400 hover:text-slate-200'}`}
-                            >
-                                {t}
-                            </button>
-                        ))}
-                    </div>
+            <div className="gallery-filter-strip__inner">
+                <div className="gallery-filter-strip__heading">
+                    <FilterIcon />
+                    <span>Advanced</span>
+                    {advancedFilterCount > 0 && <b>{advancedFilterCount}</b>}
                 </div>
 
-                {/* File Extension */}
-                <div>
-                    <label className="block text-xs font-bold text-slate-500 uppercase tracking-widest mb-2 border-b border-slate-700/50 pb-1">Extension</label>
-                    <input 
-                        type="text" 
-                        placeholder="e.g. png, mp4, gif..." 
-                        value={filters.ext}
-                        onChange={handleExtChange}
-                        className="w-full bg-slate-950/50 border border-slate-700 p-2.5 rounded text-sm text-white focus:border-indigo-500 outline-none transition"
-                    />
-                </div>
+                <div className="gallery-filter-strip__controls">
+                    <label className="gallery-filter-field gallery-filter-field--compact">
+                        <span>Extension</span>
+                        <input
+                            type="text"
+                            placeholder="png, mp4..."
+                            value={filters.ext}
+                            onChange={handleExtChange}
+                        />
+                    </label>
 
-                {/* Domain Source */}
-                <div>
-                    <label className="block text-xs font-bold text-slate-500 uppercase tracking-widest mb-2 border-b border-slate-700/50 pb-1">Source Domain</label>
-                    <select 
-                        value={filters.domain}
-                        onChange={handleDomainChange}
-                        className="w-full bg-slate-950/50 border border-slate-700 p-2.5 rounded text-sm text-slate-300 focus:border-indigo-500 outline-none transition appearance-none"
-                    >
-                        <option value="">Any Source</option>
-                        {uniqueDomains.map(d => (
-                            <option key={d} value={d}>{d}</option>
-                        ))}
-                    </select>
-                </div>
-
-                {/* Tags */}
-                <div>
-                    <label className="block text-xs font-bold text-slate-500 uppercase tracking-widest mb-2 border-b border-slate-700/50 pb-1">Tags</label>
-                    <div className="flex flex-wrap gap-2">
-                        {uniqueTags.length === 0 && <span className="text-xs text-slate-600 italic">No tags found.</span>}
-                        {uniqueTags.map(tag => {
-                            const active = filters.tags.includes(tag);
-                            return (
-                                <button 
-                                    key={tag}
-                                    onClick={() => handleTagToggle(tag)}
-                                    className={`px-3 py-1 text-xs font-medium rounded-full border transition-all ${active ? 'bg-indigo-500/20 text-indigo-300 border-indigo-500/50' : 'bg-slate-800 text-slate-400 border-slate-700 hover:border-slate-500'}`}
-                                >
-                                    {tag}
-                                </button>
-                            );
-                        })}
-                    </div>
-                </div>
-
-                <div className="mt-auto pt-6 space-y-3">
-                    {/* Hidden Media */}
-                    <div>
-                        <label className="flex items-center gap-3 cursor-pointer p-3 bg-slate-800 hover:bg-slate-700 rounded-lg border border-slate-600 transition shadow-lg">
-                            <input type="checkbox" checked={filters.showHidden || false} onChange={e => setFilters(p => ({...p, showHidden: e.target.checked}))} className="w-4 h-4 accent-indigo-500 rounded bg-slate-900 border-slate-700"/>
-                            <span className="text-sm font-bold text-slate-200">Show Hidden Files</span>
-                        </label>
-                    </div>
-
-                    {/* Smart Collections */}
-                    <div className="filter-smart-section border-t pt-4 mt-6">
-                        <div className="flex justify-between items-center mb-3">
-                            <div>
-                                <label className="filter-smart-section__label">Smart Collections</label>
-                                <p className="filter-smart-section__hint">Dynamic albums that always follow their filter rules.</p>
-                            </div>
-                            <button
-                                onClick={() => setIsSavingSmartCollection(!isSavingSmartCollection)}
-                                className="filter-smart-section__create"
-                            >
-                                <CollectionIcon /> Create
-                            </button>
-                        </div>
-
-                        <AnimatePresence>
-                            {isSavingSmartCollection && (
-                                <motion.div
-                                    initial={{ height: 0, opacity: 0 }}
-                                    animate={{ height: 'auto', opacity: 1 }}
-                                    exit={{ height: 0, opacity: 0 }}
-                                    className="mb-3 flex gap-2 overflow-hidden"
-                                >
-                                    <input
-                                        type="text"
-                                        placeholder="Collection name..."
-                                        value={newSmartCollectionName}
-                                        onChange={e => setNewSmartCollectionName(e.target.value)}
-                                        onKeyDown={e => { if (e.key === 'Enter') saveCurrentSmartCollection(); }}
-                                        className="filter-smart-section__input flex-1 p-2 text-sm outline-none"
-                                    />
-                                    <button onClick={saveCurrentSmartCollection} className="filter-smart-section__confirm px-3 py-1 text-sm font-medium">Save</button>
-                                </motion.div>
-                            )}
-                        </AnimatePresence>
-
-                        <div className="space-y-2 max-h-48 overflow-y-auto custom-scrollbar pr-1">
-                            {smartCollections.length === 0 && <p className="filter-smart-section__empty">No smart collections yet.</p>}
-                            {smartCollections.map(collection => (
-                                <div key={collection.id} className="filter-smart-card group">
-                                    <button
-                                        onClick={() => { setFilters(normalizeFilters(collection.filter_data)); onClose(); }}
-                                        className="filter-smart-card__open min-w-0 flex-1 text-left"
-                                        title={`Open ${collection.name}`}
-                                    >
-                                        <span className="filter-smart-card__icon"><CollectionIcon /></span>
-                                        <span className="min-w-0">
-                                            <strong className="filter-smart-card__name">{collection.name}</strong>
-                                            <small className="filter-smart-card__count">{smartCollectionCounts.get(collection.id) || 0} matching items</small>
-                                        </span>
-                                    </button>
-                                    <button
-                                        onClick={() => updateSmartCollectionDefinition(collection)}
-                                        className="filter-smart-card__action"
-                                        title="Replace this collection definition with the current filters"
-                                    >
-                                        <RefreshIcon />
-                                    </button>
-                                    <button
-                                        onClick={() => deleteSmartCollection(collection.id)}
-                                        className="filter-smart-card__action filter-smart-card__action--danger"
-                                        title="Delete smart collection"
-                                    >
-                                        <TrashIcon />
-                                    </button>
-                                </div>
+                    <label className="gallery-filter-field gallery-filter-field--source">
+                        <span>Source</span>
+                        <select value={filters.domain} onChange={handleDomainChange}>
+                            <option value="">Any source</option>
+                            {uniqueDomains.map(domain => (
+                                <option key={domain} value={domain}>{domain}</option>
                             ))}
+                        </select>
+                    </label>
+
+                    <div className="gallery-filter-tags">
+                        <span>Tags</span>
+                        <div className="gallery-filter-tags__rail hide-scrollbar">
+                            {uniqueTags.length === 0 && <em>No tags</em>}
+                            {uniqueTags.map(tag => {
+                                const active = filters.tags.includes(tag);
+                                return (
+                                    <button
+                                        type="button"
+                                        key={tag}
+                                        onClick={() => handleTagToggle(tag)}
+                                        className={`gallery-filter-tag ${active ? 'is-active' : ''}`}
+                                        aria-pressed={active}
+                                    >
+                                        {tag}
+                                    </button>
+                                );
+                            })}
                         </div>
                     </div>
 
-                    {/* Saved Filters Module */}
-                    <div className="border-t border-slate-700/50 pt-4 mt-6">
-                        <div className="flex justify-between items-center mb-3">
-                            <label className="text-xs font-bold text-slate-500 uppercase tracking-widest">Saved Profiles</label>
-                            <button 
-                                onClick={() => setIsSavingFilter(!isSavingFilter)}
-                                className="text-indigo-400 hover:text-indigo-300 text-xs font-bold flex items-center gap-1 bg-indigo-500/10 px-2 py-1 rounded"
-                            >
-                                <SaveIcon /> Save
-                            </button>
-                        </div>
-
-                        <AnimatePresence>
-                            {isSavingFilter && (
-                                <motion.div 
-                                    initial={{ height: 0, opacity: 0 }}
-                                    animate={{ height: 'auto', opacity: 1 }}
-                                    exit={{ height: 0, opacity: 0 }}
-                                    className="mb-4 flex gap-2 overflow-hidden"
-                                >
-                                    <input 
-                                        type="text" 
-                                        placeholder="Profile Name..."
-                                        value={newFilterName}
-                                        onChange={e => setNewFilterName(e.target.value)}
-                                        className="flex-1 bg-slate-950 border border-slate-700 p-2 rounded text-sm text-white focus:border-emerald-500 outline-none"
-                                        onKeyDown={e => { if(e.key === 'Enter') saveCurrentFilter(); }}
-                                    />
-                                    <button onClick={saveCurrentFilter} className="bg-emerald-600 hover:bg-emerald-500 text-white px-3 py-1 rounded text-sm font-medium">Save</button>
-                                </motion.div>
-                            )}
-                        </AnimatePresence>
-
-                        <div className="space-y-2 max-h-40 overflow-y-auto custom-scrollbar pr-1">
-                            {savedFilters.length === 0 && <p className="text-xs text-slate-600 italic">No saved profiles.</p>}
-                            {savedFilters.map(sf => (
-                                <div key={sf.id} className="flex justify-between items-center group bg-slate-800 border border-slate-700 rounded p-2 hover:border-indigo-500/50 transition">
-                                    <button 
-                                        onClick={() => setFilters(sf.filter_data)}
-                                        className="flex-1 text-left text-sm text-slate-300 group-hover:text-indigo-300 transition-colors truncate"
-                                        title={sf.name}
-                                    >
-                                        {sf.name}
-                                    </button>
-                                    <button 
-                                        onClick={() => deleteFilter(sf.id)}
-                                        className="opacity-0 group-hover:opacity-100 text-rose-500 hover:text-white hover:bg-rose-500 p-1.5 rounded transition"
-                                        title="Delete Profile"
-                                    >
-                                        <TrashIcon />
-                                    </button>
-                                </div>
-                            ))}
-                        </div>
-                    </div>
-
-                    <button 
-                        onClick={() => setFilters(DEFAULT_FILTERS)}
-                        className="w-full py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-600 rounded-lg text-sm font-bold transition shadow-lg mt-4"
+                    <button
+                        type="button"
+                        onClick={() => setFilters(prev => ({ ...prev, showHidden: !prev.showHidden }))}
+                        className={`gallery-filter-hidden ${filters.showHidden ? 'is-active' : ''}`}
+                        aria-pressed={Boolean(filters.showHidden)}
                     >
-                        Clear All Filters
+                        <span className="gallery-filter-hidden__dot" />
+                        Hidden
                     </button>
                 </div>
 
+                <div className="gallery-filter-strip__actions">
+                    {advancedFilterCount > 0 && (
+                        <button type="button" onClick={clearAdvancedFilters} className="gallery-filter-reset">
+                            Reset
+                        </button>
+                    )}
+                    <button type="button" onClick={onClose} className="gallery-toolbar-action gallery-filter-strip__close p-1.5" title="Close advanced filters">
+                        <CloseIcon />
+                    </button>
+                </div>
+            </div>
+
+            <div className="gallery-filter-library">
+                <div className="gallery-filter-library__section">
+                    <div className="gallery-filter-library__header">
+                        <span><CollectionIcon /> Smart</span>
+                        <button
+                            type="button"
+                            onClick={() => setIsSavingSmartCollection(value => !value)}
+                            className={`gallery-filter-mini-action ${isSavingSmartCollection ? 'is-active' : ''}`}
+                        >
+                            + Create
+                        </button>
+                    </div>
+
+                    <AnimatePresence initial={false}>
+                        {isSavingSmartCollection && (
+                            <motion.div
+                                initial={{ width: 0, opacity: 0 }}
+                                animate={{ width: 'auto', opacity: 1 }}
+                                exit={{ width: 0, opacity: 0 }}
+                                className="gallery-filter-inline-editor"
+                            >
+                                <input
+                                    type="text"
+                                    placeholder="Collection name"
+                                    value={newSmartCollectionName}
+                                    onChange={e => setNewSmartCollectionName(e.target.value)}
+                                    onKeyDown={e => { if (e.key === 'Enter') saveCurrentSmartCollection(); }}
+                                    autoFocus
+                                />
+                                <button type="button" onClick={saveCurrentSmartCollection}>Save</button>
+                            </motion.div>
+                        )}
+                    </AnimatePresence>
+
+                    <div className="gallery-filter-library__rail hide-scrollbar">
+                        {smartCollections.length === 0 && !isSavingSmartCollection && <em>No smart collections</em>}
+                        {smartCollections.map(collection => (
+                            <div key={collection.id} className="gallery-filter-library__pill">
+                                <button
+                                    type="button"
+                                    onClick={() => setFilters(normalizeFilters(collection.filter_data))}
+                                    className="gallery-filter-library__open"
+                                    title={`Open ${collection.name}`}
+                                >
+                                    <span>{collection.name}</span>
+                                    <small>{smartCollectionCounts.get(collection.id) || 0}</small>
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => updateSmartCollectionDefinition(collection)}
+                                    className="gallery-filter-library__icon"
+                                    title="Update from current filters"
+                                >
+                                    <RefreshIcon />
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => deleteSmartCollection(collection.id)}
+                                    className="gallery-filter-library__icon is-danger"
+                                    title="Delete smart collection"
+                                >
+                                    <TrashIcon />
+                                </button>
+                            </div>
+                        ))}
+                    </div>
+                </div>
+
+                <div className="gallery-filter-library__divider" />
+
+                <div className="gallery-filter-library__section">
+                    <div className="gallery-filter-library__header">
+                        <span><SaveIcon /> Profiles</span>
+                        <button
+                            type="button"
+                            onClick={() => setIsSavingFilter(value => !value)}
+                            className={`gallery-filter-mini-action ${isSavingFilter ? 'is-active' : ''}`}
+                        >
+                            + Save
+                        </button>
+                    </div>
+
+                    <AnimatePresence initial={false}>
+                        {isSavingFilter && (
+                            <motion.div
+                                initial={{ width: 0, opacity: 0 }}
+                                animate={{ width: 'auto', opacity: 1 }}
+                                exit={{ width: 0, opacity: 0 }}
+                                className="gallery-filter-inline-editor"
+                            >
+                                <input
+                                    type="text"
+                                    placeholder="Profile name"
+                                    value={newFilterName}
+                                    onChange={e => setNewFilterName(e.target.value)}
+                                    onKeyDown={e => { if (e.key === 'Enter') saveCurrentFilter(); }}
+                                    autoFocus
+                                />
+                                <button type="button" onClick={saveCurrentFilter}>Save</button>
+                            </motion.div>
+                        )}
+                    </AnimatePresence>
+
+                    <div className="gallery-filter-library__rail hide-scrollbar">
+                        {savedFilters.length === 0 && !isSavingFilter && <em>No saved profiles</em>}
+                        {savedFilters.map(savedFilter => (
+                            <div key={savedFilter.id} className="gallery-filter-library__pill">
+                                <button
+                                    type="button"
+                                    onClick={() => setFilters(normalizeFilters(savedFilter.filter_data))}
+                                    className="gallery-filter-library__open"
+                                    title={savedFilter.name}
+                                >
+                                    <span>{savedFilter.name}</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => deleteFilter(savedFilter.id)}
+                                    className="gallery-filter-library__icon is-danger"
+                                    title="Delete profile"
+                                >
+                                    <TrashIcon />
+                                </button>
+                            </div>
+                        ))}
+                    </div>
+                </div>
             </div>
         </motion.div>
     );

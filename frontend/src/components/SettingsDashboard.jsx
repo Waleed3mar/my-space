@@ -287,19 +287,88 @@ const SettingsDashboard = () => {
                                     </select>
                                 </div>
                                 
-                                <div className="bg-black/20 p-6 rounded-2xl border border-white/5 flex justify-between items-center">
-                                    <div>
-                                        <h4 className="font-medium text-lg">Interface Animations</h4>
-                                        <p className="text-sm text-slate-400 mt-1">Enable or disable smooth transitions.</p>
+                                <div className="appearance-setting-card p-6 space-y-5">
+                                    <div className="flex items-start justify-between gap-6">
+                                        <div>
+                                            <h4 className="font-medium text-lg">Animations</h4>
+                                            <p className="text-sm mt-1 appearance-setting-muted">Control navigation, page transitions, brand motion, and media-viewer animation from one place.</p>
+                                        </div>
+                                        <button
+                                            type="button"
+                                            onClick={() => updateGlobalSettings({ enableAnimations: !globalSettings.enableAnimations })}
+                                            className={`settings-toggle ${globalSettings.enableAnimations ? 'is-on' : ''}`}
+                                            aria-pressed={globalSettings.enableAnimations}
+                                            title="Toggle interface animations"
+                                        >
+                                            <span />
+                                        </button>
                                     </div>
-                                    <button 
-                                        onClick={() => updateGlobalSettings({ enableAnimations: !globalSettings.enableAnimations })}
-                                        className={`w-14 h-8 rounded-full transition-colors relative ${globalSettings.enableAnimations ? 'bg-indigo-600' : 'bg-slate-700'}`}
-                                    >
-                                        <span className={`absolute top-1 left-1 bg-white w-6 h-6 rounded-full transition-transform ${globalSettings.enableAnimations ? 'translate-x-6' : 'translate-x-0'}`}></span>
-                                    </button>
+
+                                    <div className="appearance-animation-grid">
+                                        <label className="appearance-animation-control">
+                                            <span>Section cards</span>
+                                            <small>How the active neon moves between section cards.</small>
+                                            <select
+                                                value={globalSettings.navCardAnimation || 'slide'}
+                                                onChange={(e) => updateGlobalSettings({ navCardAnimation: e.target.value })}
+                                                className="appearance-select"
+                                                disabled={!globalSettings.enableAnimations}
+                                            >
+                                                <option value="none">None</option>
+                                                <option value="fade">Fade in / out</option>
+                                                <option value="slide">Neon slide</option>
+                                            </select>
+                                        </label>
+
+                                        <label className="appearance-animation-control">
+                                            <span>Page transition</span>
+                                            <small>Animate the full section view according to its position in navigation.</small>
+                                            <select
+                                                value={globalSettings.pageTransitionAnimation || 'slide'}
+                                                onChange={(e) => updateGlobalSettings({ pageTransitionAnimation: e.target.value })}
+                                                className="appearance-select"
+                                                disabled={!globalSettings.enableAnimations}
+                                            >
+                                                <option value="none">None</option>
+                                                <option value="fade">Fade in / out</option>
+                                                <option value="slide">Directional slide</option>
+                                            </select>
+                                        </label>
+
+                                        <label className="appearance-animation-control">
+                                            <span>Media viewer</span>
+                                            <small>Existing animation style used when opening media.</small>
+                                            <select
+                                                value={globalSettings.animationStyle || 'simple'}
+                                                onChange={(e) => updateGlobalSettings({ animationStyle: e.target.value })}
+                                                className="appearance-select"
+                                                disabled={!globalSettings.enableAnimations}
+                                            >
+                                                <option value="fancy">Fancy (Spring & Bounce)</option>
+                                                <option value="simple">Simple (Zoom & Fade)</option>
+                                                <option value="none">None (Instant Open)</option>
+                                            </select>
+                                        </label>
+
+                                        <div className="appearance-animation-control appearance-animation-toggle-row">
+                                            <div>
+                                                <span>MY SPACE neon sweep</span>
+                                                <small>Move the shared section-color glow across the brand wordmark.</small>
+                                            </div>
+                                            <button
+                                                type="button"
+                                                onClick={() => updateGlobalSettings({ brandNeonAnimation: !(globalSettings.brandNeonAnimation ?? true) })}
+                                                className={`settings-toggle ${(globalSettings.brandNeonAnimation ?? true) ? 'is-on' : ''}`}
+                                                aria-pressed={globalSettings.brandNeonAnimation ?? true}
+                                                disabled={!globalSettings.enableAnimations}
+                                                title="Toggle MY SPACE neon sweep"
+                                            >
+                                                <span />
+                                            </button>
+                                        </div>
+                                    </div>
                                 </div>
-                                
+
                                 <div className="bg-black/20 p-6 rounded-2xl border border-white/5 flex justify-between items-center">
                                     <div>
                                         <h4 className="font-medium text-lg">Show Welcome Screen</h4>
@@ -311,22 +380,6 @@ const SettingsDashboard = () => {
                                     >
                                         <span className={`absolute top-1 left-1 bg-white w-6 h-6 rounded-full transition-transform ${globalSettings.showWelcomeScreen ? 'translate-x-6' : 'translate-x-0'}`}></span>
                                     </button>
-                                </div>
-
-                                <div className="bg-black/20 p-6 rounded-2xl border border-white/5 flex justify-between items-center">
-                                    <div>
-                                        <h4 className="font-medium text-lg">Animation Style</h4>
-                                        <p className="text-sm text-slate-400 mt-1">Select the visual aesthetic for opening media files.</p>
-                                    </div>
-                                    <select 
-                                        value={globalSettings.animationStyle || 'simple'}
-                                        onChange={(e) => updateGlobalSettings({ animationStyle: e.target.value })}
-                                        className="bg-neutral-800 border border-white/10 rounded-lg px-4 py-2 focus:border-indigo-500 outline-none"
-                                    >
-                                        <option value="fancy">Fancy (Spring & Bounce)</option>
-                                        <option value="simple">Simple (Zoom & Fade)</option>
-                                        <option value="none">None (Instant Open)</option>
-                                    </select>
                                 </div>
                             </div>
 

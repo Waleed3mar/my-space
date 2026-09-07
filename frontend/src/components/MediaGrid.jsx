@@ -25,6 +25,7 @@ const EyeOffIcon = () => <svg viewBox="0 0 24 24" fill="none" className="w-5 h-5
 const SettingsIcon = () => <svg viewBox="0 0 24 24" fill="none" className="w-5 h-5" stroke="currentColor" strokeWidth="2"><path strokeLinecap="round" strokeLinejoin="round" d="M4 21v-7m0-4V3m8 18v-9m0-4V3m8 18v-5m0-4V3M1 14h6m2-6h6m2 8h6" /></svg>;
 const SearchIcon = () => <svg viewBox="0 0 24 24" fill="none" className="w-5 h-5" stroke="currentColor" strokeWidth="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>;
 const FilterIcon = () => <svg viewBox="0 0 24 24" fill="none" className="w-5 h-5" stroke="currentColor" strokeWidth="2"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>;
+const ScanIcon = () => <svg viewBox="0 0 24 24" fill="none" className="w-5 h-5" stroke="currentColor" strokeWidth="2"><path strokeLinecap="round" strokeLinejoin="round" d="M4 7V5a1 1 0 011-1h2M17 4h2a1 1 0 011 1v2M20 17v2a1 1 0 01-1 1h-2M7 20H5a1 1 0 01-1-1v-2M7 12h10M9 9h6M9 15h6" /></svg>;
 const TrashIcon = () => <svg viewBox="0 0 24 24" fill="none" className="w-4 h-4" stroke="currentColor" strokeWidth="2"><path strokeLinecap="round" strokeLinejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" /></svg>;
 const HeartIcon = () => <svg viewBox="0 0 24 24" fill="none" className="w-4 h-4" stroke="currentColor" strokeWidth="2"><path strokeLinecap="round" strokeLinejoin="round" d="M4.318 6.318a4.5 4.5 0 000 6.364L12 20.364l7.682-7.682a4.5 4.5 0 00-6.364-6.364L12 7.636l-1.318-1.318a4.5 4.5 0 00-6.364 0z"/></svg>;
 const XIcon = () => <svg viewBox="0 0 24 24" fill="none" className="w-4 h-4" stroke="currentColor" strokeWidth="2"><path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>;
@@ -395,7 +396,7 @@ const gridComponents = { List: GridList, Item: ItemWrapper, Header: GalleryTopSp
 const virtuosoComponents = { Header: GalleryTopSpacer };
 // ----------------------------------
 
-const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, enableAnimations = true, isViewerOpen = false, baseQuery = {} }) => {
+const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, onScan, enableAnimations = true, isViewerOpen = false, baseQuery = {} }) => {
   const { gallerySettings, updateGallerySettings, galleryUIState, updateGalleryUIState, globalSettings } = useSettings();
   const { 
     layoutMode, cols, gap, zoom, itemPadding, isBlurred, 
@@ -1185,12 +1186,27 @@ const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, enableAnimations = 
               onClick={() => {
                 const nextOpen = !showSearch;
                 setShowSearch(nextOpen);
-                if (nextOpen) setShowSettings(false);
+                if (nextOpen) {
+                  setShowSettings(false);
+                  setShowFilterPanel(false);
+                }
               }}
               className={`gallery-toolbar-action p-1.5 shrink-0 ${showSearch || filters.keyword ? 'is-active' : ''}`}
               title="Search"
             ><SearchIcon /></button>
-            <button onClick={() => setShowFilterPanel(true)} className={`gallery-toolbar-action p-1.5 shrink-0 ${filters.type !== 'all' || filters.domain || filters.ext || (filters.tags && filters.tags.length > 0) ? 'is-active' : ''}`} title="Advanced Filters"><FilterIcon /></button>
+            <button
+              onClick={() => {
+                const nextOpen = !showFilterPanel;
+                setShowFilterPanel(nextOpen);
+                if (nextOpen) {
+                  setShowSearch(false);
+                  setShowSettings(false);
+                }
+              }}
+              className={`gallery-toolbar-action p-1.5 shrink-0 ${showFilterPanel || filters.domain || filters.ext || filters.showHidden || (filters.tags && filters.tags.length > 0) ? 'is-active' : ''}`}
+              title="Advanced Filters"
+              aria-pressed={showFilterPanel}
+            ><FilterIcon /></button>
             <div className="w-px bg-slate-700 mx-1 my-1 h-4 hidden sm:block shrink-0" />
             <button onClick={() => updateGallerySettings({ isBlurred: !isBlurred })} className={`gallery-toolbar-action p-1.5 shrink-0 ${isBlurred ? 'is-alert' : ''}`} title="Privacy Blur">
               {isBlurred ? <EyeOffIcon /> : <EyeIcon />}
@@ -1199,11 +1215,28 @@ const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, enableAnimations = 
               onClick={() => {
                 const nextOpen = !showSettings;
                 setShowSettings(nextOpen);
-                if (nextOpen) setShowSearch(false);
+                if (nextOpen) {
+                  setShowSearch(false);
+                  setShowFilterPanel(false);
+                }
               }}
               className={`gallery-toolbar-action p-1.5 shrink-0 ${showSettings ? 'is-active' : ''}`}
               title="Display Settings"
             ><SettingsIcon /></button>
+            {onScan && (
+              <>
+                <div className="w-px bg-slate-700 mx-1 my-1 h-4 hidden sm:block shrink-0" />
+                <button
+                  type="button"
+                  onClick={onScan}
+                  className="gallery-toolbar-action p-1.5 shrink-0"
+                  title="Scan Library"
+                  aria-label="Scan Library"
+                >
+                  <ScanIcon />
+                </button>
+              </>
+            )}
           </div>
 
           {/* ZONE RIGHT: Dynamic collections and saved filter presets */}
@@ -1343,6 +1376,18 @@ const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, enableAnimations = 
                 </button>
               </div>
             </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* Secondary advanced-filter strip */}
+        <AnimatePresence initial={false}>
+          {showFilterPanel && !toolbarCollapsed && (
+            <FilterPanel
+              filters={filters}
+              setFilters={setFilters}
+              onClose={() => setShowFilterPanel(false)}
+              mediaList={mediaList}
+            />
           )}
         </AnimatePresence>
       </div>
@@ -1522,18 +1567,6 @@ const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, enableAnimations = 
         </div>,
         portalTarget
       )}
-
-      {/* Filter Panel Overlay (Moved out of resizable bar to prevent layout expanding) */}
-      <AnimatePresence>
-          {showFilterPanel && (
-              <FilterPanel 
-                  filters={filters} 
-                  setFilters={setFilters} 
-                  onClose={() => setShowFilterPanel(false)} 
-                  mediaList={mediaList} 
-              />
-          )}
-      </AnimatePresence>
 
       <ContextMenu 
           menuState={contextMenu} 
