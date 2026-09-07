@@ -16,7 +16,7 @@ const SettingsDashboard = () => {
     const [activeTab, setActiveTab] = useState('display');
     const [showMissingDimsModal, setShowMissingDimsModal] = useState(false);
     const [showRoundedAdvanced, setShowRoundedAdvanced] = useState(false);
-    const roundedUI = globalSettings.roundedUI || { enabled: false, radius: 16, overrides: { activityBar: 'inherit' } };
+    const roundedUI = globalSettings.roundedUI || { enabled: false, radius: 16, overrides: { activityBar: 'inherit', galleryToolbar: 'inherit' } };
     const [homeConfig, setHomeConfig] = useState({ 
         background: { type: 'particles', filePath: '' }, 
         sections: [],
@@ -243,6 +243,27 @@ const SettingsDashboard = () => {
                                                         overrides: {
                                                             ...(roundedUI.overrides || {}),
                                                             activityBar: e.target.value
+                                                        }
+                                                    }
+                                                })}
+                                                className="appearance-select"
+                                            >
+                                                <option value="inherit">Inherit global</option>
+                                                <option value="on">Always rounded</option>
+                                                <option value="off">Always square</option>
+                                            </select>
+                                            <div>
+                                                <strong>Gallery command bar</strong>
+                                                <p>Apply the same rounded policy to the floating Gallery controls.</p>
+                                            </div>
+                                            <select
+                                                value={roundedUI.overrides?.galleryToolbar || 'inherit'}
+                                                onChange={(e) => updateGlobalSettings({
+                                                    roundedUI: {
+                                                        ...roundedUI,
+                                                        overrides: {
+                                                            ...(roundedUI.overrides || {}),
+                                                            galleryToolbar: e.target.value
                                                         }
                                                     }
                                                 })}

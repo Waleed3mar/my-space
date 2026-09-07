@@ -6,7 +6,8 @@ const DEFAULT_ROUNDED_UI = {
     enabled: false,
     radius: 16,
     overrides: {
-        activityBar: 'inherit'
+        activityBar: 'inherit',
+        galleryToolbar: 'inherit'
     }
 };
 

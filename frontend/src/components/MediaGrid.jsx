@@ -449,7 +449,7 @@ const itemMatchesFilters = (item, filters) => {
 };
 
 const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, enableAnimations = true, isViewerOpen = false, baseQuery = {} }) => {
-  const { gallerySettings, updateGallerySettings, galleryUIState, updateGalleryUIState } = useSettings();
+  const { gallerySettings, updateGallerySettings, galleryUIState, updateGalleryUIState, globalSettings } = useSettings();
   const { 
     layoutMode, cols, gap, zoom, itemPadding, isBlurred, 
     topBarWidth,
@@ -477,6 +477,10 @@ const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, enableAnimations = 
   });
   const [showFilterPanel, setShowFilterPanel] = useState(false);
   const [showSearch, setShowSearch] = useState(false);
+  const roundedUI = globalSettings?.roundedUI || {};
+  const galleryToolbarOverride = roundedUI.overrides?.galleryToolbar || 'inherit';
+  const galleryToolbarRounded = galleryToolbarOverride === 'on' || (galleryToolbarOverride === 'inherit' && roundedUI.enabled);
+  const galleryToolbarRadius = Math.max(0, Math.min(32, Number(roundedUI.radius ?? 16) || 0));
   const [savedFilters, setSavedFilters] = useState([]);
   const [savedFiltersOffset, setSavedFiltersOffset] = useState(0);
   const SAVED_FILTERS_PAGE = 4;
@@ -1063,11 +1067,12 @@ const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, enableAnimations = 
       />
       {/* Top Bar */}
       <div 
-        className={`gallery-command-bar flex flex-col gap-2 p-2 mb-4 sticky top-0 z-30 mx-auto ${toolbarCollapsed ? 'is-collapsed' : ''}`}
+        className={`gallery-command-bar flex flex-col gap-2 p-2 z-30 ${galleryToolbarRounded ? 'gallery-command-bar--rounded' : 'gallery-command-bar--square'} ${toolbarCollapsed ? 'is-collapsed' : ''}`}
         style={{ 
             width: `${topBarWidth}px`, 
             minWidth: '320px',
-            maxWidth: '100%'
+            maxWidth: 'calc(100% - 16px)',
+            '--gallery-toolbar-radius': `${galleryToolbarRadius}px`
         }}
         onMouseUp={(e) => {
             if (e.currentTarget.style.width) {
@@ -1083,7 +1088,10 @@ const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, enableAnimations = 
           className="gallery-toolbar-collapse"
           onClick={() => {
             setToolbarCollapsed(value => !value);
-            if (!toolbarCollapsed) setShowSettings(false);
+            if (!toolbarCollapsed) {
+              setShowSettings(false);
+              setShowSearch(false);
+            }
           }}
           title={toolbarCollapsed ? 'Show Gallery Toolbar' : 'Hide Gallery Toolbar'}
           aria-label={toolbarCollapsed ? 'Show Gallery Toolbar' : 'Hide Gallery Toolbar'}
@@ -1157,26 +1165,29 @@ const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, enableAnimations = 
               </button>
             ))}
             <div className="w-px bg-slate-700 mx-1 my-1 h-4 hidden sm:block shrink-0" />
-            <AnimatePresence>
-              {showSearch && (
-                <motion.input
-                  key="sb"
-                  initial={{ width: 0, opacity: 0 }} animate={{ width: 120, opacity: 1 }} exit={{ width: 0, opacity: 0 }}
-                  type="text" placeholder="Search..."
-                  className="gallery-toolbar-search text-xs outline-none px-2"
-                  value={filters.keyword}
-                  onChange={e => setFilters(p => ({ ...p, keyword: e.target.value }))}
-                  autoFocus
-                />
-              )}
-            </AnimatePresence>
-            <button onClick={() => setShowSearch(!showSearch)} className={`gallery-toolbar-action p-1.5 shrink-0 ${showSearch || filters.keyword ? 'is-active' : ''}`} title="Search"><SearchIcon /></button>
+            <button
+              onClick={() => {
+                const nextOpen = !showSearch;
+                setShowSearch(nextOpen);
+                if (nextOpen) setShowSettings(false);
+              }}
+              className={`gallery-toolbar-action p-1.5 shrink-0 ${showSearch || filters.keyword ? 'is-active' : ''}`}
+              title="Search"
+            ><SearchIcon /></button>
             <button onClick={() => setShowFilterPanel(true)} className={`gallery-toolbar-action p-1.5 shrink-0 ${filters.type !== 'all' || filters.domain || filters.ext || (filters.tags && filters.tags.length > 0) ? 'is-active' : ''}`} title="Advanced Filters"><FilterIcon /></button>
             <div className="w-px bg-slate-700 mx-1 my-1 h-4 hidden sm:block shrink-0" />
             <button onClick={() => updateGallerySettings({ isBlurred: !isBlurred })} className={`gallery-toolbar-action p-1.5 shrink-0 ${isBlurred ? 'is-alert' : ''}`} title="Privacy Blur">
               {isBlurred ? <EyeOffIcon /> : <EyeIcon />}
             </button>
-            <button onClick={() => setShowSettings(!showSettings)} className={`gallery-toolbar-action p-1.5 shrink-0 ${showSettings ? 'is-active' : ''}`} title="Display Settings"><SettingsIcon /></button>
+            <button
+              onClick={() => {
+                const nextOpen = !showSettings;
+                setShowSettings(nextOpen);
+                if (nextOpen) setShowSearch(false);
+              }}
+              className={`gallery-toolbar-action p-1.5 shrink-0 ${showSettings ? 'is-active' : ''}`}
+              title="Display Settings"
+            ><SettingsIcon /></button>
           </div>
 
           {/* ZONE RIGHT: Saved Filter Presets Carousel */}
@@ -1207,6 +1218,46 @@ const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, enableAnimations = 
             </div>
           )}
         </div>
+
+        {/* Secondary search strip */}
+        <AnimatePresence initial={false}>
+          {showSearch && !toolbarCollapsed && (
+            <motion.div
+              initial={{ height: 0, opacity: 0 }}
+              animate={{ height: 'auto', opacity: 1 }}
+              exit={{ height: 0, opacity: 0 }}
+              transition={{ type: 'spring', stiffness: 420, damping: 34 }}
+              className="gallery-search-strip"
+            >
+              <div className="gallery-search-strip__inner">
+                <div className="gallery-search-strip__heading">
+                  <SearchIcon />
+                  <span>Search library</span>
+                </div>
+                <input
+                  type="text"
+                  placeholder="Search media by name..."
+                  className="gallery-search-strip__input"
+                  value={filters.keyword}
+                  onChange={e => setFilters(p => ({ ...p, keyword: e.target.value }))}
+                  autoFocus
+                />
+                {filters.keyword && (
+                  <button
+                    type="button"
+                    className="gallery-search-strip__clear"
+                    onClick={() => setFilters(p => ({ ...p, keyword: '' }))}
+                  >
+                    Clear
+                  </button>
+                )}
+                <button type="button" onClick={() => setShowSearch(false)} className="gallery-toolbar-action gallery-search-strip__close p-1.5" title="Close search">
+                  <XIcon />
+                </button>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
 
         {/* Secondary display strip */}
         <AnimatePresence initial={false}>
