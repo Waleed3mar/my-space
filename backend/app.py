@@ -1696,24 +1696,32 @@ class SaveFilterRequest(BaseModel):
     name: str
     filter_data: dict
 
+FILTER_KIND_PROFILE = "filter"
+FILTER_KIND_SMART_COLLECTION = "smart_collection"
+
+def _decode_filter_data(raw_value):
+    try:
+        value = json.loads(raw_value or "{}")
+        return value if isinstance(value, dict) else {}
+    except (TypeError, json.JSONDecodeError):
+        return {}
+
+def _saved_filter_payload(row):
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "filter_data": _decode_filter_data(row["filter_data"]),
+        "created_at": row["created_at"],
+    }
+
 @app.get("/api/filters")
 def get_saved_filters():
     conn = get_db_connection()
-    cursor = conn.execute("SELECT id, name, filter_data, created_at FROM saved_filters ORDER BY name ASC")
-    filters = []
-    for row in cursor.fetchall():
-        try:
-            filter_data = json.loads(row["filter_data"] or "{}")
-            if not isinstance(filter_data, dict):
-                filter_data = {}
-        except (TypeError, json.JSONDecodeError):
-            filter_data = {}
-        filters.append({
-            "id": row["id"],
-            "name": row["name"],
-            "filter_data": filter_data,
-            "created_at": row["created_at"]
-        })
+    cursor = conn.execute(
+        "SELECT id, name, filter_data, created_at FROM saved_filters WHERE kind = ? ORDER BY name ASC",
+        (FILTER_KIND_PROFILE,),
+    )
+    filters = [_saved_filter_payload(row) for row in cursor.fetchall()]
     conn.close()
     return {"filters": filters}
 
@@ -1724,10 +1732,20 @@ def save_filter(req: SaveFilterRequest):
         name = req.name.strip()
         if not name:
             raise HTTPException(status_code=400, detail="Filter name cannot be empty")
-        conn.execute("INSERT INTO saved_filters (name, filter_data) VALUES (?, ?)", (name, json.dumps(req.filter_data)))
-        conn.commit()
-    except sqlite3.IntegrityError:
-        conn.execute("UPDATE saved_filters SET filter_data = ? WHERE name = ?", (json.dumps(req.filter_data), name))
+
+        existing = conn.execute("SELECT id, kind FROM saved_filters WHERE name = ?", (name,)).fetchone()
+        if existing and existing["kind"] != FILTER_KIND_PROFILE:
+            raise HTTPException(status_code=409, detail="Name is already used by a smart collection")
+        if existing:
+            conn.execute(
+                "UPDATE saved_filters SET filter_data = ? WHERE id = ?",
+                (json.dumps(req.filter_data), existing["id"]),
+            )
+        else:
+            conn.execute(
+                "INSERT INTO saved_filters (name, filter_data, kind) VALUES (?, ?, ?)",
+                (name, json.dumps(req.filter_data), FILTER_KIND_PROFILE),
+            )
         conn.commit()
     finally:
         conn.close()
@@ -1736,10 +1754,115 @@ def save_filter(req: SaveFilterRequest):
 @app.delete("/api/filters/{filter_id}")
 def delete_filter(filter_id: int):
     conn = get_db_connection()
-    conn.execute("DELETE FROM saved_filters WHERE id = ?", (filter_id,))
+    conn.execute(
+        "DELETE FROM saved_filters WHERE id = ? AND kind = ?",
+        (filter_id, FILTER_KIND_PROFILE),
+    )
     conn.commit()
     conn.close()
     return {"message": "Filter deleted"}
+
+class SmartCollectionRequest(BaseModel):
+    name: str
+    filter_data: dict
+
+class SmartCollectionUpdateRequest(BaseModel):
+    name: Optional[str] = None
+    filter_data: Optional[dict] = None
+
+@app.get("/api/smart-collections")
+def get_smart_collections():
+    conn = get_db_connection()
+    cursor = conn.execute(
+        "SELECT id, name, filter_data, created_at FROM saved_filters WHERE kind = ? ORDER BY name ASC",
+        (FILTER_KIND_SMART_COLLECTION,),
+    )
+    collections = [_saved_filter_payload(row) for row in cursor.fetchall()]
+    conn.close()
+    return {"collections": collections}
+
+@app.post("/api/smart-collections")
+def save_smart_collection(req: SmartCollectionRequest):
+    conn = get_db_connection()
+    try:
+        name = req.name.strip()
+        if not name:
+            raise HTTPException(status_code=400, detail="Smart collection name cannot be empty")
+
+        existing = conn.execute("SELECT id, kind FROM saved_filters WHERE name = ?", (name,)).fetchone()
+        if existing and existing["kind"] != FILTER_KIND_SMART_COLLECTION:
+            raise HTTPException(status_code=409, detail="Name is already used by a saved filter")
+        if existing:
+            collection_id = existing["id"]
+            conn.execute(
+                "UPDATE saved_filters SET filter_data = ? WHERE id = ?",
+                (json.dumps(req.filter_data), collection_id),
+            )
+        else:
+            cursor = conn.execute(
+                "INSERT INTO saved_filters (name, filter_data, kind) VALUES (?, ?, ?)",
+                (name, json.dumps(req.filter_data), FILTER_KIND_SMART_COLLECTION),
+            )
+            collection_id = cursor.lastrowid
+        conn.commit()
+        return {"message": "Smart collection saved", "id": collection_id, "name": name}
+    finally:
+        conn.close()
+
+@app.put("/api/smart-collections/{collection_id}")
+def update_smart_collection(collection_id: int, req: SmartCollectionUpdateRequest):
+    conn = get_db_connection()
+    try:
+        existing = conn.execute(
+            "SELECT id, name FROM saved_filters WHERE id = ? AND kind = ?",
+            (collection_id, FILTER_KIND_SMART_COLLECTION),
+        ).fetchone()
+        if not existing:
+            raise HTTPException(status_code=404, detail="Smart collection not found")
+
+        assignments = []
+        values = []
+        if req.name is not None:
+            name = req.name.strip()
+            if not name:
+                raise HTTPException(status_code=400, detail="Smart collection name cannot be empty")
+            assignments.append("name = ?")
+            values.append(name)
+        if req.filter_data is not None:
+            assignments.append("filter_data = ?")
+            values.append(json.dumps(req.filter_data))
+
+        if assignments:
+            values.append(collection_id)
+            try:
+                conn.execute(f"UPDATE saved_filters SET {', '.join(assignments)} WHERE id = ?", values)
+                conn.commit()
+            except sqlite3.IntegrityError as exc:
+                conn.rollback()
+                raise HTTPException(status_code=409, detail="Name is already in use") from exc
+
+        row = conn.execute(
+            "SELECT id, name, filter_data, created_at FROM saved_filters WHERE id = ?",
+            (collection_id,),
+        ).fetchone()
+        return _saved_filter_payload(row)
+    finally:
+        conn.close()
+
+@app.delete("/api/smart-collections/{collection_id}")
+def delete_smart_collection(collection_id: int):
+    conn = get_db_connection()
+    try:
+        cursor = conn.execute(
+            "DELETE FROM saved_filters WHERE id = ? AND kind = ?",
+            (collection_id, FILTER_KIND_SMART_COLLECTION),
+        )
+        if cursor.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Smart collection not found")
+        conn.commit()
+        return {"message": "Smart collection deleted"}
+    finally:
+        conn.close()
 
 # --- Video Markers Endpoints ---
 

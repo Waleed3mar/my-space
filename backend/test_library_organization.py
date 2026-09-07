@@ -65,6 +65,7 @@ class LibraryOrganizationTests(unittest.TestCase):
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 name TEXT UNIQUE,
                 filter_data TEXT,
+                kind TEXT NOT NULL DEFAULT 'filter',
                 created_at TEXT DEFAULT CURRENT_TIMESTAMP
             );
             """
@@ -295,6 +296,83 @@ class LibraryOrganizationTests(unittest.TestCase):
         with self.assertRaises(HTTPException) as ctx:
             backend_app.save_filter(backend_app.SaveFilterRequest(name="   ", filter_data={"type": "image"}))
         self.assertEqual(ctx.exception.status_code, 400)
+
+    def test_smart_collection_crud_is_dynamic_definition_only(self):
+        conn = self.connection_factory()
+        conn.execute("INSERT INTO albums (id, name) VALUES (70, 'Static Album')")
+        conn.execute(
+            "INSERT INTO media_assets (id, file_path, file_type, file_name, album_id) VALUES (1, 'one.jpg', 'image', 'one.jpg', 70)"
+        )
+        conn.commit()
+        conn.close()
+
+        created = backend_app.save_smart_collection(
+            backend_app.SmartCollectionRequest(
+                name="Images from Example",
+                filter_data={"type": "image", "domain": "example.com"},
+            )
+        )
+        collection_id = created["id"]
+
+        collections = backend_app.get_smart_collections()["collections"]
+        self.assertEqual(len(collections), 1)
+        self.assertEqual(collections[0]["name"], "Images from Example")
+        self.assertEqual(collections[0]["filter_data"]["domain"], "example.com")
+
+        updated = backend_app.update_smart_collection(
+            collection_id,
+            backend_app.SmartCollectionUpdateRequest(filter_data={"type": "image", "tags": ["Favorite"]}),
+        )
+        self.assertEqual(updated["filter_data"]["tags"], ["Favorite"])
+
+        conn = self.connection_factory()
+        media = conn.execute("SELECT album_id FROM media_assets WHERE id = 1").fetchone()
+        album = conn.execute("SELECT name FROM albums WHERE id = 70").fetchone()
+        conn.close()
+        self.assertEqual(media["album_id"], 70)
+        self.assertEqual(album["name"], "Static Album")
+
+        backend_app.delete_smart_collection(collection_id)
+        self.assertEqual(backend_app.get_smart_collections()["collections"], [])
+
+    def test_saved_filters_and_smart_collections_have_separate_surfaces(self):
+        backend_app.save_filter(
+            backend_app.SaveFilterRequest(name="Profile", filter_data={"type": "video"})
+        )
+        backend_app.save_smart_collection(
+            backend_app.SmartCollectionRequest(name="Collection", filter_data={"type": "image"})
+        )
+
+        self.assertEqual([item["name"] for item in backend_app.get_saved_filters()["filters"]], ["Profile"])
+        self.assertEqual([item["name"] for item in backend_app.get_smart_collections()["collections"]], ["Collection"])
+
+    def test_smart_collection_rejects_blank_name_and_cross_kind_name_collision(self):
+        with self.assertRaises(HTTPException) as ctx:
+            backend_app.save_smart_collection(
+                backend_app.SmartCollectionRequest(name="   ", filter_data={"type": "image"})
+            )
+        self.assertEqual(ctx.exception.status_code, 400)
+
+        backend_app.save_filter(
+            backend_app.SaveFilterRequest(name="Shared Name", filter_data={"type": "video"})
+        )
+        with self.assertRaises(HTTPException) as ctx:
+            backend_app.save_smart_collection(
+                backend_app.SmartCollectionRequest(name="Shared Name", filter_data={"type": "image"})
+            )
+        self.assertEqual(ctx.exception.status_code, 409)
+
+    def test_malformed_smart_collection_definition_is_safe_to_load(self):
+        conn = self.connection_factory()
+        conn.execute(
+            "INSERT INTO saved_filters (name, filter_data, kind) VALUES (?, ?, ?)",
+            ("Broken Smart Collection", "not-json", backend_app.FILTER_KIND_SMART_COLLECTION),
+        )
+        conn.commit()
+        conn.close()
+
+        result = backend_app.get_smart_collections()
+        self.assertEqual(result["collections"][0]["filter_data"], {})
 
     def test_bulk_delete_rejects_empty_ids(self):
         with self.assertRaises(HTTPException) as ctx:

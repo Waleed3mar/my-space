@@ -158,6 +158,7 @@ def init_db():
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             name TEXT UNIQUE,
             filter_data TEXT,
+            kind TEXT NOT NULL DEFAULT 'filter',
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
     ''')
@@ -296,6 +297,11 @@ def init_db():
         cursor.execute('ALTER TABLE media_assets ADD COLUMN is_hidden BOOLEAN DEFAULT 0')
     except sqlite3.OperationalError:
         pass
+
+    cursor.execute("PRAGMA table_info(saved_filters)")
+    saved_filter_columns = {row[1] for row in cursor.fetchall()}
+    if 'kind' not in saved_filter_columns:
+        cursor.execute("ALTER TABLE saved_filters ADD COLUMN kind TEXT NOT NULL DEFAULT 'filter'")
 
     # FAV/HIDDEN used to be represented as ordinary taxonomy tags. Promote
     # those relationships once the dedicated columns are guaranteed to exist.

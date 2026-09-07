@@ -15,6 +15,7 @@ import { MediaSelectorModal } from './MediaSelectorModal';
 import { API_BASE } from '../config';
 import { GalleryPerformanceMeter } from './GalleryPerformanceMeter';
 import { confirmActivity, notifyActivity, toggleActivityDrawer } from '../lib/activityCenter';
+import { filtersEqual, itemMatchesFilters, normalizeFilters } from '../utils/mediaFilters';
 // SVG Icons
 const GridIcon = () => <svg viewBox="0 0 24 24" fill="none" className="w-5 h-5" stroke="currentColor" strokeWidth="2"><rect x="3" y="3" width="7" height="7" rx="1" /><rect x="14" y="3" width="7" height="7" rx="1" /><rect x="14" y="14" width="7" height="7" rx="1" /><rect x="3" y="14" width="7" height="7" rx="1" /></svg>;
 const ListIcon = () => <svg viewBox="0 0 24 24" fill="none" className="w-5 h-5" stroke="currentColor" strokeWidth="2"><line x1="8" y1="6" x2="21" y2="6" /><line x1="8" y1="12" x2="21" y2="12" /><line x1="8" y1="18" x2="21" y2="18" /><line x1="3" y1="6" x2="3.01" y2="6" /><line x1="3" y1="12" x2="3.01" y2="12" /><line x1="3" y1="18" x2="3.01" y2="18" /></svg>;
@@ -394,65 +395,6 @@ const gridComponents = { List: GridList, Item: ItemWrapper, Header: GalleryTopSp
 const virtuosoComponents = { Header: GalleryTopSpacer };
 // ----------------------------------
 
-const DEFAULT_FILTERS = { type: 'all', keyword: '', tags: [], domain: '', ext: '', showHidden: false };
-
-const normalizeFilters = (value) => {
-    const next = value && typeof value === 'object' ? value : {};
-    return {
-        ...DEFAULT_FILTERS,
-        ...next,
-        tags: Array.isArray(next.tags) ? next.tags : [],
-        showHidden: Boolean(next.showHidden),
-    };
-};
-
-const itemMatchesFilters = (item, filters) => {
-    if (filters.type === 'video' && item.file_type !== 'video') return false;
-    if (filters.type === 'image' && item.file_type !== 'image') return false;
-    if (filters.type === 'animated' && (!item.file_name || !item.file_name.toLowerCase().endsWith('.gif'))) return false;
-    
-    if (filters.keyword && filters.keyword.trim().length >= 3) {
-        const kw = filters.keyword.toLowerCase();
-        
-        // Handle tags: can be JSON string from DB or pre-parsed Array
-        let tagsArr = [];
-        try {
-            tagsArr = Array.isArray(item.tags) ? item.tags : JSON.parse(item.tags || '[]');
-        } catch { tagsArr = []; }
-        
-        const matchedName = item.file_name && item.file_name.toLowerCase().includes(kw);
-        const matchedPath = item.file_path && item.file_path.toLowerCase().includes(kw);
-        const matchedDomain = item.source_domain && item.source_domain.toLowerCase().includes(kw);
-        const matchedTags = tagsArr.some(t => String(t).toLowerCase().includes(kw));
-
-        if (!matchedName && !matchedPath && !matchedDomain && !matchedTags) return false;
-    }
-    
-    if (filters.domain && item.source_domain !== filters.domain) return false;
-    
-    if (filters.ext) {
-        const extClean = filters.ext.toLowerCase().replace('.', '');
-        const itemExt = (item.file_name || '').split('.').pop().toLowerCase();
-        if (itemExt !== extClean) return false;
-    }
-    
-    let itemTags = [];
-    try { 
-        itemTags = Array.isArray(item.tags) ? item.tags : JSON.parse(item.tags || '[]'); 
-    } catch { itemTags = []; }
-
-    if (filters.tags.length > 0) {
-        const hasAllTags = filters.tags.every(t => itemTags.includes(t));
-        if (!hasAllTags) return false;
-    }
-
-    if (filters.showHidden === false) {
-        if (item.is_hidden) return false;
-    }
-
-    return true;
-};
-
 const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, enableAnimations = true, isViewerOpen = false, baseQuery = {} }) => {
   const { gallerySettings, updateGallerySettings, galleryUIState, updateGalleryUIState, globalSettings } = useSettings();
   const { 
@@ -493,6 +435,9 @@ const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, enableAnimations = 
   const [savedFilters, setSavedFilters] = useState([]);
   const [savedFiltersOffset, setSavedFiltersOffset] = useState(0);
   const SAVED_FILTERS_PAGE = 4;
+  const [smartCollections, setSmartCollections] = useState([]);
+  const [smartCollectionsOffset, setSmartCollectionsOffset] = useState(0);
+  const SMART_COLLECTIONS_PAGE = 3;
   
   // Load saved filter presets from backend
   useEffect(() => {
@@ -506,6 +451,23 @@ const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, enableAnimations = 
       window.addEventListener('filters-updated', refresh);
       return () => window.removeEventListener('filters-updated', refresh);
   }, []);
+
+  useEffect(() => {
+      const refresh = () => fetch(`${API_BASE}/api/smart-collections`).then(r => r.json()).then(data => {
+          if (data.collections) setSmartCollections(data.collections);
+      }).catch(() => {});
+      refresh();
+      window.addEventListener('smart-collections-updated', refresh);
+      return () => window.removeEventListener('smart-collections-updated', refresh);
+  }, []);
+
+  const smartCollectionCounts = useMemo(() => {
+      const counts = new Map();
+      smartCollections.forEach(collection => {
+          counts.set(collection.id, mediaList.filter(item => itemMatchesFilters(item, collection.filter_data)).length);
+      });
+      return counts;
+  }, [smartCollections, mediaList]);
   
   // Selection States
   const [selectionMode, setSelectionMode] = useState(false);
@@ -1244,7 +1206,35 @@ const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, enableAnimations = 
             ><SettingsIcon /></button>
           </div>
 
-          {/* ZONE RIGHT: Saved Filter Presets Carousel */}
+          {/* ZONE RIGHT: Dynamic collections and saved filter presets */}
+          {smartCollections.length > 0 && (
+            <div className="gallery-toolbar-zone gallery-smart-collections flex items-center justify-center gap-1 p-1 flex-shrink-0 w-full md:w-auto">
+              <div className="flex gap-1 overflow-x-auto hide-scrollbar max-w-full">
+                {smartCollections.slice(smartCollectionsOffset, smartCollectionsOffset + SMART_COLLECTIONS_PAGE).map(collection => (
+                  <button
+                    key={collection.id}
+                    onClick={() => setFilters(collection.filter_data)}
+                    className={`gallery-smart-collection px-2 py-1 text-[10px] font-bold tracking-wider max-w-[120px] ${filtersEqual(filters, collection.filter_data) ? 'is-active' : ''}`}
+                    title={`${collection.name} · ${smartCollectionCounts.get(collection.id) || 0} matching items`}
+                  >
+                    <span className="gallery-smart-collection__mark">◆</span>
+                    <span className="truncate">{collection.name}</span>
+                    <span className="gallery-smart-collection__count">{smartCollectionCounts.get(collection.id) || 0}</span>
+                  </button>
+                ))}
+              </div>
+              {smartCollections.length > SMART_COLLECTIONS_PAGE && (
+                <div className="hidden sm:flex flex-col gap-0.5 ml-0.5">
+                  <button onClick={() => setSmartCollectionsOffset(o => Math.max(0, o - SMART_COLLECTIONS_PAGE))} disabled={smartCollectionsOffset === 0} className="gallery-toolbar-action p-0.5 disabled:opacity-30 shrink-0" title="Previous smart collections">
+                    <svg viewBox="0 0 24 24" fill="none" className="w-3 h-3" stroke="currentColor" strokeWidth="2.5"><polyline points="18 15 12 9 6 15" /></svg>
+                  </button>
+                  <button onClick={() => setSmartCollectionsOffset(o => Math.min(Math.max(0, smartCollections.length - SMART_COLLECTIONS_PAGE), o + SMART_COLLECTIONS_PAGE))} disabled={smartCollectionsOffset + SMART_COLLECTIONS_PAGE >= smartCollections.length} className="gallery-toolbar-action p-0.5 disabled:opacity-30 shrink-0" title="Next smart collections">
+                    <svg viewBox="0 0 24 24" fill="none" className="w-3 h-3" stroke="currentColor" strokeWidth="2.5"><polyline points="6 9 12 15 18 9" /></svg>
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
           {savedFilters.length > 0 && (
             <div className="gallery-toolbar-zone flex items-center justify-center gap-1 p-1 flex-shrink-0 w-full md:w-auto">
               <div className="flex gap-1 overflow-x-auto hide-scrollbar max-w-full">

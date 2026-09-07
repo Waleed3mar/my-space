@@ -1,11 +1,15 @@
 import { useMemo, useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { API_BASE } from '../config';
+import { notifyActivity } from '../lib/activityCenter';
+import { DEFAULT_FILTERS, itemMatchesFilters, normalizeFilters } from '../utils/mediaFilters';
 
 const FilterIcon = () => <svg viewBox="0 0 24 24" fill="none" className="w-5 h-5 pr-1" stroke="currentColor" strokeWidth="2"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3" /></svg>;
 const CloseIcon = () => <svg viewBox="0 0 24 24" fill="none" className="w-5 h-5" stroke="currentColor" strokeWidth="2"><line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" /></svg>;
 const SaveIcon = () => <svg viewBox="0 0 24 24" fill="none" className="w-4 h-4" stroke="currentColor" strokeWidth="2"><path d="M19 21H5a2 2 0 01-2-2V5a2 2 0 012-2h11l5 5v11a2 2 0 01-2 2z"></path><polyline points="17 21 17 13 7 13 7 21"></polyline><polyline points="7 3 7 8 15 8"></polyline></svg>;
 const TrashIcon = () => <svg viewBox="0 0 24 24" fill="none" className="w-4 h-4" stroke="currentColor" strokeWidth="2"><path d="M3 6h18M19 6v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6m3 0V4a2 2 0 012-2h4a2 2 0 012 2v2"></path></svg>;
+const CollectionIcon = () => <svg viewBox="0 0 24 24" fill="none" className="w-4 h-4" stroke="currentColor" strokeWidth="2"><path d="M4 7h5l2 2h9v9a2 2 0 01-2 2H6a2 2 0 01-2-2V7z"/><path d="M8 4h4l2 2h6"/></svg>;
+const RefreshIcon = () => <svg viewBox="0 0 24 24" fill="none" className="w-4 h-4" stroke="currentColor" strokeWidth="2"><path d="M20 11a8 8 0 10-2.34 5.66"/><polyline points="20 4 20 11 13 11"/></svg>;
 
 export default function FilterPanel({ filters, setFilters, onClose, mediaList }) {
     
@@ -13,12 +17,86 @@ export default function FilterPanel({ filters, setFilters, onClose, mediaList })
     const [savedFilters, setSavedFilters] = useState([]);
     const [isSavingFilter, setIsSavingFilter] = useState(false);
     const [newFilterName, setNewFilterName] = useState('');
+    const [smartCollections, setSmartCollections] = useState([]);
+    const [isSavingSmartCollection, setIsSavingSmartCollection] = useState(false);
+    const [newSmartCollectionName, setNewSmartCollectionName] = useState('');
 
     useEffect(() => {
         fetch(`${API_BASE}/api/filters`).then(r=>r.json()).then(data=>{
             if (data.filters) setSavedFilters(data.filters);
         }).catch(()=>{});
     }, []);
+
+    const refreshSmartCollections = async () => {
+        const res = await fetch(`${API_BASE}/api/smart-collections`);
+        if (!res.ok) throw new Error(`Smart collections refresh failed: HTTP ${res.status}`);
+        const data = await res.json();
+        if (data.collections) setSmartCollections(data.collections);
+    };
+
+    useEffect(() => {
+        refreshSmartCollections().catch(() => {});
+    }, []);
+
+    const smartCollectionCounts = useMemo(() => {
+        const counts = new Map();
+        smartCollections.forEach(collection => {
+            const definition = normalizeFilters(collection.filter_data);
+            counts.set(collection.id, mediaList.filter(item => itemMatchesFilters(item, definition)).length);
+        });
+        return counts;
+    }, [smartCollections, mediaList]);
+
+    const saveCurrentSmartCollection = async () => {
+        const name = newSmartCollectionName.trim();
+        if (!name) return;
+        try {
+            const res = await fetch(`${API_BASE}/api/smart-collections`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ name, filter_data: normalizeFilters(filters) })
+            });
+            if (!res.ok) throw new Error(`Smart collection save failed: HTTP ${res.status}`);
+            await refreshSmartCollections();
+            setNewSmartCollectionName('');
+            setIsSavingSmartCollection(false);
+            window.dispatchEvent(new Event('smart-collections-updated'));
+            notifyActivity({ level: 'success', source: 'Gallery', title: 'Smart collection saved', message: name });
+        } catch (error) {
+            console.error(error);
+            notifyActivity({ level: 'error', source: 'Gallery', title: 'Smart collection save failed', message: error.message });
+        }
+    };
+
+    const updateSmartCollectionDefinition = async (collection) => {
+        try {
+            const res = await fetch(`${API_BASE}/api/smart-collections/${collection.id}`, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ filter_data: normalizeFilters(filters) })
+            });
+            if (!res.ok) throw new Error(`Smart collection update failed: HTTP ${res.status}`);
+            await refreshSmartCollections();
+            window.dispatchEvent(new Event('smart-collections-updated'));
+            notifyActivity({ level: 'success', source: 'Gallery', title: 'Smart collection updated', message: collection.name });
+        } catch (error) {
+            console.error(error);
+            notifyActivity({ level: 'error', source: 'Gallery', title: 'Smart collection update failed', message: error.message });
+        }
+    };
+
+    const deleteSmartCollection = async (id) => {
+        try {
+            const res = await fetch(`${API_BASE}/api/smart-collections/${id}`, { method: 'DELETE' });
+            if (!res.ok) throw new Error(`Smart collection delete failed: HTTP ${res.status}`);
+            setSmartCollections(prev => prev.filter(collection => collection.id !== id));
+            window.dispatchEvent(new Event('smart-collections-updated'));
+            notifyActivity({ level: 'success', source: 'Gallery', title: 'Smart collection deleted', message: 'The dynamic collection definition was removed.' });
+        } catch (error) {
+            console.error(error);
+            notifyActivity({ level: 'error', source: 'Gallery', title: 'Smart collection delete failed', message: error.message });
+        }
+    };
 
     const saveCurrentFilter = async () => {
         if (!newFilterName.trim()) return;
@@ -190,6 +268,76 @@ export default function FilterPanel({ filters, setFilters, onClose, mediaList })
                         </label>
                     </div>
 
+                    {/* Smart Collections */}
+                    <div className="filter-smart-section border-t pt-4 mt-6">
+                        <div className="flex justify-between items-center mb-3">
+                            <div>
+                                <label className="filter-smart-section__label">Smart Collections</label>
+                                <p className="filter-smart-section__hint">Dynamic albums that always follow their filter rules.</p>
+                            </div>
+                            <button
+                                onClick={() => setIsSavingSmartCollection(!isSavingSmartCollection)}
+                                className="filter-smart-section__create"
+                            >
+                                <CollectionIcon /> Create
+                            </button>
+                        </div>
+
+                        <AnimatePresence>
+                            {isSavingSmartCollection && (
+                                <motion.div
+                                    initial={{ height: 0, opacity: 0 }}
+                                    animate={{ height: 'auto', opacity: 1 }}
+                                    exit={{ height: 0, opacity: 0 }}
+                                    className="mb-3 flex gap-2 overflow-hidden"
+                                >
+                                    <input
+                                        type="text"
+                                        placeholder="Collection name..."
+                                        value={newSmartCollectionName}
+                                        onChange={e => setNewSmartCollectionName(e.target.value)}
+                                        onKeyDown={e => { if (e.key === 'Enter') saveCurrentSmartCollection(); }}
+                                        className="filter-smart-section__input flex-1 p-2 text-sm outline-none"
+                                    />
+                                    <button onClick={saveCurrentSmartCollection} className="filter-smart-section__confirm px-3 py-1 text-sm font-medium">Save</button>
+                                </motion.div>
+                            )}
+                        </AnimatePresence>
+
+                        <div className="space-y-2 max-h-48 overflow-y-auto custom-scrollbar pr-1">
+                            {smartCollections.length === 0 && <p className="filter-smart-section__empty">No smart collections yet.</p>}
+                            {smartCollections.map(collection => (
+                                <div key={collection.id} className="filter-smart-card group">
+                                    <button
+                                        onClick={() => { setFilters(normalizeFilters(collection.filter_data)); onClose(); }}
+                                        className="filter-smart-card__open min-w-0 flex-1 text-left"
+                                        title={`Open ${collection.name}`}
+                                    >
+                                        <span className="filter-smart-card__icon"><CollectionIcon /></span>
+                                        <span className="min-w-0">
+                                            <strong className="filter-smart-card__name">{collection.name}</strong>
+                                            <small className="filter-smart-card__count">{smartCollectionCounts.get(collection.id) || 0} matching items</small>
+                                        </span>
+                                    </button>
+                                    <button
+                                        onClick={() => updateSmartCollectionDefinition(collection)}
+                                        className="filter-smart-card__action"
+                                        title="Replace this collection definition with the current filters"
+                                    >
+                                        <RefreshIcon />
+                                    </button>
+                                    <button
+                                        onClick={() => deleteSmartCollection(collection.id)}
+                                        className="filter-smart-card__action filter-smart-card__action--danger"
+                                        title="Delete smart collection"
+                                    >
+                                        <TrashIcon />
+                                    </button>
+                                </div>
+                            ))}
+                        </div>
+                    </div>
+
                     {/* Saved Filters Module */}
                     <div className="border-t border-slate-700/50 pt-4 mt-6">
                         <div className="flex justify-between items-center mb-3">
@@ -247,7 +395,7 @@ export default function FilterPanel({ filters, setFilters, onClose, mediaList })
                     </div>
 
                     <button 
-                        onClick={() => setFilters({ type: 'all', keyword: '', tags: [], domain: '', ext: '', showHidden: false })}
+                        onClick={() => setFilters(DEFAULT_FILTERS)}
                         className="w-full py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-600 rounded-lg text-sm font-bold transition shadow-lg mt-4"
                     >
                         Clear All Filters
