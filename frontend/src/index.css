@@ -226,17 +226,6 @@ body {
   transition: transform var(--ui-motion-standard) var(--ui-ease), min-height var(--ui-motion-standard) var(--ui-ease), opacity var(--ui-motion-fast) var(--ui-ease), color var(--ui-motion-fast) var(--ui-ease), background var(--ui-motion-standard) var(--ui-ease), border-color var(--ui-motion-fast) var(--ui-ease), box-shadow var(--ui-motion-standard) var(--ui-ease);
 }
 
-.app-nav-bookmark::after {
-  content: '';
-  position: absolute;
-  left: 22%;
-  right: 22%;
-  bottom: 3px;
-  height: 1px;
-  border-radius: var(--ui-radius-pill);
-  background: color-mix(in srgb, white 42%, var(--nav-tab-color));
-  opacity: .42;
-}
 
 .app-nav-bookmark:hover {
   color: white;
