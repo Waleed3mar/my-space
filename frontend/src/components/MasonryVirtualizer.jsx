@@ -5,7 +5,7 @@ import React, { useState, useMemo, useEffect, useRef } from 'react';
  * By strictly rendering ONLY the DOM nodes within the viewport buffer, this achieves
  * 60fps scrolling even with >100,000 items in the data array.
  */
-export const MasonryVirtualizer = ({ items, cols, gap, renderItem, OVERSCAN = 240 }) => {
+export const MasonryVirtualizer = ({ items, cols, gap, renderItem, topInset = 0, OVERSCAN = 240 }) => {
     // Container references
     const containerRef = useRef(null);
     const scrollRef = useRef(null);
@@ -74,7 +74,7 @@ export const MasonryVirtualizer = ({ items, cols, gap, renderItem, OVERSCAN = 24
         const colWidth = (containerWidth - (gap * (cols - 1))) / cols;
 
         // Keep track of the current height and positioned items in each column.
-        const colHeights = Array(cols).fill(0);
+        const colHeights = Array(cols).fill(topInset);
         const columns = Array.from({ length: cols }, () => []);
         
         items.forEach((item, index) => {
@@ -123,7 +123,7 @@ export const MasonryVirtualizer = ({ items, cols, gap, renderItem, OVERSCAN = 24
              itemColumns: columns,
              totalHeight: Math.max(...colHeights)
         };
-    }, [items, cols, gap, containerWidth]);
+    }, [items, cols, gap, containerWidth, topInset]);
 
     // 4. Windowing Strategy (Viewport Culling)
     const visibleItems = useMemo(() => {

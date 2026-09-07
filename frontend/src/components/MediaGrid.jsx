@@ -373,6 +373,9 @@ const GridList = forwardRef(({ style, children, context, ...props }, ref) => (
     <div ref={ref} style={{ ...style, display: 'grid', gridTemplateColumns: `repeat(${context.cols}, minmax(0, 1fr))`, gap: `${context.gap}px`, padding: context.gap }} {...props}>{children}</div>
 ));
 
+const GALLERY_TOP_CLEARANCE = 72;
+const GalleryTopSpacer = () => <div aria-hidden="true" style={{ height: `${GALLERY_TOP_CLEARANCE}px` }} />;
+
 const GroupedGridList = forwardRef(({ style, children, context, ...props }, ref) => {
     if (context.layoutMode === 'grid') {
         return <div ref={ref} style={{ ...style, display: 'grid', gridTemplateColumns: `repeat(${context.cols}, minmax(0, 1fr))`, gap: `${context.gap}px`, padding: context.gap, paddingTop: 4 }} {...props}>{children}</div>;
@@ -386,7 +389,9 @@ const GroupList = forwardRef(({ style, children, context, ...props }, ref) => (
 
 const ItemWrapper = forwardRef(({ children, ...props }, ref) => <div ref={ref} {...props} style={{ margin: 0 }}>{children}</div>);
 
-const gridComponents = { List: GridList, Item: ItemWrapper };
+const gridComponents = { List: GridList, Item: ItemWrapper, Header: GalleryTopSpacer };
+
+const virtuosoComponents = { Header: GalleryTopSpacer };
 // ----------------------------------
 
 const DEFAULT_FILTERS = { type: 'all', keyword: '', tags: [], domain: '', ext: '', showHidden: false };
@@ -471,6 +476,10 @@ const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, enableAnimations = 
   
   const [showSettings, setShowSettings] = useState(false);
   const [toolbarCollapsed, setToolbarCollapsed] = useState(false);
+
+  const [toolbarAutoMinimized, setToolbarAutoMinimized] = useState(false);
+  const [toolbarHovered, setToolbarHovered] = useState(false);
+  const lastGalleryScrollTopRef = useRef(0);
   const [performanceRecording, setPerformanceRecording] = useState({
     name: `${filters.type === 'image' ? 'images' : filters.type === 'video' ? 'videos' : filters.type === 'animated' ? 'gifs' : 'all'}-${layoutMode}`,
     revision: 0,
@@ -530,6 +539,45 @@ const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, enableAnimations = 
     observer.observe(document.body, { childList: true, subtree: true });
     return () => observer.disconnect();
   }, [portalTarget]);
+
+
+  useEffect(() => {
+    if (showSearch || showSettings) setToolbarAutoMinimized(false);
+  }, [showSearch, showSettings]);
+
+  useEffect(() => {
+    lastGalleryScrollTopRef.current = 0;
+    setToolbarAutoMinimized(false);
+  }, [layoutMode, groupMode, filters.type]);
+
+  const handleGalleryScrollCapture = useCallback((event) => {
+    const scroller = event.target;
+    if (!scroller || typeof scroller.scrollTop !== 'number') return;
+    if (scroller.scrollHeight <= scroller.clientHeight + 2) return;
+
+    const nextScrollTop = Math.max(0, scroller.scrollTop);
+    const previousScrollTop = lastGalleryScrollTopRef.current;
+    const delta = nextScrollTop - previousScrollTop;
+    lastGalleryScrollTopRef.current = nextScrollTop;
+
+    if (nextScrollTop <= 20 || delta <= -6) {
+      setToolbarAutoMinimized(false);
+      return;
+    }
+
+    if (
+      delta >= 6 &&
+      nextScrollTop > 56 &&
+      !toolbarHovered &&
+      !toolbarCollapsed &&
+      !showSearch &&
+      !showSettings
+    ) {
+      setToolbarAutoMinimized(true);
+    }
+  }, [toolbarHovered, toolbarCollapsed, showSearch, showSettings]);
+
+  const toolbarScrollMinimized = toolbarAutoMinimized && !toolbarHovered && !showSearch && !showSettings && !toolbarCollapsed;
 
   useEffect(() => {
     const handleMouseUp = () => setIsDragging(false);
@@ -1067,7 +1115,7 @@ const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, enableAnimations = 
       />
       {/* Top Bar */}
       <div 
-        className={`gallery-command-bar flex flex-col gap-2 p-2 z-30 ${galleryToolbarRounded ? 'gallery-command-bar--rounded' : 'gallery-command-bar--square'} ${toolbarCollapsed ? 'is-collapsed' : ''}`}
+        className={`gallery-command-bar flex flex-col gap-2 p-2 ${galleryToolbarRounded ? 'gallery-command-bar--rounded' : 'gallery-command-bar--square'} ${toolbarCollapsed ? 'is-collapsed' : ''} ${toolbarScrollMinimized ? 'is-auto-minimized' : ''}`}
         style={{ 
             width: `${topBarWidth}px`, 
             minWidth: '320px',
@@ -1082,11 +1130,16 @@ const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, enableAnimations = 
                  }
             }
         }}
+
+        onMouseEnter={() => setToolbarHovered(true)}
+        onMouseLeave={() => setToolbarHovered(false)}
       >
         <button
           type="button"
           className="gallery-toolbar-collapse"
           onClick={() => {
+
+            setToolbarAutoMinimized(false);
             setToolbarCollapsed(value => !value);
             if (!toolbarCollapsed) {
               setShowSettings(false);
@@ -1304,7 +1357,7 @@ const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, enableAnimations = 
       </div>
 
       {/* Main Content Area */}
-      <div className="flex-1 flex flex-col min-h-0 overflow-hidden pr-2 pb-24 relative">
+      <div className="flex-1 flex flex-col min-h-0 overflow-hidden pr-2 pb-24 relative" onScrollCapture={handleGalleryScrollCapture}>
         {filteredMediaList.length === 0 ? (
           <div className="flex-1 flex flex-col items-center justify-center text-slate-500 opacity-50 absolute inset-0 mb-32 z-0">
              <EyeOffIcon />
@@ -1318,6 +1371,8 @@ const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, enableAnimations = 
               <Virtuoso
                 style={{ height: '100%', position: 'absolute', inset: 0 }}
                 data={groupedRows}
+
+                components={virtuosoComponents}
                 computeItemKey={(index, row) => row.type === 'header' ? `h-${row.label}` : `r-${index}`}
                 itemContent={(index, row) => {
                   if (row.type === 'header') {
@@ -1364,6 +1419,8 @@ const MediaGrid = ({ mediaList = [], groupedMedia, onSelect, enableAnimations = 
                        items={filteredMediaList}
                        cols={cols}
                        gap={gap}
+
+                       topInset={GALLERY_TOP_CLEARANCE}
                        renderItem={renderItem}
                     />
                 )}
