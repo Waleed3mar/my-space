@@ -40,6 +40,7 @@ from metadata_plugins import (
     StashCommunityScraper,
     metadata_custom_fields,
 )
+from sync_api import ensure_sync_schema, router as sync_router
 from fastapi import File, UploadFile, Form, WebSocket, WebSocketDisconnect
 import asyncio
 from typing import List, Optional, Dict, Any
@@ -128,6 +129,7 @@ async def run_queued_task(task: dict):
 
 # Initialize Database
 init_db()
+ensure_sync_schema()
 
 def run_dimension_migration():
     conn = get_db_connection()
@@ -152,6 +154,7 @@ def run_dimension_migration():
 run_dimension_migration()
 
 app = FastAPI()
+app.include_router(sync_router)
 metadata_plugins = PluginManager(get_db_connection)
 
 FONT_MEDIA_TYPES = {

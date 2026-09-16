@@ -10,7 +10,9 @@
     "install:all": "npm install && cd frontend && npm install && cd ..",
     "python:install": "pip install -r backend/requirements.txt",
     "start:backend": "powershell -NoProfile -ExecutionPolicy Bypass -File backend/start_backend.ps1",
-    "start:servers": "concurrently \"npm run start:backend\" \"npm run start:frontend\""
+    "start:servers": "concurrently \"npm run start:backend\" \"npm run start:frontend\"",
+    "mobile:start": "npm run start --prefix mobile",
+    "mobile:typecheck": "npm run typecheck --prefix mobile"
   },
   "devDependencies": {
     "concurrently": "^8.2.0",
