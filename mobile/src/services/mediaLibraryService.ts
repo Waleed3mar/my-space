@@ -180,13 +180,23 @@ export async function scanStorageSource(
 ): Promise<ScanResult> {
   const scan = await collectMediaEntries(source.directoryUri, onProgress);
   const prepared = [] as Array<
-    ScannedEntry & { assetId: string; replicaId: string; previewUri: string | null; metadataJson: string }
+    ScannedEntry & {
+      assetId: string;
+      replicaId: string;
+      assetChangeId: string;
+      replicaChangeId: string;
+      previewUri: string | null;
+      metadataJson: string;
+    }
   >;
 
   for (let index = 0; index < scan.entries.length; index += 1) {
     const entry = scan.entries[index];
     const assetId = await stableId(`${deviceId}|${entry.uri}`);
     const replicaId = await stableId(`replica|${deviceId}|${entry.uri}`);
+    const changeSeed = `${entry.name}|${entry.sizeBytes ?? ''}|${entry.modifiedAt ?? ''}`;
+    const assetChangeId = await stableId(`change|media_asset|${assetId}|${changeSeed}`);
+    const replicaChangeId = await stableId(`change|media_replica|${replicaId}|${changeSeed}`);
     const previewUri = entry.kind === 'video' ? await maybeCreateVideoPreview(entry.uri) : entry.uri;
     const metadata = {
       source: 'android-saf',
@@ -195,7 +205,15 @@ export async function scanStorageSource(
       modifiedAt: entry.modifiedAt,
       previewUri,
     };
-    prepared.push({ ...entry, assetId, replicaId, previewUri, metadataJson: JSON.stringify(metadata) });
+    prepared.push({
+      ...entry,
+      assetId,
+      replicaId,
+      assetChangeId,
+      replicaChangeId,
+      previewUri,
+      metadataJson: JSON.stringify(metadata),
+    });
     onProgress?.({
       scannedEntries: scan.scannedEntries,
       mediaFound: index + 1,
@@ -249,6 +267,44 @@ export async function scanStorageSource(
         entry.sizeBytes,
         now,
       );
+      const syncMetadata = {
+        source: 'android-saf',
+        extension: getExtension(entry.name),
+        modifiedAt: entry.modifiedAt,
+      };
+      await db.runAsync(
+        `INSERT OR IGNORE INTO sync_changes
+          (change_id, entity_type, entity_id, operation, payload_json, base_revision, created_at)
+         VALUES (?, 'media_asset', ?, 'upsert', ?, 0, ?)`,
+        entry.assetChangeId,
+        entry.assetId,
+        JSON.stringify({
+          kind: entry.kind,
+          displayName: entry.name,
+          metadata: syncMetadata,
+          revision: 0,
+          updatedAt: now,
+          deletedAt: null,
+        }),
+        now,
+      );
+      await db.runAsync(
+        `INSERT OR IGNORE INTO sync_changes
+          (change_id, entity_type, entity_id, operation, payload_json, base_revision, created_at)
+         VALUES (?, 'media_replica', ?, 'upsert', ?, 0, ?)`,
+        entry.replicaChangeId,
+        entry.replicaId,
+        JSON.stringify({
+          replicaId: entry.replicaId,
+          assetId: entry.assetId,
+          deviceId,
+          sizeBytes: entry.sizeBytes,
+          fingerprint: null,
+          availability: 'local',
+          updatedAt: now,
+        }),
+        now,
+      );
     }
 
     await db.runAsync('UPDATE storage_sources SET last_scanned_at = ? WHERE source_id = ?', now, source.sourceId);
@@ -268,10 +324,11 @@ export async function listGalleryMedia(limit = 2000): Promise<GalleryMedia[]> {
     uri: string;
     size_bytes: number | null;
     availability: GalleryMedia['availability'];
+    device_id: string;
     source_name: string | null;
   }>(
     `SELECT a.asset_id, a.kind, a.display_name, a.metadata_json, a.updated_at,
-            r.uri, r.size_bytes, r.availability, s.name AS source_name
+            r.uri, r.size_bytes, r.availability, r.device_id, s.name AS source_name
      FROM media_assets a
      JOIN media_replicas r ON r.rowid = (
        SELECT r2.rowid
@@ -302,6 +359,7 @@ export async function listGalleryMedia(limit = 2000): Promise<GalleryMedia[]> {
       previewUri: typeof metadata.previewUri === 'string' ? metadata.previewUri : null,
       sizeBytes: row.size_bytes,
       availability: row.availability,
+      replicaDeviceId: row.device_id,
       sourceName: row.source_name,
       metadata,
       updatedAt: row.updated_at,

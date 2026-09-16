@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from database import get_db_connection
@@ -126,6 +127,17 @@ def ensure_sync_schema() -> None:
                 UNIQUE(asset_sync_id, device_id, local_path)
             );
 
+            CREATE TABLE IF NOT EXISTS sync_remote_entities (
+                entity_type TEXT NOT NULL,
+                entity_sync_id TEXT NOT NULL,
+                origin_device_id TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                revision INTEGER,
+                deleted_at TEXT,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY(entity_type, entity_sync_id)
+            );
+
             CREATE INDEX IF NOT EXISTS idx_sync_change_sequence
                 ON sync_change_log(sequence);
             CREATE INDEX IF NOT EXISTS idx_media_replicas_asset
@@ -191,21 +203,46 @@ def ensure_local_device() -> Dict[str, Any]:
 def get_or_create_sync_id(entity_type: str, local_id: str) -> str:
     conn = get_db_connection()
     try:
-        row = conn.execute(
-            "SELECT sync_id FROM sync_entity_ids WHERE entity_type = ? AND local_id = ?",
-            (entity_type, str(local_id)),
-        ).fetchone()
-        if row:
-            return row["sync_id"]
-        sync_id = str(uuid.uuid4())
-        conn.execute(
-            "INSERT INTO sync_entity_ids(entity_type, local_id, sync_id, created_at) VALUES (?, ?, ?, ?)",
-            (entity_type, str(local_id), sync_id, _utc_now()),
-        )
+        sync_id = _get_or_create_sync_id_conn(conn, entity_type, local_id)
         conn.commit()
         return sync_id
     finally:
         conn.close()
+
+
+def _get_or_create_sync_id_conn(conn, entity_type: str, local_id: str) -> str:
+    row = conn.execute(
+        "SELECT sync_id FROM sync_entity_ids WHERE entity_type = ? AND local_id = ?",
+        (entity_type, str(local_id)),
+    ).fetchone()
+    if row:
+        return row["sync_id"]
+    sync_id = str(uuid.uuid4())
+    conn.execute(
+        "INSERT INTO sync_entity_ids(entity_type, local_id, sync_id, created_at) VALUES (?, ?, ?, ?)",
+        (entity_type, str(local_id), sync_id, _utc_now()),
+    )
+    return sync_id
+
+
+def _table_exists(conn, table_name: str) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+        (table_name,),
+    ).fetchone() is not None
+
+
+def _row_value(row, key: str, default=None):
+    return row[key] if key in row.keys() and row[key] is not None else default
+
+
+def _normalize_media_kind(file_type: str, file_name: str) -> str:
+    normalized = (file_type or "").strip().lower()
+    if normalized in {"image", "video", "gif"}:
+        if normalized == "image" and str(file_name or "").lower().endswith(".gif"):
+            return "gif"
+        return normalized
+    return "other"
 
 
 def _wire_device(row: Dict[str, Any]) -> Dict[str, Any]:
@@ -316,6 +353,115 @@ def hello(payload: HelloRequest, request: Request):
     return {"localDevice": _wire_device(ensure_local_device()), "serverTime": _utc_now()}
 
 
+@router.get("/library")
+def library_manifest(request: Request, limit: int = 5000):
+    _require_peer(request)
+    bounded_limit = min(max(int(limit), 1), 10000)
+    local_device = ensure_local_device()
+    conn = get_db_connection()
+    try:
+        if not _table_exists(conn, "media_assets"):
+            return {"items": [], "device": _wire_device(local_device)}
+
+        rows = conn.execute(
+            "SELECT * FROM media_assets ORDER BY id ASC LIMIT ?",
+            (bounded_limit,),
+        ).fetchall()
+        tag_lookup: Dict[str, List[str]] = {}
+        if _table_exists(conn, "media_tags") and _table_exists(conn, "tags"):
+            try:
+                for tag_row in conn.execute(
+                    """
+                    SELECT mt.media_id, t.name
+                    FROM media_tags mt
+                    JOIN tags t ON t.id = mt.tag_id
+                    ORDER BY mt.media_id, t.name
+                    """
+                ).fetchall():
+                    tag_lookup.setdefault(str(tag_row["media_id"]), []).append(tag_row["name"])
+            except Exception:
+                tag_lookup = {}
+
+        items = []
+        now = _utc_now()
+        for row in rows:
+            local_id = str(row["id"])
+            sync_id = _get_or_create_sync_id_conn(conn, "media_asset", local_id)
+            file_path = str(_row_value(row, "file_path", "") or "")
+            file_name = str(_row_value(row, "file_name", os.path.basename(file_path) or f"Media {local_id}"))
+            file_type = str(_row_value(row, "file_type", "other"))
+            file_exists = bool(file_path and os.path.isfile(file_path))
+            try:
+                size_bytes = int(_row_value(row, "size", os.path.getsize(file_path) if file_exists else 0)) or None
+            except (TypeError, ValueError, OSError):
+                size_bytes = None
+
+            metadata = {
+                "source": "windows-library",
+                "desktopLocalId": local_id,
+                "sourceDomain": _row_value(row, "source_domain"),
+                "legacyTags": _row_value(row, "tags"),
+                "tagNames": tag_lookup.get(local_id, []),
+                "width": _row_value(row, "width"),
+                "height": _row_value(row, "height"),
+                "duration": _row_value(row, "duration"),
+                "albumId": _row_value(row, "album_id"),
+                "rating": _row_value(row, "rating"),
+                "isFavorite": _row_value(row, "is_favorite"),
+                "isHidden": _row_value(row, "is_hidden"),
+            }
+            updated_at = str(
+                _row_value(row, "date_modified", _row_value(row, "created_at", now))
+            )
+            items.append(
+                {
+                    "assetId": sync_id,
+                    "kind": _normalize_media_kind(file_type, file_name),
+                    "displayName": file_name,
+                    "metadata": metadata,
+                    "revision": 0,
+                    "updatedAt": updated_at,
+                    "deletedAt": None,
+                    "replica": {
+                        "replicaId": f"{local_device['device_id']}:{sync_id}",
+                        "deviceId": local_device["device_id"],
+                        "sizeBytes": size_bytes,
+                        "fingerprint": None,
+                        "availability": "local" if file_exists else "missing",
+                        "updatedAt": updated_at,
+                    },
+                }
+            )
+        conn.commit()
+        return {"items": items, "device": _wire_device(local_device)}
+    finally:
+        conn.close()
+
+
+@router.api_route("/media/{asset_sync_id}/file", methods=["GET", "HEAD"])
+def download_media_file(asset_sync_id: str, request: Request):
+    _require_peer(request)
+    conn = get_db_connection()
+    try:
+        if not _table_exists(conn, "media_assets"):
+            raise HTTPException(status_code=404, detail="Media library is unavailable")
+        mapping = conn.execute(
+            "SELECT local_id FROM sync_entity_ids WHERE entity_type = 'media_asset' AND sync_id = ?",
+            (asset_sync_id,),
+        ).fetchone()
+        if mapping is None:
+            raise HTTPException(status_code=404, detail="Media item is unknown")
+        row = conn.execute(
+            "SELECT file_path, file_name FROM media_assets WHERE id = ?",
+            (mapping["local_id"],),
+        ).fetchone()
+        if row is None or not row["file_path"] or not os.path.isfile(row["file_path"]):
+            raise HTTPException(status_code=404, detail="Media file is not available on this device")
+        return FileResponse(row["file_path"], filename=row["file_name"] or os.path.basename(row["file_path"]))
+    finally:
+        conn.close()
+
+
 @router.get("/changes")
 def pull_changes(request: Request, sinceSequence: int = 0, limit: int = 200):
     _require_peer(request)
@@ -381,7 +527,32 @@ def push_changes(payload: PushChangesRequest, request: Request):
                     change.createdAt or _utc_now(),
                 ),
             )
-            accepted += 1 if cursor.rowcount else 0
+            if cursor.rowcount:
+                accepted += 1
+                deleted_at = _utc_now() if change.operation == "delete" else None
+                conn.execute(
+                    """
+                    INSERT INTO sync_remote_entities (
+                        entity_type, entity_sync_id, origin_device_id, payload_json,
+                        revision, deleted_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(entity_type, entity_sync_id) DO UPDATE SET
+                        origin_device_id = excluded.origin_device_id,
+                        payload_json = excluded.payload_json,
+                        revision = excluded.revision,
+                        deleted_at = excluded.deleted_at,
+                        updated_at = excluded.updated_at
+                    """,
+                    (
+                        change.entityType,
+                        change.entityId,
+                        peer["device_id"],
+                        json.dumps(change.payload),
+                        change.baseRevision,
+                        deleted_at,
+                        change.createdAt or _utc_now(),
+                    ),
+                )
         conn.commit()
         latest = conn.execute("SELECT COALESCE(MAX(sequence), 0) AS latest FROM sync_change_log").fetchone()["latest"]
         return {"accepted": accepted, "latestSequence": int(latest)}

@@ -87,6 +87,76 @@ class SyncFoundationTests(unittest.TestCase):
         self.assertEqual(len(pulled.json()["changes"]), 1)
         self.assertEqual(pulled.json()["changes"][0]["changeId"], "change-1")
 
+        conn = sync_api.get_db_connection()
+        try:
+            shadow = conn.execute(
+                "SELECT payload_json FROM sync_remote_entities WHERE entity_type = 'tag' AND entity_sync_id = 'tag-sync-1'"
+            ).fetchone()
+            self.assertIsNotNone(shadow)
+        finally:
+            conn.close()
+
+    def test_desktop_library_manifest_and_file_download_are_authenticated(self):
+        media_path = os.path.join(self.temp_dir.name, "sample.jpg")
+        with open(media_path, "wb") as handle:
+            handle.write(b"sample-media-bytes")
+
+        conn = sync_api.get_db_connection()
+        try:
+            conn.execute(
+                """
+                CREATE TABLE media_assets (
+                    id INTEGER PRIMARY KEY,
+                    file_path TEXT UNIQUE NOT NULL,
+                    file_type TEXT NOT NULL,
+                    file_name TEXT NOT NULL,
+                    size INTEGER,
+                    created_at TEXT
+                )
+                """
+            )
+            conn.execute(
+                "INSERT INTO media_assets(id, file_path, file_type, file_name, size, created_at) VALUES (1, ?, 'image', 'sample.jpg', ?, '2026-09-16T00:00:00Z')",
+                (media_path, os.path.getsize(media_path)),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        pairing = self.client.get("/api/sync/pairing-info")
+        mobile_device = {
+            "deviceId": "tablet-test-download",
+            "name": "Download Tablet",
+            "deviceType": "tablet",
+            "platform": "android",
+            "capabilities": ["local_media", "file_transfer"],
+            "protocolVersion": sync_api.SYNC_PROTOCOL_VERSION,
+        }
+        paired = self.client.post(
+            "/api/sync/pair",
+            json={"pairingCode": pairing.json()["pairingCode"], "device": mobile_device},
+        )
+        token = paired.json()["authToken"]
+        headers = {
+            "X-MySpace-Peer-Id": mobile_device["deviceId"],
+            "X-MySpace-Peer-Token": token,
+        }
+
+        manifest = self.client.get("/api/sync/library", headers=headers)
+        self.assertEqual(manifest.status_code, 200)
+        items = manifest.json()["items"]
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["displayName"], "sample.jpg")
+        self.assertEqual(items[0]["replica"]["availability"], "local")
+
+        asset_sync_id = items[0]["assetId"]
+        downloaded = self.client.get(f"/api/sync/media/{asset_sync_id}/file", headers=headers)
+        self.assertEqual(downloaded.status_code, 200)
+        self.assertEqual(downloaded.content, b"sample-media-bytes")
+
+        denied = self.client.get(f"/api/sync/media/{asset_sync_id}/file")
+        self.assertEqual(denied.status_code, 401)
+
 
 if __name__ == "__main__":
     unittest.main()

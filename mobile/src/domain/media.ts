@@ -17,6 +17,7 @@ export interface GalleryMedia {
   previewUri: string | null;
   sizeBytes: number | null;
   availability: 'local' | 'remote' | 'missing' | 'pending';
+  replicaDeviceId: string;
   sourceName: string | null;
   metadata: Record<string, unknown>;
   updatedAt: string;

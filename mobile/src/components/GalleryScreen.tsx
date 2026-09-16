@@ -42,6 +42,7 @@ export function GalleryScreen({ device }: { device: DeviceDescriptor }) {
     const [nextSources, nextMedia] = await Promise.all([listStorageSources(), listGalleryMedia()]);
     setSources(nextSources);
     setMedia(nextMedia);
+    return nextMedia;
   }, []);
 
   useEffect(() => {
@@ -171,7 +172,15 @@ export function GalleryScreen({ device }: { device: DeviceDescriptor }) {
         )}
         ListFooterComponent={<View style={{ height: 34 }} />}
       />
-      <MediaViewer media={selected} onClose={() => setSelected(null)} />
+      <MediaViewer
+        media={selected}
+        localDeviceId={device.deviceId}
+        onClose={() => setSelected(null)}
+        onDownloaded={async (assetId) => {
+          const nextMedia = await refresh();
+          setSelected(nextMedia.find((item) => item.assetId === assetId) ?? null);
+        }}
+      />
     </View>
   );
 }
@@ -185,7 +194,9 @@ function FilterChip({ label, active, onPress }: { label: string; active: boolean
 }
 
 function MediaCard({ item, width, onPress }: { item: GalleryMedia; width: number; onPress: () => void }) {
-  const previewUri = item.previewUri || (item.kind === 'video' ? null : item.uri);
+  const previewUri = item.availability === 'local'
+    ? item.previewUri || (item.kind === 'video' ? null : item.uri)
+    : item.previewUri;
   return (
     <Pressable onPress={onPress} style={({ pressed }) => [styles.card, { width }, pressed && styles.cardPressed]}>
       <View style={styles.preview}>
@@ -193,8 +204,8 @@ function MediaCard({ item, width, onPress }: { item: GalleryMedia; width: number
           <Image source={{ uri: previewUri }} style={styles.previewImage} resizeMode="cover" />
         ) : (
           <View style={styles.videoFallback}>
-            <Text style={styles.playIcon}>▶</Text>
-            <Text style={styles.videoFallbackText}>VIDEO</Text>
+            <Text style={styles.playIcon}>{item.availability === 'remote' ? '↓' : '▶'}</Text>
+            <Text style={styles.videoFallbackText}>{item.availability === 'remote' ? 'ON PC' : 'VIDEO'}</Text>
           </View>
         )}
         <View style={styles.kindBadge}><Text style={styles.kindBadgeText}>{kindLabel(item.kind)}</Text></View>

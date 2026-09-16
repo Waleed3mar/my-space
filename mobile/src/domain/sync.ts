@@ -62,3 +62,29 @@ export interface SyncOverview {
   peerCount: number;
   pendingChangeCount: number;
 }
+
+export interface SyncPeer {
+  deviceId: string;
+  name: string;
+  endpoint: string;
+  deviceType: DeviceKind;
+  platform: 'android' | 'windows';
+  capabilities: string[];
+  protocolVersion: number;
+  lastSeenAt: string | null;
+}
+
+export interface RemoteSyncChange extends SyncChange {
+  sequence: number;
+  originDeviceId: string;
+  applyStatus: string;
+}
+
+export interface DesktopLibraryItem extends MediaAsset {
+  replica: Omit<MediaReplica, 'uri'>;
+}
+
+export interface DesktopLibraryManifest {
+  items: DesktopLibraryItem[];
+  device: DeviceDescriptor;
+}
