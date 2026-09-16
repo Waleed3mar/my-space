@@ -3,9 +3,11 @@ import json
 import shutil
 import hashlib
 from typing import List
-from database import get_db_connection
+from database import delete_media_asset_record, get_db_connection, sync_media_taxonomy_tags
+from scanner import _get_file_metadata, _parse_resolution
 
-TOOLS_DATA_DIR = "tools_data/perchance"
+_BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+TOOLS_DATA_DIR = os.path.join(_BASE_DIR, "tools_data", "perchance")
 
 def ensure_tools_dir():
     os.makedirs(TOOLS_DATA_DIR, exist_ok=True)
@@ -89,12 +91,26 @@ def save_perchance_session(metadata_json: str, image_files: List):
         domain = urllib.parse.urlparse(generator_url).netloc if generator_url else "Unknown"
         ext = os.path.splitext(filename)[1].lower()
         file_type = "video" if ext in ['.mp4', '.webm', '.avi', '.mov'] else "image"
+        file_size, date_modified, resolution, duration = _get_file_metadata(file_path, file_type)
+        width, height = _parse_resolution(resolution)
         
         try:
+            absolute_path = os.path.abspath(file_path)
             cursor.execute('''
-                INSERT OR IGNORE INTO media_assets (file_path, file_type, file_name, source_domain, tags)
-                VALUES (?, ?, ?, ?, ?)
-            ''', (os.path.abspath(file_path), file_type, safe_filename, domain, json.dumps([title])))
+                INSERT OR IGNORE INTO media_assets
+                (file_path, file_type, file_name, source_domain, tags,
+                 size, date_modified, resolution, width, height, duration)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ''', (
+                absolute_path, file_type, safe_filename, domain, json.dumps([title]),
+                file_size, date_modified, resolution, width, height, duration
+            ))
+            media_row = cursor.execute(
+                "SELECT id FROM media_assets WHERE file_path = ?",
+                (absolute_path,),
+            ).fetchone()
+            if media_row:
+                sync_media_taxonomy_tags(conn, media_row['id'], [title])
         except Exception as db_e:
             print("Failed to add to media_assets:", db_e)
             
@@ -153,17 +169,50 @@ def get_session_details(session_id):
 def delete_perchance_session(session_id):
     conn = get_db_connection()
     cursor = conn.cursor()
-    
-    # 1. Get images to check paths (optional, but good for verification)
-    # 2. Delete from DB
-    cursor.execute('DELETE FROM ai_session_images WHERE session_id = ?', (session_id,))
-    cursor.execute('DELETE FROM ai_sessions WHERE id = ?', (session_id,))
-    conn.commit()
-    conn.close()
-    
-    # 3. Delete Folder
+    removed_media = 0
+    media_rows = []
+
+    try:
+        # Perchance images are also registered in the shared Gallery.  Capture
+        # those paths before deleting the session rows so the Gallery records
+        # do not survive as broken/offline cards after the session is removed.
+        cursor.execute(
+            'SELECT file_path FROM ai_session_images WHERE session_id = ?',
+            (session_id,),
+        )
+        image_paths = [row['file_path'] for row in cursor.fetchall() if row['file_path']]
+
+        for file_path in image_paths:
+            cursor.execute(
+                'SELECT id, file_path FROM media_assets WHERE file_path = ?',
+                (file_path,),
+            )
+            media_rows.extend(cursor.fetchall())
+
+        for media_row in media_rows:
+            delete_media_asset_record(conn, media_row['id'])
+            removed_media += 1
+
+        cursor.execute('DELETE FROM ai_session_images WHERE session_id = ?', (session_id,))
+        cursor.execute('DELETE FROM ai_sessions WHERE id = ?', (session_id,))
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+    # Derived caches are disposable; remove them after the DB transaction so
+    # a cache cleanup failure can never leave the database half-deleted.
+    try:
+        from scanner import remove_media_cache
+        for media_row in media_rows:
+            remove_media_cache(media_row['id'], media_row['file_path'])
+    except Exception:
+        pass
+
     session_dir = os.path.join(TOOLS_DATA_DIR, str(session_id))
     if os.path.exists(session_dir):
         shutil.rmtree(session_dir)
-        
-    return {"message": "Session deleted"}
+
+    return {"message": "Session deleted", "gallery_media_removed": removed_media}

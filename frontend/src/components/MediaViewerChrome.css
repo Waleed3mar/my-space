@@ -20,6 +20,7 @@
 .viewer-card-surface {
   background: var(--t-bg-card);
   border-color: var(--t-border-subtle);
+  border-radius: var(--ui-radius-global, 11px) !important;
 }
 
 .viewer-related-surface {
@@ -35,6 +36,7 @@
 .viewer-chrome-bar {
   background: var(--t-glass-bg);
   border: 1px solid var(--t-border);
+  border-radius: var(--ui-radius-global, 11px) !important;
   box-shadow: var(--t-shadow);
   backdrop-filter: blur(var(--t-blur-panel));
   -webkit-backdrop-filter: blur(var(--t-blur-panel));
@@ -47,7 +49,7 @@
   align-items: center;
   justify-content: center;
   flex: 0 0 auto;
-  border-radius: 11px;
+  border-radius: var(--ui-radius-global, 11px);
   border: 1px solid var(--t-border);
   background: var(--t-glass-bg);
   color: var(--t-text-secondary);
@@ -83,14 +85,14 @@
   --media-button-size: 34px;
   --media-fullscreen-button-size: 34px;
   --media-button-icon-size: 62%;
-  --media-button-border-radius: 11px;
+  --media-button-border-radius: var(--ui-radius-global, 11px);
   --media-button-border: 1px solid var(--t-border);
   --media-button-color: var(--t-text-secondary);
   --media-button-hover-bg: var(--t-bg-elevated);
   --media-button-hover-transform: translateY(-1px);
   --media-slider-track-height: 4px;
   --media-slider-focused-track-height: 5px;
-  --media-slider-track-border-radius: 999px;
+  --media-slider-track-border-radius: var(--ui-radius-global, 11px);
   --media-slider-track-bg: var(--t-bg-elevated);
   --media-slider-track-fill-bg: var(--t-accent);
   --media-slider-thumb-size: 12px;
@@ -120,11 +122,17 @@
   margin: 0 10px 2px;
   padding: 0 10px;
   border: 1px solid var(--t-border);
-  border-radius: 999px;
+  border-radius: var(--ui-radius-global, 11px);
   background: var(--t-glass-bg);
   box-shadow: var(--t-shadow);
   backdrop-filter: blur(var(--t-blur-panel));
   -webkit-backdrop-filter: blur(var(--t-blur-panel));
+}
+
+/* Tailwind rounded-* utilities use fixed radii. Inside the viewer they should
+   resolve to the same runtime Rounded UI value as the rest of the app. */
+.media-viewer-shell [class*='rounded-'] {
+  border-radius: var(--ui-radius-global, 11px) !important;
 }
 
 .media-viewer-player .vds-video-layout .vds-time-slider {

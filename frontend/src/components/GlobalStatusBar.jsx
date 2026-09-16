@@ -57,7 +57,7 @@ function NotificationItem({ notice, compact = false }) {
     );
 }
 
-export function GlobalStatusBar() {
+export function GlobalStatusBar({ inFlow = false }) {
     const { globalSettings } = useSettings();
 
     const [logs, setLogs] = useState([]);
@@ -423,7 +423,7 @@ export function GlobalStatusBar() {
     const activityBarRadius = Math.max(0, Math.min(32, Number(roundedUI.radius ?? 16) || 0));
 
     return (
-        <div className={`fixed bottom-0 w-full z-[100] flex flex-col pointer-events-none ${viewerFocusHidden ? 'hidden' : ''}`}>
+        <div className={`${inFlow ? 'relative flex-shrink-0' : 'fixed bottom-0'} w-full z-[100] flex flex-col pointer-events-none ${viewerFocusHidden ? 'hidden' : ''}`}>
             {collapsed && (
                 <motion.button
                     initial={{ opacity: 0 }} animate={{ opacity: 1 }}
@@ -443,7 +443,15 @@ export function GlobalStatusBar() {
                             exit={{ height: 0, opacity: 0, y: 18 }}
                             transition={{ type: 'spring', stiffness: 360, damping: 32 }}
                             className={`activity-drawer activity-drawer--${activeDrawer} ${activityBarRounded ? 'activity-drawer--rounded' : ''} pointer-events-auto`}
-                            style={activityBarRounded ? { '--activity-bar-radius': `${activityBarRadius}px` } : undefined}
+                            style={{
+                                ...(activityBarRounded ? { '--activity-bar-radius': `${activityBarRadius}px` } : {}),
+                                ...(inFlow ? {
+                                    position: 'absolute',
+                                    left: 0,
+                                    right: 0,
+                                    bottom: `${(globalSettings?.statusBarHeight ?? 48) + (activityBarRounded ? 8 : 0)}px`,
+                                } : {}),
+                            }}
                             data-drawer={activeDrawer}
                         >
                             <DrawerHeader

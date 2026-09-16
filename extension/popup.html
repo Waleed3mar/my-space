@@ -1,66 +1,189 @@
 <!DOCTYPE html>
-<html lang="ar" dir="rtl">
+<html lang="en" dir="ltr">
 <head>
     <meta charset="UTF-8">
-    <title>My Space Integrator</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>My Space Companion</title>
     <link rel="stylesheet" href="popup.css">
 </head>
-<body>
-    <div class="header">
-        <h1>إضافة My Space</h1>
-        <div id="appStatus" class="status-indicator loading">جاري الاتصال...</div>
-    </div>
+<body data-theme="dark_default">
+    <main class="app-shell">
+        <header class="app-header">
+            <div>
+                <div class="eyebrow">MY SPACE</div>
+                <h1>Companion</h1>
+            </div>
+            <div class="header-badges">
+                <span id="appStatus" class="status-indicator loading">Connecting…</span>
+                <span id="headerOutbox" class="status-indicator neutral">0 queued</span>
+            </div>
+        </header>
 
-    <!-- TABS -->
-    <div class="tabs">
-        <button class="tab-btn active" data-target="sync-tab">تزامن الألبومات (App Sync)</button>
-        <button class="tab-btn" data-target="bulk-tab">التحميل المجمع</button>
-    </div>
+        <nav class="tabs" aria-label="Extension tools">
+            <button class="tab-btn active" data-target="sync-tab">Images</button>
+            <button class="tab-btn" data-target="bulk-tab">Bulk</button>
+            <button class="tab-btn" data-target="video-tab">Video</button>
+        </nav>
 
-    <!-- TAB 1: APP SYNC -->
-    <div id="sync-tab" class="tab-content active">
-        <div class="section">
-            <label>الألبوم النشط (Active Session):</label>
-            <select id="albumSelect">
-                <!-- Fetch from API -->
-                <option value="NEW">+ إنشاء ألبوم جديد</option>
-            </select>
-        </div>
+        <section id="sync-tab" class="tab-content active">
+            <div class="card compact-card">
+                <div class="card-heading">
+                    <div>
+                        <span class="section-kicker">IMAGE CAPTURE</span>
+                        <h2>Current site</h2>
+                    </div>
+                    <span id="imageSiteHost" class="site-chip">—</span>
+                </div>
+                <div class="inline-actions">
+                    <button id="imageIncludeSiteBtn" class="secondary-btn">Include Site</button>
+                    <button id="imageExcludeSiteBtn" class="secondary-btn">Exclude Site</button>
+                </div>
+            </div>
 
-        <div id="newAlbumForm" class="section">
-            <input type="text" id="albumTitle" placeholder="اسم الألبوم الجديد...">
-            <textarea id="albumPrompt" placeholder="الوصف (Prompt)"></textarea>
-            <textarea id="albumNegative" placeholder="الاستثناءات (Negative Prompt)"></textarea>
-        </div>
+            <div class="card">
+                <label for="albumSelect">Active album</label>
+                <select id="albumSelect">
+                    <option value="NEW">+ New album</option>
+                </select>
 
-        <div class="section">
-            <button id="setActiveBtn" class="primary-btn">حفظ كألبوم افتراضي (Default)</button>
-            <span class="help-text">الصور التي يتم حفظها من زر الصورة (أيقونة الإضافة) ستذهب مباشرة لهذا الألبوم.</span>
-        </div>
-    </div>
+                <div id="newAlbumForm" class="stack-sm">
+                    <input type="text" id="albumTitle" placeholder="Album name">
+                    <textarea id="albumPrompt" placeholder="Prompt"></textarea>
+                    <textarea id="albumNegative" placeholder="Negative prompt"></textarea>
+                </div>
 
-    <!-- TAB 2: BULK DOWNLOAD -->
-    <div id="bulk-tab" class="tab-content">
-        <div class="section">
-             <div class="grid-header">
-                 <span>الصور في هذه الصفحة:</span>
-                 <span id="imgCount">0</span>
-             </div>
-             <div id="imageGrid" class="image-grid">
-                  <!-- Images injected here -->
-             </div>
-        </div>
-        <div class="actions">
-             <button id="selectAllBtn" class="secondary-btn">تحديد الكل</button>
-             <button id="bulkSaveAlbumBtn" class="primary-btn">حفظ في الألبوم المحدد</button>
-             <button id="bulkDownloadBtn" class="secondary-btn">تنزيل للجهاز فقط</button>
-        </div>
-        <div id="actionStatus" style="text-align:center; margin-top: 10px; font-weight:bold;"></div>
-    </div>
+                <button id="setActiveBtn" class="primary-btn">Set as Default Album</button>
+                <p class="help-text">Single-image saves will use this album unless you choose another one.</p>
+            </div>
+        </section>
 
-    <div class="footer">
-        <button id="settingsBtn" class="icon-btn" title="الإعدادات">⚙️ الإعدادات (فلاتر المواقع)</button>
-    </div>
+        <section id="bulk-tab" class="tab-content">
+            <div class="card">
+                <div class="card-heading">
+                    <div>
+                        <span class="section-kicker">BULK IMAGE CAPTURE</span>
+                        <h2>Images on this page</h2>
+                    </div>
+                    <span id="imgCount" class="metric-pill">0</span>
+                </div>
+                <div id="imageGrid" class="image-grid"></div>
+            </div>
+            <div class="action-grid">
+                <button id="selectAllBtn" class="secondary-btn">Select All</button>
+                <button id="bulkDownloadBtn" class="secondary-btn">Download Selected</button>
+                <button id="bulkSaveAlbumBtn" class="primary-btn span-2">Save Selected to Album</button>
+            </div>
+            <div id="actionStatus" class="action-status"></div>
+        </section>
+
+        <section id="video-tab" class="tab-content">
+            <div class="card compact-card">
+                <div class="card-heading">
+                    <div>
+                        <span class="section-kicker">VIDEO PANEL</span>
+                        <h2>Panel controls</h2>
+                    </div>
+                    <span id="videoConnectionBadge" class="site-chip">Offline</span>
+                </div>
+
+                <label class="switch-row" for="videoPanelEnabled">
+                    <span>
+                        <b>Show panel globally</b>
+                        <small>Applies to every matching tab.</small>
+                    </span>
+                    <input id="videoPanelEnabled" type="checkbox">
+                </label>
+
+                <div class="range-row">
+                    <label for="videoOpacity">Opacity</label>
+                    <input id="videoOpacity" type="range" min="25" max="100" step="1" value="94">
+                    <span id="videoOpacityValue">94%</span>
+                </div>
+
+                <div class="inline-actions">
+                    <button id="videoPanelBtn" class="secondary-btn">Show Panel</button>
+                    <button id="videoCollapseBtn" class="secondary-btn">Collapse Panel</button>
+                </div>
+            </div>
+
+            <div class="card compact-card">
+                <div class="card-heading">
+                    <div>
+                        <span class="section-kicker">VIDEO CLIPPER</span>
+                        <h2>Current site</h2>
+                    </div>
+                    <span id="videoSiteHost" class="site-chip">—</span>
+                </div>
+                <div class="inline-actions">
+                    <button id="videoIncludeSiteBtn" class="secondary-btn">Include Site</button>
+                    <button id="videoExcludeSiteBtn" class="secondary-btn">Exclude Site</button>
+                </div>
+            </div>
+
+            <div class="card video-editor-card">
+                <label for="videoSourceUrl">Final download URL · highest quality up to 1440p</label>
+                <input id="videoSourceUrl" class="mono-field" type="text" dir="ltr" placeholder="Resolved automatically from the page">
+                <div id="videoSourceMeta" class="help-text"></div>
+
+                <label for="videoGlobalTag">Global Tag</label>
+                <input id="videoGlobalTag" type="text" placeholder="Optional">
+                <div id="videoProcessedState" class="video-processed-state"></div>
+
+                <div class="split-label">
+                    <label for="videoSegments">Segments</label>
+                    <span id="videoPendingStart" class="video-pending">Start: —</span>
+                </div>
+                <textarea id="videoSegments" class="mono-field video-segments" dir="ltr" placeholder="5.10 12.36&#10;14.20 18.05"></textarea>
+                <div id="videoSegmentList" class="video-segment-list"></div>
+            </div>
+
+            <div class="action-grid">
+                <button id="videoCaptureBtn" class="primary-btn">Capture Start</button>
+                <button id="videoCancelStartBtn" class="secondary-btn" disabled>Cancel Start</button>
+                <button id="videoRefreshBtn" class="secondary-btn">Refresh URL</button>
+                <button id="videoClearBtn" class="secondary-btn danger-btn">Clear Segments</button>
+                <button id="videoClearCancelBtn" class="secondary-btn span-2" hidden>Cancel Clear</button>
+            </div>
+
+            <div class="video-send-row">
+                <button id="videoSendBtn" class="primary-btn video-send-btn">Save to Outbox</button>
+                <button id="videoSendDownloadBtn" class="primary-btn video-send-btn">Send &amp; Download</button>
+            </div>
+            <div id="videoActionStatus" class="action-status"></div>
+
+            <div class="card compact-card outbox-card">
+                <div class="card-heading">
+                    <div>
+                        <span class="section-kicker">OFFLINE OUTBOX</span>
+                        <h2 id="outboxSummary">No queued drafts</h2>
+                    </div>
+                    <button id="retryOutboxBtn" class="ghost-btn">Retry</button>
+                </div>
+                <div id="outboxList" class="outbox-list"></div>
+            </div>
+
+            <div class="shortcut-box">
+                <span><b>Alt+Shift+C</b> Capture</span>
+                <span><b>Alt+Shift+T</b> Global Tag</span>
+                <span><b>Alt+Shift+S</b> Send / Queue</span>
+            </div>
+        </section>
+
+        <footer class="footer">
+            <div class="theme-quick">
+                <select id="themeMode" aria-label="Theme mode">
+                    <option value="sync">Sync with My Space</option>
+                    <option value="manual">Manual theme</option>
+                </select>
+                <select id="themeValue" aria-label="Manual theme">
+                    <option value="dark_default">Dark Default</option>
+                    <option value="white_default">Light Default</option>
+                    <option value="apple_glass">Apple Glass</option>
+                </select>
+            </div>
+            <button id="settingsBtn" class="icon-btn" title="Open settings">Settings</button>
+        </footer>
+    </main>
 
     <script src="popup.js"></script>
 </body>

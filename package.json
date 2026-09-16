@@ -8,7 +8,9 @@
     "start:frontend": "npm run dev --prefix frontend",
     "start:electron": "wait-on tcp:5173 && electron .",
     "install:all": "npm install && cd frontend && npm install && cd ..",
-    "python:install": "pip install -r backend/requirements.txt"
+    "python:install": "pip install -r backend/requirements.txt",
+    "start:backend": "powershell -NoProfile -ExecutionPolicy Bypass -File backend/start_backend.ps1",
+    "start:servers": "concurrently \"npm run start:backend\" \"npm run start:frontend\""
   },
   "devDependencies": {
     "concurrently": "^8.2.0",

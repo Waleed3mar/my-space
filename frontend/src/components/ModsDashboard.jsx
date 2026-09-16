@@ -1,36 +1,64 @@
-import React, { useState, useEffect } from "react";
+import React, { useCallback, useState, useEffect } from "react";
 import { motion, AnimatePresence } from "framer-motion";
+import { API_BASE } from "../config";
+import { notifyActivity } from "../lib/activityCenter";
 
-export function ModsDashboard({ isActive }) {
-  const [games, setGames] = useState({});
+async function readJsonResponse(res) {
+  let data = null;
+  try {
+    data = await res.json();
+  } catch {
+    // Keep a useful HTTP error even when the backend returned no JSON body.
+  }
+  if (!res.ok) {
+    throw new Error(data?.detail || data?.message || `Request failed (${res.status})`);
+  }
+  return data;
+}
+
+export function ModsDashboard({ isActive, enableAnimations = true }) {
+  const [games, setGames] = useState([]);
   const [selectedGame, setSelectedGame] = useState("");
   const [history, setHistory] = useState([]);
   const [status, setStatus] = useState("Ready");
   const [isDragging, setIsDragging] = useState(false);
+  const [pendingTask, setPendingTask] = useState(null);
 
-  const fetchGames = async () => {
+  const fetchGames = useCallback(async () => {
     try {
-      const res = await fetch("http://localhost:8000/api/rules");
-      const data = await res.json();
-      setGames(data.games || {});
+      const res = await fetch(`${API_BASE}/api/mods/config`);
+      const data = await readJsonResponse(res);
+      const availableGames = Array.isArray(data?.games) ? data.games : [];
+      setGames(availableGames);
       // Auto-select first game if available
-      if (data.games && Object.keys(data.games).length > 0) {
-        setSelectedGame(Object.keys(data.games)[0]);
+      if (availableGames.length > 0) {
+        setSelectedGame((current) => availableGames.includes(current) ? current : availableGames[0]);
+      } else {
+        setSelectedGame("");
       }
     } catch (err) {
       console.error("Failed to fetch games", err);
+      setGames([]);
+      setSelectedGame("");
+      setStatus(`Error: ${err.message}`);
+      notifyActivity({ level: 'error', source: 'Mod Manager', title: 'Game configuration unavailable', message: err.message || 'Could not load configured games.' });
     }
-  };
+  }, []);
 
-  const fetchHistory = async () => {
+  const fetchHistory = useCallback(async () => {
     try {
-      const res = await fetch("http://localhost:8000/api/mods/history");
-      const data = await res.json();
-      setHistory(data);
+      const res = await fetch(`${API_BASE}/api/mods/history`);
+      const data = await readJsonResponse(res);
+      const rows = Array.isArray(data) ? data : [];
+      setHistory(rows);
+      return rows;
     } catch (err) {
       console.error("Failed to fetch history", err);
+      setStatus(`Error: ${err.message}`);
+      notifyActivity({ level: 'error', source: 'Mod Manager', title: 'Mod history unavailable', message: err.message || 'Could not load installation history.' });
+      return [];
     }
-  };
+  }, []);
 
   // Fetch games and history when this dashboard becomes active.
   useEffect(() => {
@@ -39,7 +67,59 @@ export function ModsDashboard({ isActive }) {
       fetchGames();
       fetchHistory();
     }
-  }, [isActive]);
+  }, [isActive, fetchGames, fetchHistory]);
+
+  useEffect(() => {
+    if (!isActive || !pendingTask) return undefined;
+    let disposed = false;
+
+    const checkTask = async () => {
+      if (document.hidden || disposed) return;
+      try {
+        const res = await fetch(`${API_BASE}/api/tasks`);
+        const data = await readJsonResponse(res);
+        const current = data?.current_task;
+        const queued = Array.isArray(data?.queue) ? data.queue : [];
+        const isRunning = current?.id === pendingTask.id;
+        const isQueued = queued.some(task => task.id === pendingTask.id);
+
+        if (isRunning) {
+          setStatus(`Installing ${pendingTask.name}...`);
+          return;
+        }
+        if (isQueued) {
+          setStatus(`Queued: ${pendingTask.name}`);
+          return;
+        }
+
+        const rows = await fetchHistory();
+        if (disposed) return;
+        const knownIds = new Set(pendingTask.existingHistoryIds || []);
+        const installed = rows.some(row => row.mod_name === pendingTask.name && !knownIds.has(row.id));
+        setPendingTask(null);
+        if (installed) {
+          setStatus(`Installed: ${pendingTask.name}`);
+          notifyActivity({ level: 'success', source: 'Mod Manager', title: 'Mod installed', message: pendingTask.name });
+        } else {
+          setStatus(`Finished without an install record: ${pendingTask.name}`);
+          notifyActivity({ level: 'warning', source: 'Mod Manager', title: 'Mod task finished with no install record', message: `${pendingTask.name} may have failed, been cancelled, or matched no rule. Check Activity Center logs.` });
+        }
+      } catch (err) {
+        if (!disposed) {
+          setStatus(`Task status unavailable: ${err.message}`);
+        }
+      }
+    };
+
+    checkTask();
+    const interval = window.setInterval(checkTask, 1500);
+    document.addEventListener('visibilitychange', checkTask);
+    return () => {
+      disposed = true;
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', checkTask);
+    };
+  }, [isActive, pendingTask, fetchHistory]);
 
   const handleDrop = async (e) => {
     e.preventDefault();
@@ -52,39 +132,47 @@ export function ModsDashboard({ isActive }) {
 
     const files = Array.from(e.dataTransfer.files);
     if (files.length === 0) return;
+    if (files.length > 1) {
+      notifyActivity({ level: 'info', source: 'Mod Manager', title: 'One archive at a time', message: `Using ${files[0].name}; ${files.length - 1} additional file(s) were ignored.` });
+    }
 
     const file = files[0];
     // In Electron, file.path gives the absolute path
-    const filePath = file.path; 
+    const filePath = file.path;
 
-    if (!filePath) {
-        setStatus("Error: Could not get file path. Are you running in browser?");
-        return;
-    }
-
-    setStatus(`Installing ${file.name}...`);
+    setStatus(`Queueing ${file.name}...`);
     
     try {
-      const res = await fetch("http://localhost:8000/api/mods/install", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ file_path: filePath, game: selectedGame }),
-      });
-      
-      const data = await res.json();
-      if (res.ok) {
-        setStatus(`Success: ${data.message}`);
-        fetchHistory(); // Refresh history
+      let res;
+      if (filePath) {
+        res = await fetch(`${API_BASE}/api/mods/install`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ file_path: filePath, game: selectedGame }),
+        });
       } else {
-        setStatus(`Error: ${data.detail}`);
+        const formData = new FormData();
+        formData.append("game", selectedGame);
+        formData.append("file", file, file.name);
+        res = await fetch(`${API_BASE}/api/mods/install/upload`, {
+          method: "POST",
+          body: formData,
+        });
       }
+
+      const data = await readJsonResponse(res);
+      setStatus(`Queued: ${data.message}`);
+      setPendingTask({ id: data.task_id, name: file.name, existingHistoryIds: history.map(row => row.id) });
+      notifyActivity({ level: 'info', source: 'Mod Manager', title: 'Mod install queued', message: data.message || file.name });
+      window.dispatchEvent(new Event('my-space-task-queue-changed'));
     } catch (err) {
       setStatus(`System Error: ${err.message}`);
+      notifyActivity({ level: 'error', source: 'Mod Manager', title: 'Mod install failed to queue', message: err.message || 'Could not queue the mod archive.' });
     }
   };
 
   return (
-    <div className="flex flex-col h-full bg-gray-900 text-white p-6 gap-6">
+    <div className="section-theme-surface mods-theme-surface flex flex-col h-full p-6 gap-6">
       {/* Header & Controls */}
       <div className="flex items-center justify-between">
         <h2 className="text-2xl font-bold tracking-tighter text-emerald-400">MOD ENGINE STATUS</h2>
@@ -95,7 +183,7 @@ export function ModsDashboard({ isActive }) {
                 value={selectedGame}
                 onChange={(e) => setSelectedGame(e.target.value)}
             >
-                {Object.keys(games).map(g => (
+                {games.map(g => (
                     <option key={g} value={g}>{g}</option>
                 ))}
             </select>
@@ -109,12 +197,14 @@ export function ModsDashboard({ isActive }) {
         onDragOver={(e) => { e.preventDefault(); setIsDragging(true); }}
         onDragLeave={() => setIsDragging(false)}
         onDrop={handleDrop}
-        animate={{ scale: isDragging ? 1.02 : 1 }}
+        animate={{ scale: enableAnimations && isDragging ? 1.02 : 1 }}
+        transition={{ duration: enableAnimations ? 0.16 : 0 }}
       >
         <div className="text-center z-10 pointer-events-none">
             <motion.div 
                 className="text-6xl mb-4 text-emerald-500/50 group-hover:text-emerald-400 transition-colors"
-                animate={{ y: isDragging ? -10 : 0 }}
+                animate={{ y: enableAnimations && isDragging ? -10 : 0 }}
+                transition={{ duration: enableAnimations ? 0.16 : 0 }}
             >
                 ⬇️
             </motion.div>
@@ -147,14 +237,15 @@ export function ModsDashboard({ isActive }) {
                     {history.map((mod) => (
                         <motion.tr 
                             key={mod.id} 
-                            initial={{ opacity: 0, x: -20 }}
+                            initial={enableAnimations ? { opacity: 0, x: -20 } : false}
                             animate={{ opacity: 1, x: 0 }}
+                            transition={{ duration: enableAnimations ? 0.16 : 0 }}
                             className="hover:bg-gray-700/50 transition-colors"
                         >
                             <td className="px-4 py-2 font-medium text-white">{mod.mod_name}</td>
                             <td className="px-4 py-2 text-emerald-400">{mod.mod_type}</td>
                             <td className="px-4 py-2 text-gray-400 font-mono text-xs truncate max-w-[150px]" title={mod.install_path}>
-                                ...{mod.install_path.slice(-30)}
+                                {mod.install_path ? `...${mod.install_path.slice(-30)}` : "—"}
                             </td>
                             <td className="px-4 py-2 text-gray-500">{new Date(mod.installed_at).toLocaleTimeString()}</td>
                         </motion.tr>

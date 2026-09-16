@@ -5,13 +5,15 @@ import { notifyActivity } from '../lib/activityCenter';
 import { itemMatchesFilters, normalizeFilters } from '../utils/mediaFilters';
 
 const FilterIcon = () => <svg viewBox="0 0 24 24" fill="none" className="w-5 h-5 pr-1" stroke="currentColor" strokeWidth="2"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3" /></svg>;
+const SortAscIcon = () => <svg viewBox="0 0 24 24" fill="none" className="w-4 h-4" stroke="currentColor" strokeWidth="2"><path strokeLinecap="round" strokeLinejoin="round" d="M3 4h13M3 8h9m-9 4h6m4 0l4-4m0 0l4 4m-4-4v14" /></svg>;
+const SortDescIcon = () => <svg viewBox="0 0 24 24" fill="none" className="w-4 h-4" stroke="currentColor" strokeWidth="2"><path strokeLinecap="round" strokeLinejoin="round" d="M3 4h13M3 8h9m-9 4h6m4 4l-4 4m0 0l-4-4m4 4V4" /></svg>;
 const CloseIcon = () => <svg viewBox="0 0 24 24" fill="none" className="w-5 h-5" stroke="currentColor" strokeWidth="2"><line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" /></svg>;
 const SaveIcon = () => <svg viewBox="0 0 24 24" fill="none" className="w-4 h-4" stroke="currentColor" strokeWidth="2"><path d="M19 21H5a2 2 0 01-2-2V5a2 2 0 012-2h11l5 5v11a2 2 0 01-2 2z"></path><polyline points="17 21 17 13 7 13 7 21"></polyline><polyline points="7 3 7 8 15 8"></polyline></svg>;
 const TrashIcon = () => <svg viewBox="0 0 24 24" fill="none" className="w-4 h-4" stroke="currentColor" strokeWidth="2"><path d="M3 6h18M19 6v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6m3 0V4a2 2 0 012-2h4a2 2 0 012 2v2"></path></svg>;
 const CollectionIcon = () => <svg viewBox="0 0 24 24" fill="none" className="w-4 h-4" stroke="currentColor" strokeWidth="2"><path d="M4 7h5l2 2h9v9a2 2 0 01-2 2H6a2 2 0 01-2-2V7z"/><path d="M8 4h4l2 2h6"/></svg>;
 const RefreshIcon = () => <svg viewBox="0 0 24 24" fill="none" className="w-4 h-4" stroke="currentColor" strokeWidth="2"><path d="M20 11a8 8 0 10-2.34 5.66"/><polyline points="20 4 20 11 13 11"/></svg>;
 
-export default function FilterPanel({ filters, setFilters, onClose, mediaList }) {
+export default function FilterPanel({ filters, setFilters, sortBy, setSortBy, sortOrder, setSortOrder, onClose, mediaList }) {
     
     // Saved Filters State
     const [savedFilters, setSavedFilters] = useState([]);
@@ -143,6 +145,11 @@ export default function FilterPanel({ filters, setFilters, onClose, mediaList })
         return Array.from(domains);
     }, [mediaList]);
 
+    const uniqueAlbums = useMemo(() => (
+        [...new Set(mediaList.map(item => item.album || item.album_name).filter(Boolean))]
+            .sort((a, b) => String(a).localeCompare(String(b)))
+    ), [mediaList]);
+
     // Extract unique tags
     const uniqueTags = useMemo(() => {
         const tags = new Set();
@@ -166,6 +173,7 @@ export default function FilterPanel({ filters, setFilters, onClose, mediaList })
     }, [mediaList]);
 
     const handleDomainChange = (e) => setFilters(prev => ({ ...prev, domain: e.target.value }));
+    const handleAlbumChange = (e) => setFilters(prev => ({ ...prev, album: e.target.value }));
     const handleExtChange = (e) => setFilters(prev => ({ ...prev, ext: e.target.value }));
     const handleTagToggle = (tag) => {
         setFilters(prev => {
@@ -178,14 +186,18 @@ export default function FilterPanel({ filters, setFilters, onClose, mediaList })
     const clearAdvancedFilters = () => setFilters(prev => ({
         ...prev,
         tags: [],
+        characters: [],
+        album: '',
         domain: '',
         ext: '',
         showHidden: false,
     }));
     const advancedFilterCount = Number(Boolean(filters.ext))
         + Number(Boolean(filters.domain))
+        + Number(Boolean(filters.album))
         + Number(Boolean(filters.showHidden))
-        + Number(Boolean(filters.tags?.length));
+        + Number(Boolean(filters.tags?.length))
+        + Number(Boolean(filters.characters?.length));
 
     return (
         <motion.div
@@ -198,11 +210,34 @@ export default function FilterPanel({ filters, setFilters, onClose, mediaList })
             <div className="gallery-filter-strip__inner">
                 <div className="gallery-filter-strip__heading">
                     <FilterIcon />
-                    <span>Advanced</span>
+                    <span>Filter & Sort</span>
                     {advancedFilterCount > 0 && <b>{advancedFilterCount}</b>}
                 </div>
 
                 <div className="gallery-filter-strip__controls">
+                    <label className="gallery-filter-field gallery-filter-field--sort">
+                        <span>Sort by</span>
+                        <div className="gallery-filter-sort-control">
+                            <select value={sortBy} onChange={event => setSortBy?.(event.target.value)}>
+                                <option value="date_added">Date added</option>
+                                <option value="name">Name</option>
+                                <option value="size">Size</option>
+                                <option value="type">Type</option>
+                                <option value="path">Path</option>
+                                <option value="album">Album</option>
+                            </select>
+                            <button
+                                type="button"
+                                onClick={() => setSortOrder?.(order => order === 'asc' ? 'desc' : 'asc')}
+                                className="gallery-filter-sort-direction"
+                                title={sortOrder === 'asc' ? 'Ascending' : 'Descending'}
+                                aria-label={sortOrder === 'asc' ? 'Ascending' : 'Descending'}
+                            >
+                                {sortOrder === 'asc' ? <SortAscIcon /> : <SortDescIcon />}
+                            </button>
+                        </div>
+                    </label>
+
                     <label className="gallery-filter-field gallery-filter-field--compact">
                         <span>Extension</span>
                         <input
@@ -219,6 +254,16 @@ export default function FilterPanel({ filters, setFilters, onClose, mediaList })
                             <option value="">Any source</option>
                             {uniqueDomains.map(domain => (
                                 <option key={domain} value={domain}>{domain}</option>
+                            ))}
+                        </select>
+                    </label>
+
+                    <label className="gallery-filter-field gallery-filter-field--source">
+                        <span>Album</span>
+                        <select value={filters.album || ''} onChange={handleAlbumChange}>
+                            <option value="">Any album</option>
+                            {uniqueAlbums.map(album => (
+                                <option key={album} value={album}>{album}</option>
                             ))}
                         </select>
                     </label>
@@ -261,7 +306,7 @@ export default function FilterPanel({ filters, setFilters, onClose, mediaList })
                             Reset
                         </button>
                     )}
-                    <button type="button" onClick={onClose} className="gallery-toolbar-action gallery-filter-strip__close p-1.5" title="Close advanced filters">
+                    <button type="button" onClick={onClose} className="gallery-toolbar-action gallery-filter-strip__close p-1.5" title="Close filter & sort">
                         <CloseIcon />
                     </button>
                 </div>

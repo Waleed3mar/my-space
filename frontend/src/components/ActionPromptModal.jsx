@@ -5,7 +5,7 @@ import { API_BASE } from '../config';
 const SearchIcon = () => <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" className="w-4 h-4"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>;
 
 export function ActionPromptModal({ isOpen, onClose, config }) {
-    // config: { title, placeholder, entityType, options, initialSelected, allowNew, multiSelect, onSubmit, onCreateNew }
+    // config: { title, placeholder, entityType, options, initialSelected, allowNew, allowEmpty, multiSelect, onSubmit, onCreateNew }
     const [search, setSearch] = useState('');
     const [remoteOptions, setRemoteOptions] = useState([]); // Array of { id, name, ... } or just strings
     const [selected, setSelected] = useState(new Set()); // Set of names or IDs
@@ -89,7 +89,7 @@ export function ActionPromptModal({ isOpen, onClose, config }) {
             config.onSubmit(Array.from(selected));
         } else {
             const val = value || search;
-            if (!val.trim()) return;
+            if (!val.trim() && !config.allowEmpty) return;
             config.onSubmit(val.trim());
         }
         onClose();
@@ -99,7 +99,10 @@ export function ActionPromptModal({ isOpen, onClose, config }) {
 
     return (
         <AnimatePresence>
-            <div className="fixed inset-0 z-[400] flex items-center justify-center p-4 bg-black/70 backdrop-blur-md">
+            <div
+                className="fixed inset-0 z-[400] flex items-center justify-center p-4 bg-black/70 backdrop-blur-md"
+                onMouseDown={(event) => event.target === event.currentTarget && onClose?.()}
+            >
                 <motion.div 
                     initial={{ opacity: 0, scale: 0.95, y: 10 }}
                     animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -181,6 +184,14 @@ export function ActionPromptModal({ isOpen, onClose, config }) {
                             className="w-full bg-gradient-to-r from-indigo-600 to-indigo-700 hover:from-indigo-500 hover:to-indigo-600 text-white font-black py-4 rounded-xl uppercase tracking-widest shadow-xl transition-all hover:scale-[1.02] active:scale-[0.98]"
                         >
                             Save Selection ({selected.size})
+                        </button>
+                    )}
+                    {!config.multiSelect && config.allowEmpty && (
+                        <button
+                            onClick={() => handleSubmit('')}
+                            className="w-full mt-2 bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold py-3 rounded-xl transition-colors"
+                        >
+                            Clear selection
                         </button>
                     )}
                 </motion.div>

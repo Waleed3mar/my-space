@@ -5,7 +5,7 @@ import sqlite3
 import json
 import logging
 import time
-from rule_engine import apply_rules
+from rule_engine import _check_condition, apply_rules
 from database import init_db, get_db_connection
 
 # Configure Logging
@@ -65,6 +65,17 @@ class TestRuleEngine(unittest.TestCase):
         # Cleanup
         if os.path.exists(TEST_DIR):
             shutil.rmtree(TEST_DIR)
+
+    def test_list_conditions_are_case_insensitive(self):
+        item = {"tags": ["Favorite", "CyberPunk"]}
+        self.assertTrue(_check_condition(item, {"field": "tags", "operator": "equals", "value": "favorite"}))
+        self.assertTrue(_check_condition(item, {"field": "tags", "operator": "contains", "value": "punk"}))
+
+    def test_invalid_numeric_condition_is_safe(self):
+        self.assertFalse(_check_condition(
+            {"size_mb": None},
+            {"field": "size_mb", "operator": "gt", "value": None},
+        ))
 
     @patch('database.get_db_connection')
     def test_condition_logic(self, mock_db_conn):

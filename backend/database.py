@@ -21,6 +21,52 @@ def get_db_connection():
     return conn
 
 
+def sync_media_taxonomy_tags(conn, media_id: int, tag_names):
+    """Persist media tags through the normalized taxonomy tables.
+
+    Import/capture tools historically wrote only the legacy `media_assets.tags`
+    JSON cache.  Current Gallery filtering reads `tags` + `media_tags`, so every
+    importer must also create those relationships.  FAV/HIDDEN remain reserved
+    media state names and are promoted to their dedicated flags.
+    The caller owns commit/rollback.
+    """
+    normalized = []
+    seen = set()
+    for raw_name in tag_names or []:
+        name = str(raw_name or "").strip()
+        if not name:
+            continue
+        key = name.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        normalized.append(name)
+
+    for name in normalized:
+        upper = name.upper()
+        if upper == "FAV":
+            conn.execute("UPDATE media_assets SET is_favorite = 1 WHERE id = ?", (media_id,))
+            continue
+        if upper == "HIDDEN":
+            conn.execute("UPDATE media_assets SET is_hidden = 1 WHERE id = ?", (media_id,))
+            continue
+
+        row = conn.execute("SELECT id FROM tags WHERE name = ?", (name,)).fetchone()
+        if row:
+            tag_id = row["id"]
+            conn.execute("UPDATE tags SET is_active = 1 WHERE id = ?", (tag_id,))
+        else:
+            cursor = conn.execute("INSERT INTO tags (name, is_active) VALUES (?, 1)", (name,))
+            tag_id = cursor.lastrowid
+
+        conn.execute(
+            "INSERT OR IGNORE INTO media_tags (media_id, tag_id) VALUES (?, ?)",
+            (media_id, tag_id),
+        )
+
+    return normalized
+
+
 def delete_media_asset_record(conn, asset_id: int):
     """Delete one media row and all relationships that point at it.
 
@@ -32,7 +78,9 @@ def delete_media_asset_record(conn, asset_id: int):
     conn.execute("UPDATE characters SET secondary_id = NULL WHERE secondary_id = ?", (asset_id,))
     conn.execute("UPDATE characters SET banner_id = NULL WHERE banner_id = ?", (asset_id,))
     conn.execute("UPDATE tags SET avatar_id = NULL WHERE avatar_id = ?", (asset_id,))
+    conn.execute("UPDATE studios SET image_id = NULL WHERE image_id = ?", (asset_id,))
     conn.execute("DELETE FROM media_tags WHERE media_id = ?", (asset_id,))
+    conn.execute("DELETE FROM character_visual_details WHERE media_asset_id = ?", (asset_id,))
     conn.execute("DELETE FROM character_media WHERE media_asset_id = ?", (asset_id,))
     marker_rows = conn.execute(
         "SELECT thumbnail_path FROM video_markers WHERE media_id = ?", (asset_id,)
@@ -175,7 +223,11 @@ def init_db():
             banner_id INTEGER,
             rating INTEGER DEFAULT 0,
             custom_fields TEXT,
+            favorite BOOLEAN NOT NULL DEFAULT 0,
+            hidden BOOLEAN NOT NULL DEFAULT 0,
+            archived BOOLEAN NOT NULL DEFAULT 0,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP,
             FOREIGN KEY(avatar_id) REFERENCES media_assets(id),
             FOREIGN KEY(secondary_id) REFERENCES media_assets(id),
             FOREIGN KEY(banner_id) REFERENCES media_assets(id)
@@ -185,9 +237,133 @@ def init_db():
         CREATE TABLE IF NOT EXISTS character_media (
             character_id INTEGER,
             media_asset_id INTEGER,
+            linked_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             PRIMARY KEY (character_id, media_asset_id),
             FOREIGN KEY(character_id) REFERENCES characters(id),
             FOREIGN KEY(media_asset_id) REFERENCES media_assets(id)
+        )
+    ''')
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS character_visual_detail_groups (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+            is_system BOOLEAN NOT NULL DEFAULT 0,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    ''')
+    cursor.execute('''
+        INSERT OR IGNORE INTO character_visual_detail_groups (id, name, is_system)
+        VALUES (1, 'General', 1)
+    ''')
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS character_visual_details (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            character_id INTEGER NOT NULL,
+            media_asset_id INTEGER NOT NULL,
+            label TEXT NOT NULL,
+            group_id INTEGER NOT NULL DEFAULT 1,
+            shape TEXT NOT NULL DEFAULT 'rect',
+            crop_x REAL NOT NULL,
+            crop_y REAL NOT NULL,
+            crop_width REAL NOT NULL,
+            crop_height REAL NOT NULL,
+            note TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY(character_id) REFERENCES characters(id) ON DELETE CASCADE,
+            FOREIGN KEY(media_asset_id) REFERENCES media_assets(id) ON DELETE CASCADE,
+            FOREIGN KEY(group_id) REFERENCES character_visual_detail_groups(id)
+        )
+    ''')
+    cursor.execute('''
+        CREATE INDEX IF NOT EXISTS idx_character_visual_details_character
+        ON character_visual_details(character_id, label)
+    ''')
+    cursor.execute('''
+        CREATE INDEX IF NOT EXISTS idx_character_visual_details_media
+        ON character_visual_details(media_asset_id)
+    ''')
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS plugin_installations (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            version TEXT,
+            category TEXT NOT NULL,
+            provider_type TEXT NOT NULL,
+            source_url TEXT,
+            install_path TEXT NOT NULL,
+            manifest_json TEXT NOT NULL DEFAULT '{}',
+            enabled BOOLEAN NOT NULL DEFAULT 1,
+            installed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    ''')
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS character_external_identities (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            character_id INTEGER NOT NULL,
+            provider_id TEXT NOT NULL,
+            external_id TEXT,
+            source_url TEXT,
+            metadata_json TEXT NOT NULL DEFAULT '{}',
+            last_synced_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(character_id, provider_id),
+            UNIQUE(provider_id, external_id),
+            FOREIGN KEY(character_id) REFERENCES characters(id) ON DELETE CASCADE,
+            FOREIGN KEY(provider_id) REFERENCES plugin_installations(id) ON DELETE CASCADE
+        )
+    ''')
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS character_featured_media (
+            character_id INTEGER NOT NULL,
+            media_asset_id INTEGER NOT NULL,
+            position INTEGER NOT NULL DEFAULT 0,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (character_id, media_asset_id),
+            FOREIGN KEY(character_id) REFERENCES characters(id) ON DELETE CASCADE,
+            FOREIGN KEY(media_asset_id) REFERENCES media_assets(id) ON DELETE CASCADE
+        )
+    ''')
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS character_notes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            character_id INTEGER NOT NULL,
+            body TEXT NOT NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY(character_id) REFERENCES characters(id) ON DELETE CASCADE
+        )
+    ''')
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS character_relations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            character_id INTEGER NOT NULL,
+            related_character_id INTEGER NOT NULL,
+            relation_type TEXT NOT NULL DEFAULT 'Related',
+            note TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(character_id, related_character_id, relation_type),
+            FOREIGN KEY(character_id) REFERENCES characters(id) ON DELETE CASCADE,
+            FOREIGN KEY(related_character_id) REFERENCES characters(id) ON DELETE CASCADE
+        )
+    ''')
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS character_collections (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL UNIQUE,
+            color TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    ''')
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS character_collection_members (
+            collection_id INTEGER NOT NULL,
+            character_id INTEGER NOT NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (collection_id, character_id),
+            FOREIGN KEY(collection_id) REFERENCES character_collections(id) ON DELETE CASCADE,
+            FOREIGN KEY(character_id) REFERENCES characters(id) ON DELETE CASCADE
         )
     ''')
     cursor.execute('''
@@ -197,6 +373,8 @@ def init_db():
             is_active BOOLEAN DEFAULT 1,
             avatar_id INTEGER,
             aliases TEXT, -- JSON array of strings
+            description TEXT DEFAULT '',
+            favorite BOOLEAN NOT NULL DEFAULT 0,
             parent_id INTEGER,
             FOREIGN KEY(avatar_id) REFERENCES media_assets(id),
             FOREIGN KEY(parent_id) REFERENCES tags(id)
@@ -207,6 +385,21 @@ def init_db():
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             name TEXT UNIQUE NOT NULL,
             is_active BOOLEAN DEFAULT 1
+        )
+    ''')
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS studios (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT UNIQUE NOT NULL,
+            is_active BOOLEAN DEFAULT 1,
+            aliases TEXT,
+            description TEXT DEFAULT '',
+            url TEXT DEFAULT '',
+            favorite BOOLEAN NOT NULL DEFAULT 0,
+            image_id INTEGER,
+            parent_id INTEGER,
+            FOREIGN KEY(image_id) REFERENCES media_assets(id),
+            FOREIGN KEY(parent_id) REFERENCES studios(id)
         )
     ''')
     cursor.execute('''
@@ -311,6 +504,10 @@ def init_db():
         cursor.execute('ALTER TABLE media_assets ADD COLUMN album_id INTEGER REFERENCES albums(id)')
     except sqlite3.OperationalError:
         pass
+    try:
+        cursor.execute('ALTER TABLE media_assets ADD COLUMN studio_id INTEGER REFERENCES studios(id)')
+    except sqlite3.OperationalError:
+        pass
     cursor.execute("PRAGMA table_info(scan_locations)")
     scan_location_columns = {row[1] for row in cursor.fetchall()}
     if 'created_at' not in scan_location_columns:
@@ -338,15 +535,37 @@ def init_db():
         'ALTER TABLE characters ADD COLUMN bio TEXT',
         'ALTER TABLE characters ADD COLUMN tags TEXT',
         'ALTER TABLE characters ADD COLUMN root_folder TEXT',
+        'ALTER TABLE characters ADD COLUMN favorite BOOLEAN NOT NULL DEFAULT 0',
+        'ALTER TABLE characters ADD COLUMN hidden BOOLEAN NOT NULL DEFAULT 0',
+        'ALTER TABLE characters ADD COLUMN archived BOOLEAN NOT NULL DEFAULT 0',
+        'ALTER TABLE characters ADD COLUMN updated_at TIMESTAMP',
+        'ALTER TABLE character_media ADD COLUMN linked_at TIMESTAMP',
+        'ALTER TABLE character_visual_details ADD COLUMN group_id INTEGER NOT NULL DEFAULT 1',
+        "ALTER TABLE character_visual_details ADD COLUMN shape TEXT NOT NULL DEFAULT 'rect'",
         'ALTER TABLE tags ADD COLUMN avatar_id INTEGER',
         'ALTER TABLE tags ADD COLUMN aliases TEXT',
         'ALTER TABLE tags ADD COLUMN parent_id INTEGER',
+        "ALTER TABLE tags ADD COLUMN description TEXT DEFAULT ''",
+        'ALTER TABLE tags ADD COLUMN favorite BOOLEAN NOT NULL DEFAULT 0',
+        "ALTER TABLE studios ADD COLUMN description TEXT DEFAULT ''",
+        "ALTER TABLE studios ADD COLUMN url TEXT DEFAULT ''",
+        'ALTER TABLE studios ADD COLUMN favorite BOOLEAN NOT NULL DEFAULT 0',
+        'ALTER TABLE studios ADD COLUMN image_id INTEGER',
+        'ALTER TABLE studios ADD COLUMN parent_id INTEGER',
     ]:
         try:
             cursor.execute(col_def)
         except sqlite3.OperationalError:
             pass
 
+    cursor.execute('''
+        CREATE INDEX IF NOT EXISTS idx_character_visual_details_group
+        ON character_visual_details(group_id)
+    ''')
+
+    cursor.execute(
+        'UPDATE characters SET updated_at = created_at WHERE updated_at IS NULL'
+    )
     # Use generic generic storage for JSON in SQLite TEXT columns
     conn.commit()
     conn.close()

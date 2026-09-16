@@ -1,5 +1,6 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { API_BASE } from '../../config';
+import { confirmActivity, notifyActivity } from '../../lib/activityCenter';
 
 // Reusing Icons
 const PlayIcon = () => <svg viewBox="0 0 24 24" fill="none" className="w-4 h-4" stroke="currentColor" strokeWidth="2"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>;
@@ -10,55 +11,144 @@ const CheckCircleIcon = () => <svg viewBox="0 0 24 24" fill="none" className="w-
 function parseSmartTime(timeStr) {
     try {
         if (!timeStr) return null;
-        const cleanStr = timeStr.toString().replace(':', '.').replace(',', '.');
-        const parts = cleanStr.split('.').map(Number);
-        if (parts.some(isNaN)) return null;
-
+        const raw = timeStr.toString().trim().replace(',', '.');
         let h = 0, m = 0, s = 0;
-        if (parts.length === 1) s = parts[0];
-        else if (parts.length === 2) { m = parts[0]; s = parts[1]; }
-        else if (parts.length === 3) { h = parts[0]; m = parts[1]; s = parts[2]; }
-        else return null;
 
-        if (s >= 60) { m += Math.floor(s / 60); s = s % 60; }
-        if (m >= 60) { h += Math.floor(m / 60); m = m % 60; }
+        if (raw.includes(':')) {
+            const parts = raw.split(':');
+            if (parts.length === 2) {
+                m = Number(parts[0]);
+                s = Number(parts[1]);
+            } else if (parts.length === 3) {
+                h = Number(parts[0]);
+                m = Number(parts[1]);
+                s = Number(parts[2]);
+            } else return null;
+        } else {
+            const parts = raw.split('.');
+            if (parts.some(part => !/^\d+$/.test(part))) return null;
+            const numbers = parts.map(Number);
+            if (numbers.length === 1) s = numbers[0];
+            else if (numbers.length === 2) [m, s] = numbers;
+            else if (numbers.length === 3) [h, m, s] = numbers;
+            else return null;
+        }
 
-        return `${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+        if (![h, m, s].every(value => Number.isFinite(value) && value >= 0)) return null;
+        const total = h * 3600 + m * 60 + s;
+        h = Math.floor(total / 3600);
+        m = Math.floor((total % 3600) / 60);
+        s = total % 60;
+        const secondText = Number.isInteger(s)
+            ? String(s).padStart(2, '0')
+            : s.toFixed(3).replace(/0+$/, '').replace(/[.]$/, '').padStart(4, '0');
+        return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${secondText}`;
     } catch {
         return null;
     }
 }
 
-export function VideoEater() {
+function normalizedTimeToSeconds(value) {
+    if (!value) return null;
+    const parts = String(value).split(':').map(Number);
+    if (parts.length !== 3 || parts.some(part => !Number.isFinite(part))) return null;
+    return parts[0] * 3600 + parts[1] * 60 + parts[2];
+}
+
+function taskMatchesSegment(task, url, start, end) {
+    if (!task) return false;
+    if (task.meta?.kind === 'video_eater') {
+        return task.meta.url === url && task.meta.start === start && task.meta.end === end;
+    }
+    return task.name?.includes(start) && task.name?.includes(end);
+}
+
+export function VideoEater({ isActive = true }) {
     const [editorText, setEditorText] = useState(() => localStorage.getItem('videoEaterScript') || "");
     const [history, setHistory] = useState([]);
     const [queueData, setQueueData] = useState({ queue: [], active: 0, max_concurrent: 1 });
+    const extensionInboxBusyRef = useRef(false);
+    const extensionInboxSeenRef = useRef(localStorage.getItem('videoEaterExtensionInboxSeen') || '');
 
     // Save editor content on change
     useEffect(() => {
         localStorage.setItem('videoEaterScript', editorText);
     }, [editorText]);
 
+
+    const fetchExtensionInbox = async () => {
+        if (extensionInboxBusyRef.current) return;
+        extensionInboxBusyRef.current = true;
+        try {
+            const res = await fetch(`${API_BASE}/api/settings/video_eater_extension_inbox`);
+            if (!res.ok) return;
+            const data = await res.json();
+            if (!data?.value) return;
+
+            let envelope;
+            try {
+                envelope = JSON.parse(data.value);
+            } catch {
+                return;
+            }
+            if (!envelope?.id || !envelope?.text || envelope.id === extensionInboxSeenRef.current) return;
+
+            const incomingText = envelope.text.trim();
+            if (!incomingText) return;
+            setEditorText(current => current.trim()
+                ? `${current.trimEnd()}\n\n${incomingText}`
+                : incomingText
+            );
+            extensionInboxSeenRef.current = envelope.id;
+            localStorage.setItem('videoEaterExtensionInboxSeen', envelope.id);
+
+            await fetch(`${API_BASE}/api/settings/video_eater_extension_inbox`, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ value: '' })
+            });
+        } catch (e) {
+            console.error('Failed to receive Video Clipper payload', e);
+        } finally {
+            extensionInboxBusyRef.current = false;
+        }
+    };
+
     // Fetch History & Queue
     const fetchHistory = async () => {
         try {
             const hRes = await fetch(`${API_BASE}/api/tools/video_eater/history`);
-            if (hRes.ok) setHistory(await hRes.json());
+            if (!hRes.ok) throw new Error(`History request failed (${hRes.status})`);
+            const historyData = await hRes.json();
+            setHistory(Array.isArray(historyData) ? historyData : []);
             
             const qRes = await fetch(`${API_BASE}/api/tasks`);
-            if (qRes.ok) setQueueData(await qRes.json());
+            if (!qRes.ok) throw new Error(`Task queue request failed (${qRes.status})`);
+            const taskData = await qRes.json();
+            setQueueData({
+                ...taskData,
+                queue: Array.isArray(taskData?.queue) ? taskData.queue : []
+            });
         } catch (e) {
             console.error('Failed to fetch history', e);
         }
     };
 
     const clearHistory = async () => {
-        if (!confirm("Are you sure you want to wipe all download history?")) return;
+        const confirmed = await confirmActivity('This clears the Video Eater download-history records. Downloaded media files are not removed.', {
+            title: 'Clear Video Eater history?',
+            confirmLabel: 'Clear history',
+            tone: 'danger',
+        });
+        if (!confirmed) return;
         try {
-            await fetch(`${API_BASE}/api/tools/video_eater/history`, { method: 'DELETE' });
-            fetchHistory();
+            const response = await fetch(`${API_BASE}/api/tools/video_eater/history`, { method: 'DELETE' });
+            if (!response.ok) throw new Error(`History clear failed (${response.status})`);
+            await fetchHistory();
+            notifyActivity({ level: 'success', source: 'Creative Suite', title: 'Video Eater history cleared', message: 'Download history records were removed.' });
         } catch (e) {
             console.error('Failed to clear history', e);
+            notifyActivity({ level: 'error', source: 'Creative Suite', title: 'History clear failed', message: e.message || 'Could not clear Video Eater history.' });
         }
     };
 
@@ -66,48 +156,62 @@ export function VideoEater() {
         // Enqueue valid segments not yet processed
         if (!parsedTree || parsedTree.length === 0) return;
         
-        let processed = false;
+        let queuedCount = 0;
+        let failedCount = 0;
         for (const job of parsedTree) {
             const { url, globalTag, segments } = job;
             // Filter out segments that are already pending/running/done
             const newSegments = segments.filter(seg => {
-                const isCompleted = history.some(h => h.url === url && Math.abs(h.start_time - seg.start) < 2 && Math.abs(h.end_time - seg.end) < 2 && h.status === 'completed');
-                const isDownloading = queueData.queue.some(q => q.name.includes(seg.start) && q.name.includes(seg.end));
-                const inHistoryQueue = history.some(h => h.url === url && Math.abs(h.start_time - seg.start) < 2 && Math.abs(h.end_time - seg.end) < 2 && h.status !== 'error');
+                const isCompleted = history.some(h => h.url === url && h.start_time === seg.start && h.end_time === seg.end && h.status === 'completed');
+                const isDownloading = [queueData.current_task, ...queueData.queue].some(q => taskMatchesSegment(q, url, seg.start, seg.end));
+                const inHistoryQueue = history.some(h => h.url === url && h.start_time === seg.start && h.end_time === seg.end && h.status !== 'error');
                 return !isCompleted && !isDownloading && !inHistoryQueue;
             });
 
             if (newSegments.length > 0) {
                 try {
-                    await fetch(`${API_BASE}/api/tools/video_eater/eat`, {
+                    const response = await fetch(`${API_BASE}/api/tools/video_eater/eat`, {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ url, global_tag: globalTag, segments: newSegments.map(s => ({start: s.start, end: s.end, tag: s.tag})) })
                     });
-                    processed = true;
-                } catch { console.error('Enqueuing failed'); }
+                    if (!response.ok) throw new Error(`Queue request failed (${response.status})`);
+                    queuedCount += newSegments.length;
+                } catch (error) {
+                    failedCount += newSegments.length;
+                    console.error('Enqueuing failed', error);
+                }
             }
         }
         
         // Always ensure queue is unpaused when manually triggered
         if (queueData.is_paused) {
             try {
-                await fetch(`${API_BASE}/api/tasks/resume`, { method: 'POST' });
+                const response = await fetch(`${API_BASE}/api/tasks/resume`, { method: 'POST' });
+                if (!response.ok) throw new Error(`Resume request failed (${response.status})`);
             } catch (e) {
                 console.error('Failed to resume', e);
+                notifyActivity({ level: 'error', source: 'Creative Suite', title: 'Queue resume failed', message: e.message || 'Could not resume the task queue.' });
             }
         }
         
-        if (processed) {
-            fetchHistory();
+        if (queuedCount > 0) {
+            await fetchHistory();
+            window.dispatchEvent(new Event('my-space-task-queue-changed'));
+            notifyActivity({
+                level: failedCount ? 'warning' : 'success',
+                source: 'Creative Suite',
+                title: failedCount ? 'Video Eater queued with issues' : 'Video Eater queued',
+                message: failedCount ? `${queuedCount} segment(s) queued · ${failedCount} failed to queue` : `${queuedCount} segment(s) added to the task queue.`,
+            });
         } else {
-            alert("No new segments to download. Everything staged is already in history or queue.");
+            notifyActivity({ level: 'info', source: 'Creative Suite', title: 'Nothing new to queue', message: 'Every valid staged segment is already queued or present in history.' });
         }
     };
 
     const handleRedownload = async (url, globalTag, segment) => {
         try {
-            await fetch(`${API_BASE}/api/tools/video_eater/eat`, {
+            const response = await fetch(`${API_BASE}/api/tools/video_eater/eat`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ 
@@ -116,46 +220,62 @@ export function VideoEater() {
                     segments: [{start: segment.start, end: segment.end, tag: segment.tag}] 
                 })
             });
+            if (!response.ok) throw new Error(`Queue request failed (${response.status})`);
             if (queueData.is_paused) {
-                await fetch(`${API_BASE}/api/tasks/resume`, { method: 'POST' });
+                const resumeResponse = await fetch(`${API_BASE}/api/tasks/resume`, { method: 'POST' });
+                if (!resumeResponse.ok) throw new Error(`Resume request failed (${resumeResponse.status})`);
             }
-            fetchHistory();
-        } catch { console.error('Enqueuing failed'); }
+            await fetchHistory();
+            window.dispatchEvent(new Event('my-space-task-queue-changed'));
+            notifyActivity({ level: 'success', source: 'Creative Suite', title: 'Segment requeued', message: `${segment.start} → ${segment.end}` });
+        } catch (error) {
+            console.error('Enqueuing failed', error);
+            notifyActivity({ level: 'error', source: 'Creative Suite', title: 'Segment queue failed', message: error.message || 'Could not queue the segment.' });
+        }
     };
 
     const togglePause = async () => {
         try {
             const endpoint = queueData.is_paused ? 'resume' : 'pause';
-            await fetch(`${API_BASE}/api/tasks/${endpoint}`, { method: 'POST' });
-            fetchHistory();
+            const response = await fetch(`${API_BASE}/api/tasks/${endpoint}`, { method: 'POST' });
+            if (!response.ok) throw new Error(`Queue ${endpoint} failed (${response.status})`);
+            await fetchHistory();
         } catch (e) {
             console.error('Failed to toggle pause', e);
+            notifyActivity({ level: 'error', source: 'Creative Suite', title: 'Queue control failed', message: e.message || 'Could not change queue state.' });
         }
     };
 
     useEffect(() => {
-        // eslint-disable-next-line react-hooks/set-state-in-effect -- initial async hydration for history and queue state
-        fetchHistory();
-        const interval = setInterval(fetchHistory, 10000); // slow poll — WS handles live updates
-        return () => clearInterval(interval);
-    }, []);
+        if (!isActive) return undefined;
+        const poll = () => {
+            if (!document.hidden) fetchHistory();
+        };
+        poll();
+        const interval = setInterval(poll, 10000); // fallback poll; global Activity Center handles live task feedback
+        document.addEventListener('visibilitychange', poll);
+        return () => {
+            clearInterval(interval);
+            document.removeEventListener('visibilitychange', poll);
+        };
+    }, [isActive]);
 
-    // Config Concurrency
-    const updateConcurrency = async (val) => {
-        try {
-            await fetch(`${API_BASE}/api/tasks/concurrency`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ max_concurrent: val })
-            });
-            fetchHistory();
-        } catch (e) {
-            console.error('Failed to update concurrency', e);
-        }
-    };
+
+    useEffect(() => {
+        if (!isActive) return undefined;
+        const pollInbox = () => {
+            if (!document.hidden) fetchExtensionInbox();
+        };
+        pollInbox();
+        const interval = setInterval(pollInbox, 2500);
+        document.addEventListener('visibilitychange', pollInbox);
+        return () => {
+            clearInterval(interval);
+            document.removeEventListener('visibilitychange', pollInbox);
+        };
+    }, [isActive]);
 
     // Client Side Parser
-    // eslint-disable-next-line react-hooks/preserve-manual-memoization -- parsing is intentionally cached between frequent polling renders
     const parsedTree = useMemo(() => {
         const lines = editorText.split('\n');
         const newJobs = [];
@@ -168,7 +288,7 @@ export function VideoEater() {
             // Check if line is a URL
             if (line.startsWith('http')) {
                 if (currentJob) newJobs.push(currentJob);
-                currentJob = { url: line, globalTag: "NoTag", segments: [], errors: [] };
+                currentJob = { url: line, globalTag: "", segments: [], errors: [] };
                 continue;
             }
 
@@ -193,8 +313,12 @@ export function VideoEater() {
                 const sTime = parseSmartTime(sRaw);
                 const eTime = parseSmartTime(eRaw);
 
+                const startSeconds = normalizedTimeToSeconds(sTime);
+                const endSeconds = normalizedTimeToSeconds(eTime);
                 if (!sTime || !eTime) {
                     currentJob.errors.push({ lineIndex: i, text: "Invalid time format (Use 1.20, 2:30:15, etc.)" });
+                } else if (startSeconds === null || endSeconds === null || endSeconds <= startSeconds) {
+                    currentJob.errors.push({ lineIndex: i, text: "End time must be later than start time" });
                 } else {
                     currentJob.segments.push({ lineIndex: i, rawStart: sRaw, rawEnd: eRaw, start: sTime, end: eTime, tag: localTag });
                 }
@@ -232,7 +356,7 @@ export function VideoEater() {
     };
 
     return (
-        <div className="flex h-full w-full bg-[#0a0f18] text-slate-300 grid grid-cols-3 gap-4 p-4 overflow-hidden">
+        <div className="section-theme-surface tools-theme-surface video-eater-layout flex h-full w-full grid grid-cols-3 gap-4 p-4 overflow-hidden">
             {/* Panel 1: Code Editor */}
             <div className="col-span-1 bg-slate-900/50 border border-slate-800 rounded-xl overflow-hidden flex flex-col">
                 <div className="bg-slate-950 px-4 py-3 border-b border-slate-800 flex justify-between items-center">
@@ -291,7 +415,7 @@ export function VideoEater() {
                                     {job.segments.map((s, i) => {
                                         const isCompleted = history.some(h => h.url === job.url && h.start_time === s.start && h.end_time === s.end && h.status === 'completed');
                                         const isError = history.some(h => h.url === job.url && h.start_time === s.start && h.end_time === s.end && h.status === 'error');
-                                        const inQueue = queueData.queue.some(q => q.name.includes(s.start) && q.name.includes(s.end));
+                                        const inQueue = [queueData.current_task, ...queueData.queue].some(q => taskMatchesSegment(q, job.url, s.start, s.end));
 
                                         return (
                                         <div key={i} className={`relative p-3 rounded-lg border ${isCompleted ? 'bg-emerald-900/20 border-emerald-500/20' : isError ? 'bg-rose-900/20 border-rose-500/20' : inQueue ? 'bg-indigo-900/20 border-indigo-500/50' : 'bg-slate-950 border-slate-800'}`}>
@@ -349,13 +473,7 @@ export function VideoEater() {
                         </button>
                         
                         <div className="w-px h-4 bg-slate-800 mx-1"></div>
-                        <span className="text-slate-500 text-xs">Threads:</span>
-                        <input 
-                            type="number" min="1" max="10" 
-                            value={queueData.max_concurrent} 
-                            onChange={(e) => updateConcurrency(parseInt(e.target.value) || 1)}
-                            className="w-10 bg-slate-900 border border-slate-800 rounded p-1 outline-none text-slate-300 text-center text-xs"
-                        />
+                        <span className="text-slate-500 text-xs" title="Serial execution keeps task progress and cancellation deterministic">Queue: Serial</span>
                     </div>
                 </div>
                 <div className="flex-1 overflow-y-auto p-4 flex flex-col gap-2">

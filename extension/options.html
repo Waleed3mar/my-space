@@ -1,69 +1,159 @@
 <!DOCTYPE html>
-<html lang="ar" dir="rtl">
+<html lang="en" dir="ltr">
 <head>
     <meta charset="UTF-8">
-    <title>إعدادات إضافة My Space</title>
-    <style>
-        body {
-            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
-            background-color: #0f172a;
-            color: #e2e8f0;
-            padding: 20px;
-            max-width: 600px;
-            margin: 0 auto;
-        }
-        h1 { color: #38bdf8; font-size: 24px; border-bottom: 2px solid #1e293b; padding-bottom: 10px; }
-        .form-group { margin-bottom: 20px; }
-        label { display: block; margin-bottom: 8px; font-weight: bold; }
-        select, textarea {
-            width: 100%;
-            padding: 10px;
-            background-color: #1e293b;
-            color: #f8fafc;
-            border: 1px solid #334155;
-            border-radius: 6px;
-            box-sizing: border-box;
-            font-family: monospace;
-            direction: ltr; /* English text for URLs */
-        }
-        select { direction: rtl; } /* Arabic for dropdown */
-        textarea { height: 100px; resize: vertical; }
-        .help-text { font-size: 13px; color: #94a3b8; margin-top: 5px; display: block; }
-        button {
-            background-color: #38bdf8;
-            color: #0f172a;
-            border: none;
-            padding: 10px 20px;
-            font-size: 16px;
-            font-weight: bold;
-            border-radius: 6px;
-            cursor: pointer;
-            transition: background-color 0.2s;
-        }
-        button:hover { background-color: #0284c7; }
-        #status { margin-top: 15px; font-weight: bold; color: #22c55e; display: none; }
-    </style>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>My Space Companion Settings</title>
+    <link rel="stylesheet" href="options.css">
 </head>
-<body>
-    <h1>إعدادات تفعيل الإضافة</h1>
-    
-    <div class="form-group">
-        <label for="filterMode">صلاحيات تفعيل الإضافة على المواقع:</label>
-        <select id="filterMode">
-            <option value="all">تفعيل على كل المواقع (All Sites)</option>
-            <option value="include">مواقع محددة فقط (Specific Sites)</option>
-            <option value="exclude">كل المواقع ماعدا (Exclude Specific Sites)</option>
-        </select>
-    </div>
+<body data-theme="dark_default">
+    <main class="settings-shell">
+        <header class="settings-header">
+            <div>
+                <div class="eyebrow">MY SPACE COMPANION</div>
+                <h1>Extension Settings</h1>
+                <p>Local-first settings with automatic My Space database sync.</p>
+            </div>
+            <div class="header-meta">
+                <span id="connectionStatus" class="status-pill loading">Connecting…</span>
+                <span id="currentSite" class="site-pill">Current site: —</span>
+            </div>
+        </header>
 
-    <div class="form-group" id="sitesContainer">
-        <label for="sitesList">قائمة المواقع (مفصولة بمسافة):</label>
-        <textarea id="sitesList" placeholder="example.com perchance.org openai.com"></textarea>
-        <span class="help-text">أدخل روابط المواقع بدون https:// ، وافصل بينهم بمسافة (Space).</span>
-    </div>
+        <section class="settings-card">
+            <div class="section-heading">
+                <div>
+                    <span class="section-kicker">IMAGE CAPTURE</span>
+                    <h2>Site activation</h2>
+                </div>
+                <div class="current-site-actions">
+                    <button id="imageIncludeCurrent" class="secondary-btn">Include This Site</button>
+                    <button id="imageExcludeCurrent" class="secondary-btn">Exclude This Site</button>
+                </div>
+            </div>
 
-    <button id="saveBtn">حفظ الإعدادات</button>
-    <div id="status">تم حفظ الإعدادات بنجاح!</div>
+            <label for="imageMode">Activation mode</label>
+            <select id="imageMode">
+                <option value="all">All Sites</option>
+                <option value="include">Include Only</option>
+                <option value="exclude">All Except</option>
+            </select>
+
+            <div class="lists-grid">
+                <div>
+                    <label for="imageIncludeSites">Included sites</label>
+                    <textarea id="imageIncludeSites" spellcheck="false" placeholder="example.com&#10;another-site.com"></textarea>
+                </div>
+                <div>
+                    <label for="imageExcludeSites">Excluded sites</label>
+                    <textarea id="imageExcludeSites" spellcheck="false" placeholder="blocked-site.com"></textarea>
+                </div>
+            </div>
+            <p class="help-text">Hosts are normalized automatically. Protocol, paths, ports and leading www are removed.</p>
+        </section>
+
+        <section class="settings-card">
+            <div class="section-heading">
+                <div>
+                    <span class="section-kicker">VIDEO CLIPPER</span>
+                    <h2>Site activation</h2>
+                </div>
+                <div class="current-site-actions">
+                    <button id="videoIncludeCurrent" class="secondary-btn">Include This Site</button>
+                    <button id="videoExcludeCurrent" class="secondary-btn">Exclude This Site</button>
+                </div>
+            </div>
+
+            <label for="videoMode">Activation mode</label>
+            <select id="videoMode">
+                <option value="all">All Sites</option>
+                <option value="include">Include Only</option>
+                <option value="exclude">All Except</option>
+            </select>
+
+            <div class="lists-grid">
+                <div>
+                    <label for="videoIncludeSites">Included sites</label>
+                    <textarea id="videoIncludeSites" spellcheck="false" placeholder="example.com"></textarea>
+                </div>
+                <div>
+                    <label for="videoExcludeSites">Excluded sites</label>
+                    <textarea id="videoExcludeSites" spellcheck="false" placeholder="blocked-site.com"></textarea>
+                </div>
+            </div>
+            <p class="help-text">Image Capture and Video Clipper rules are fully independent.</p>
+        </section>
+
+        <section class="settings-card">
+            <div class="section-heading">
+                <div>
+                    <span class="section-kicker">VIDEO PANEL</span>
+                    <h2>Panel behavior</h2>
+                </div>
+                <button id="resetPanelPosition" class="secondary-btn small-btn">Reset Position</button>
+            </div>
+
+            <div class="toggle-grid">
+                <label class="toggle-row" for="panelEnabled">
+                    <span>
+                        <b>Show panel globally</b>
+                        <small>Hide or show the injected panel across matching pages.</small>
+                    </span>
+                    <input id="panelEnabled" type="checkbox">
+                </label>
+
+                <label class="toggle-row" for="panelCollapsed">
+                    <span>
+                        <b>Collapsed panel</b>
+                        <small>Keep the panel as a compact floating pill.</small>
+                    </span>
+                    <input id="panelCollapsed" type="checkbox">
+                </label>
+            </div>
+
+            <div class="range-row">
+                <label for="panelOpacity">Panel opacity</label>
+                <input id="panelOpacity" type="range" min="25" max="100" step="1" value="94">
+                <span id="panelOpacityValue">94%</span>
+            </div>
+        </section>
+
+        <section class="settings-card">
+            <div class="section-heading">
+                <div>
+                    <span class="section-kicker">APPEARANCE</span>
+                    <h2>Theme</h2>
+                </div>
+                <span id="appThemeValue" class="site-pill">My Space: Dark Default</span>
+            </div>
+
+            <div class="theme-grid">
+                <div>
+                    <label for="themeMode">Theme mode</label>
+                    <select id="themeMode">
+                        <option value="sync">Sync with My Space</option>
+                        <option value="manual">Manual theme</option>
+                    </select>
+                </div>
+                <div>
+                    <label for="manualTheme">Manual theme</label>
+                    <select id="manualTheme">
+                        <option value="dark_default">Dark Default</option>
+                        <option value="white_default">Light Default</option>
+                        <option value="apple_glass">Apple Glass</option>
+                    </select>
+                </div>
+            </div>
+        </section>
+
+        <div class="save-bar">
+            <div>
+                <strong id="saveStatus">Ready</strong>
+                <span id="syncHint">Changes are cached locally even when My Space is offline.</span>
+            </div>
+            <button id="saveBtn" class="primary-btn">Save Settings</button>
+        </div>
+    </main>
 
     <script src="options.js"></script>
 </body>

@@ -1,42 +1,58 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
+import { API_BASE } from "../../config";
+import { confirmActivity, notifyActivity } from "../../lib/activityCenter";
 
-export function PerchanceDashboard({ isActive }) {
+export function PerchanceDashboard({ isActive, enableAnimations = true }) {
   const [sessions, setSessions] = useState([]);
   const [selectedSession, setSelectedSession] = useState(null);
   const [activeImage, setActiveImage] = useState(null);
   const [displayedCount, setDisplayedCount] = useState(70);
+  const lastFetchErrorRef = useRef("");
 
   const fetchSessions = async () => {
     try {
-      const res = await fetch("http://localhost:8000/api/tools/perchance");
+      const res = await fetch(`${API_BASE}/api/tools/perchance`);
+      if (!res.ok) throw new Error(`Session list request failed (${res.status})`);
       const data = await res.json();
-      setSessions(data);
+      setSessions(Array.isArray(data) ? data : []);
+      lastFetchErrorRef.current = "";
     } catch (err) {
       console.error("Error fetching sessions:", err);
+      if (lastFetchErrorRef.current !== err.message) {
+        lastFetchErrorRef.current = err.message;
+        notifyActivity({ level: 'error', source: 'Creative Suite', title: 'Perchance sessions unavailable', message: err.message || 'Could not load sessions.' });
+      }
     }
   };
 
   useEffect(() => {
-    if (isActive) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect -- refresh sessions when the tool tab becomes active
-      fetchSessions();
-      // Optional: Poll for updates
-      const interval = setInterval(fetchSessions, 5000);
-      return () => clearInterval(interval);
-    }
+    if (!isActive) return undefined;
+    const poll = () => {
+      if (!document.hidden) fetchSessions();
+    };
+    poll();
+    const interval = setInterval(poll, 5000);
+    document.addEventListener('visibilitychange', poll);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', poll);
+    };
   }, [isActive]);
 
   const openSession = async (id) => {
     try {
-        const res = await fetch(`http://localhost:8000/api/tools/perchance/${id}`);
+        const res = await fetch(`${API_BASE}/api/tools/perchance/${id}`);
+        if (!res.ok) throw new Error(`Session detail request failed (${res.status})`);
         const data = await res.json();
-        const initialImages = [...(data.images || [])].sort((a, b) => b.id - a.id);
-        setSelectedSession(data);
+        const images = Array.isArray(data?.images) ? data.images : [];
+        const initialImages = [...images].sort((a, b) => b.id - a.id);
+        setSelectedSession({ ...data, images });
         setActiveImage(initialImages[0] || null);
         setDisplayedCount(70);
     } catch (err) {
         console.error("Error fetching session details:", err);
+        notifyActivity({ level: 'error', source: 'Creative Suite', title: 'Perchance session unavailable', message: err.message || 'Could not load session details.' });
     }
   };
 
@@ -45,7 +61,7 @@ export function PerchanceDashboard({ isActive }) {
   const loadMoreRef = useRef(null);
 
   const sortedImages = useMemo(() => {
-      if (!selectedSession || !selectedSession.images) return [];
+      if (!selectedSession || !Array.isArray(selectedSession.images)) return [];
       return [...selectedSession.images].sort((a, b) => b.id - a.id);
   }, [selectedSession]);
 
@@ -91,46 +107,53 @@ export function PerchanceDashboard({ isActive }) {
   const displayMeta = getActiveMeta();
 
   const handleDelete = async () => {
-      if (!confirm("Are you sure you want to delete this session?")) return;
+      const confirmed = await confirmActivity('This removes the Perchance session and its imported session record.', {
+          title: 'Delete Perchance session?',
+          confirmLabel: 'Delete session',
+          tone: 'danger',
+      });
+      if (!confirmed) return;
       try {
-          const res = await fetch(`http://localhost:8000/api/tools/perchance/${selectedSession.id}`, { method: 'DELETE' });
+          const res = await fetch(`${API_BASE}/api/tools/perchance/${selectedSession.id}`, { method: 'DELETE' });
           if (res.ok) {
               setSelectedSession(null);
               fetchSessions();
+              window.dispatchEvent(new Event('media-needs-refresh'));
+              notifyActivity({ level: 'success', source: 'Creative Suite', title: 'Perchance session deleted', message: 'The session was removed.' });
           } else {
-              alert("Failed to delete session");
+              throw new Error(`Delete failed (${res.status})`);
           }
       } catch (e) {
           console.error(e);
-          alert("Error deleting session");
+          notifyActivity({ level: 'error', source: 'Creative Suite', title: 'Delete failed', message: e.message || 'Could not delete the session.' });
       }
   };
   // ---------------------------------------------------------------
 
   return (
-    <div className="flex flex-col h-full bg-slate-950 text-white p-6 gap-6 relative">
-      <div className="flex items-center justify-between border-b border-indigo-500/30 pb-4">
-        <h2 className="text-3xl font-bold tracking-tighter text-indigo-400">PERCHANCE <span className="text-white text-lg font-normal opacity-50">Creative Suite</span></h2>
-        <div className="text-xs text-indigo-300 bg-indigo-500/10 px-3 py-1 rounded-full border border-indigo-500/20">
+    <div className="section-theme-surface tools-theme-surface flex flex-col h-full p-3 sm:p-4 lg:p-6 gap-3 sm:gap-4 lg:gap-6 relative">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between border-b border-indigo-500/30 pb-3 sm:pb-4">
+        <h2 className="text-2xl sm:text-3xl font-bold tracking-tighter text-indigo-400">PERCHANCE <span className="text-white text-base sm:text-lg font-normal opacity-50">Creative Suite</span></h2>
+        <div className="max-w-full truncate text-xs text-indigo-300 bg-indigo-500/10 px-3 py-1 rounded-full border border-indigo-500/20">
             Link Output Folder to: backend/tools_data/perchance
         </div>
       </div>
 
       {/* Grid of Sessions */}
-      <div className="flex-1 overflow-y-auto pr-2 grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4 auto-rows-max pb-20">
+      <div className="flex-1 overflow-y-auto pr-1 sm:pr-2 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-3 sm:gap-4 auto-rows-max pb-20">
         {sessions.map((session, index) => (
             <motion.div
                 key={session.id}
-                initial={{ opacity: 0, y: 20 }}
+                initial={enableAnimations ? { opacity: 0, y: 20 } : false}
                 animate={{ opacity: 1, y: 0 }}
-                transition={{ delay: index * 0.05 }}
+                transition={{ duration: enableAnimations ? 0.18 : 0, delay: enableAnimations ? Math.min(index, 10) * 0.04 : 0 }}
                 className="bg-slate-900 border border-slate-800 rounded-lg overflow-hidden group cursor-pointer hover:border-indigo-500/50 hover:shadow-lg hover:shadow-indigo-500/10 transition-all"
                 onClick={() => openSession(session.id)}
             >
                 <div className="aspect-square bg-slate-800 relative overflow-hidden">
                     {session.thumbnail ? (
                         <img 
-                            src={`http://localhost:8000/api/serve?filepath=${encodeURIComponent(session.thumbnail)}`} 
+                            src={`${API_BASE}/api/serve?filepath=${encodeURIComponent(session.thumbnail)}`}
                             alt={session.title}
                             className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                         />
@@ -160,16 +183,18 @@ export function PerchanceDashboard({ isActive }) {
       {/* Detail Overlay */}
       <AnimatePresence>
         {selectedSession && (
-            <div className="fixed inset-0 z-50 flex items-center justify-center p-8">
+            <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 lg:p-8">
                 <motion.div 
-                    initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+                    initial={enableAnimations ? { opacity: 0 } : false} animate={{ opacity: 1 }} exit={enableAnimations ? { opacity: 0 } : undefined}
+                    transition={{ duration: enableAnimations ? 0.16 : 0 }}
                     className="absolute inset-0 bg-black/90 backdrop-blur-sm"
                     onClick={() => setSelectedSession(null)}
                 />
                 
                 <motion.div 
-                    initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.95 }}
-                    className="bg-slate-900 border border-slate-700 w-full max-w-6xl h-[85vh] rounded-2xl shadow-2xl z-10 flex overflow-hidden relative"
+                    initial={enableAnimations ? { opacity: 0, scale: 0.95 } : false} animate={{ opacity: 1, scale: 1 }} exit={enableAnimations ? { opacity: 0, scale: 0.95 } : undefined}
+                    transition={{ duration: enableAnimations ? 0.18 : 0 }}
+                    className="bg-slate-900 border border-slate-700 w-full max-w-6xl h-[92vh] md:h-[85vh] rounded-[var(--ui-radius-lg)] shadow-2xl z-10 flex flex-col md:flex-row overflow-hidden relative"
                 >
                          {/* Close Button */}
                         <button 
@@ -180,7 +205,7 @@ export function PerchanceDashboard({ isActive }) {
                         </button>
 
                         {/* Sidebar Info */}
-                        <div className="w-80 bg-slate-950 border-r border-slate-800 p-6 flex flex-col gap-6 overflow-y-auto">
+                        <div className="w-full md:w-80 max-h-[42%] md:max-h-none bg-slate-950 border-b md:border-b-0 md:border-r border-slate-800 p-4 sm:p-5 md:p-6 flex flex-col gap-4 md:gap-6 overflow-y-auto">
                             <div>
                                 <h2 className="text-2xl font-bold text-white mb-2">{selectedSession.title}</h2>
                                 <p className="text-xs text-slate-500">{new Date(selectedSession.created_at).toLocaleString()}</p>
@@ -245,7 +270,7 @@ export function PerchanceDashboard({ isActive }) {
                                 
                                 <div className="pt-2">
                                      <label className="text-[10px] text-slate-600 font-bold uppercase">Source</label>
-                                     <a href={selectedSession.generator_url} target="_blank" className="text-xs text-blue-500 hover:text-blue-400 hover:underline block truncate mt-1">
+                                     <a href={selectedSession.generator_url} target="_blank" rel="noreferrer" className="text-xs text-blue-500 hover:text-blue-400 hover:underline block truncate mt-1">
                                         {selectedSession.generator_url || "Unknown Source"} ↗
                                      </a>
                                 </div>
@@ -263,8 +288,8 @@ export function PerchanceDashboard({ isActive }) {
                         </div>
 
                         {/* Image Grid */}
-                        <div className="flex-1 overflow-y-auto p-6 bg-slate-900">
-                             <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
+                        <div className="min-h-0 flex-1 overflow-y-auto p-3 sm:p-4 md:p-6 bg-slate-900">
+                             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3 sm:gap-4">
                                 {visibleImages.map((img) => (
                                     <div 
                                         key={img.id} 
@@ -272,11 +297,11 @@ export function PerchanceDashboard({ isActive }) {
                                         onClick={() => setActiveImage(img)}
                                     >
                                         <img 
-                                            src={`http://localhost:8000/api/serve?filepath=${encodeURIComponent(img.file_path)}`} 
+                                            src={`${API_BASE}/api/serve?filepath=${encodeURIComponent(img.file_path)}`}
                                             className="w-full h-auto object-cover"
                                             loading="lazy"
                                         />
-                                        <div className="p-2 text-xs text-slate-600 font-mono truncate">{img.file_path.split('\\').pop()}</div>
+                                        <div className="p-2 text-xs text-slate-600 font-mono truncate">{img.file_path.split(/[\\/]/).pop()}</div>
                                     </div>
                                 ))}
                              </div>

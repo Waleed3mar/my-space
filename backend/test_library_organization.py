@@ -1,4 +1,5 @@
 import asyncio
+import io
 import json
 import sqlite3
 import tempfile
@@ -28,8 +29,11 @@ class LibraryOrganizationTests(unittest.TestCase):
                 file_name TEXT NOT NULL,
                 source_domain TEXT,
                 album_id INTEGER,
+                studio_id INTEGER,
                 is_favorite INTEGER DEFAULT 0,
                 is_hidden INTEGER DEFAULT 0,
+                rating INTEGER DEFAULT 0,
+                custom_fields TEXT DEFAULT '{}',
                 created_at TEXT DEFAULT CURRENT_TIMESTAMP
             );
 
@@ -39,12 +43,26 @@ class LibraryOrganizationTests(unittest.TestCase):
                 is_active INTEGER DEFAULT 1
             );
 
+            CREATE TABLE studios (
+                id INTEGER PRIMARY KEY,
+                name TEXT UNIQUE NOT NULL,
+                is_active INTEGER DEFAULT 1,
+                aliases TEXT,
+                description TEXT DEFAULT '',
+                url TEXT DEFAULT '',
+                favorite INTEGER DEFAULT 0,
+                image_id INTEGER,
+                parent_id INTEGER
+            );
+
             CREATE TABLE tags (
                 id INTEGER PRIMARY KEY,
                 name TEXT UNIQUE NOT NULL,
                 is_active INTEGER DEFAULT 1,
                 avatar_id INTEGER,
                 aliases TEXT,
+                description TEXT DEFAULT '',
+                favorite INTEGER DEFAULT 0,
                 parent_id INTEGER,
                 FOREIGN KEY(parent_id) REFERENCES tags(id)
             );
@@ -59,6 +77,11 @@ class LibraryOrganizationTests(unittest.TestCase):
                 character_id INTEGER NOT NULL,
                 media_asset_id INTEGER NOT NULL,
                 PRIMARY KEY (character_id, media_asset_id)
+            );
+
+            CREATE TABLE characters (
+                id INTEGER PRIMARY KEY,
+                name TEXT NOT NULL
             );
 
             CREATE TABLE saved_filters (
@@ -90,8 +113,8 @@ class LibraryOrganizationTests(unittest.TestCase):
         conn = self.connection_factory()
         conn.execute("INSERT INTO tags (id, name) VALUES (10, 'Parent')")
         conn.execute(
-            "INSERT INTO tags (id, name, is_active, avatar_id, aliases, parent_id) VALUES (?, ?, ?, ?, ?, ?)",
-            (20, "Child", 0, 77, json.dumps(["kid", "young"]), 10),
+            "INSERT INTO tags (id, name, is_active, avatar_id, aliases, description, favorite, parent_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (20, "Child", 0, 77, json.dumps(["kid", "young"]), "Child description", 1, 10),
         )
         conn.commit()
         conn.close()
@@ -105,6 +128,8 @@ class LibraryOrganizationTests(unittest.TestCase):
         self.assertEqual(row["is_active"], 0)
         self.assertEqual(row["avatar_id"], 77)
         self.assertEqual(json.loads(row["aliases"]), ["kid", "young"])
+        self.assertEqual(row["description"], "Child description")
+        self.assertEqual(row["favorite"], 1)
         self.assertEqual(row["parent_id"], 10)
 
         backend_app.manage_update_tag(20, backend_app.TagUpdateRequest(is_active=True))
@@ -231,6 +256,30 @@ class LibraryOrganizationTests(unittest.TestCase):
         self.assertEqual(media["album_id"], 41)
         self.assertEqual(tag_link, 1)
 
+    def test_assigning_and_clearing_studio_updates_media_and_reactivates_registry(self):
+        conn = self.connection_factory()
+        conn.execute(
+            "INSERT INTO media_assets (id, file_path, file_type, file_name) VALUES (1, 'one.jpg', 'image', 'one.jpg')"
+        )
+        conn.execute("INSERT INTO studios (id, name, is_active) VALUES (43, 'Archived Studio', 0)")
+        conn.commit()
+        conn.close()
+
+        backend_app.update_media_studio(1, backend_app.StudioRequest(studio_name="Archived Studio"))
+
+        conn = self.connection_factory()
+        media = conn.execute("SELECT studio_id FROM media_assets WHERE id = 1").fetchone()
+        studio = conn.execute("SELECT is_active FROM studios WHERE id = 43").fetchone()
+        conn.close()
+        self.assertEqual(media["studio_id"], 43)
+        self.assertEqual(studio["is_active"], 1)
+
+        backend_app.update_media_studio(1, backend_app.StudioRequest(studio_name=""))
+        conn = self.connection_factory()
+        media = conn.execute("SELECT studio_id FROM media_assets WHERE id = 1").fetchone()
+        conn.close()
+        self.assertIsNone(media["studio_id"])
+
     def test_album_management_reports_duplicate_and_missing_records(self):
         conn = self.connection_factory()
         conn.execute("INSERT INTO albums (id, name) VALUES (51, 'One')")
@@ -250,6 +299,72 @@ class LibraryOrganizationTests(unittest.TestCase):
         album = conn.execute("SELECT name FROM albums WHERE id = 52").fetchone()
         conn.close()
         self.assertEqual(album["name"], "Two")
+
+    def test_studio_registry_crud_and_media_count(self):
+        created = backend_app.manage_create_studio(
+            backend_app.StudioCreateRequest(
+                name="Studio One",
+                aliases=["S1"],
+                description="Primary studio",
+                url="https://example.test/studio-one",
+                favorite=True,
+            )
+        )
+        studio_id = created["id"]
+
+        conn = self.connection_factory()
+        conn.execute(
+            "INSERT INTO media_assets (id, file_path, file_type, file_name, studio_id) VALUES (1, 'one.jpg', 'image', 'one.jpg', ?)",
+            (studio_id,),
+        )
+        conn.commit()
+        conn.close()
+
+        studios = backend_app.manage_get_studios()
+        self.assertEqual(studios[0]["name"], "Studio One")
+        self.assertEqual(studios[0]["aliases"], ["S1"])
+        self.assertEqual(studios[0]["description"], "Primary studio")
+        self.assertEqual(studios[0]["url"], "https://example.test/studio-one")
+        self.assertEqual(studios[0]["favorite"], 1)
+        self.assertEqual(studios[0]["media_count"], 1)
+
+        backend_app.manage_update_studio(
+            studio_id,
+            backend_app.StudioUpdateRequest(name="Renamed Studio", is_active=False),
+        )
+        updated = backend_app.manage_get_studios()[0]
+        self.assertEqual(updated["name"], "Renamed Studio")
+        self.assertEqual(updated["is_active"], 0)
+
+        backend_app.manage_delete_studio(studio_id)
+        conn = self.connection_factory()
+        self.assertIsNone(conn.execute("SELECT studio_id FROM media_assets WHERE id = 1").fetchone()["studio_id"])
+        self.assertEqual(conn.execute("SELECT COUNT(*) FROM studios").fetchone()[0], 0)
+        conn.close()
+
+    def test_home_background_file_and_url_are_cached_locally(self):
+        background_dir = Path(self.tempdir.name) / "home-backgrounds"
+        original_background_dir = backend_app.HOME_BACKGROUND_DIR
+        backend_app.HOME_BACKGROUND_DIR = str(background_dir)
+        try:
+            upload = backend_app.UploadFile(filename="local.gif", file=io.BytesIO(b"GIF89a-local"))
+            local_result = asyncio.run(backend_app.import_home_background_file(upload))
+            self.assertEqual(local_result["background_type"], "gif")
+            self.assertTrue(Path(local_result["file_path"]).exists())
+            self.assertEqual(Path(local_result["file_path"]).read_bytes(), b"GIF89a-local")
+
+            remote_stream = io.BytesIO(b"GIF89a-remote")
+            remote_stream.headers = {"Content-Type": "image/gif", "Content-Length": "13"}
+            with patch.object(backend_app.urllib.request, "urlopen", return_value=remote_stream):
+                remote_result = backend_app.import_home_background_url(
+                    backend_app.HomeBackgroundUrlRequest(url="https://example.com/background.gif")
+                )
+            self.assertEqual(remote_result["background_type"], "gif")
+            self.assertEqual(remote_result["source_url"], "https://example.com/background.gif")
+            self.assertTrue(Path(remote_result["file_path"]).exists())
+            self.assertEqual(Path(remote_result["file_path"]).read_bytes(), b"GIF89a-remote")
+        finally:
+            backend_app.HOME_BACKGROUND_DIR = original_background_dir
 
     def test_reserved_state_names_are_not_available_as_taxonomy_tags(self):
         conn = self.connection_factory()
@@ -373,6 +488,110 @@ class LibraryOrganizationTests(unittest.TestCase):
 
         result = backend_app.get_smart_collections()
         self.assertEqual(result["collections"][0]["filter_data"], {})
+
+    def test_bulk_metadata_editor_updates_requested_fields_and_typed_custom_fields(self):
+        conn = self.connection_factory()
+        conn.executemany(
+            "INSERT INTO media_assets (id, file_path, file_type, file_name, custom_fields) VALUES (?, ?, 'image', ?, ?)",
+            [
+                (1, "one.jpg", "one.jpg", json.dumps({"Old": "remove me", "Keep": "one"})),
+                (2, "two.jpg", "two.jpg", json.dumps({"Old": "remove me", "Keep": "two"})),
+            ],
+        )
+        conn.execute("INSERT INTO tags (id, name) VALUES (81, 'Remove Me')")
+        conn.executemany(
+            "INSERT INTO media_tags (media_id, tag_id) VALUES (?, 81)",
+            [(1,), (2,)],
+        )
+        conn.commit()
+        conn.close()
+
+        result = backend_app.update_bulk_media_metadata(
+            backend_app.BulkMetadataRequest(
+                ids=[1, 2, 2, 999],
+                album_name="Batch Album",
+                studio_name="Batch Studio",
+                rating=4,
+                is_favorite=True,
+                tags_add=["Added"],
+                tags_remove=["Remove Me"],
+                custom_fields={
+                    "Score": {"type": "number", "value": "7.5"},
+                    "Verified": {"type": "boolean", "value": "true"},
+                },
+                custom_fields_remove=["Old"],
+            )
+        )
+
+        self.assertEqual(result["updated"], [1, 2])
+        self.assertEqual(result["missing"], [999])
+
+        conn = self.connection_factory()
+        rows = conn.execute(
+            """
+            SELECT m.id, m.rating, m.is_favorite, a.name AS album_name, s.name AS studio_name, m.custom_fields
+            FROM media_assets m
+            LEFT JOIN albums a ON a.id = m.album_id
+            LEFT JOIN studios s ON s.id = m.studio_id
+            ORDER BY m.id
+            """
+        ).fetchall()
+        added_count = conn.execute(
+            """
+            SELECT COUNT(*)
+            FROM media_tags mt
+            JOIN tags t ON t.id = mt.tag_id
+            WHERE t.name = 'Added'
+            """
+        ).fetchone()[0]
+        removed_count = conn.execute(
+            """
+            SELECT COUNT(*)
+            FROM media_tags mt
+            JOIN tags t ON t.id = mt.tag_id
+            WHERE t.name = 'Remove Me'
+            """
+        ).fetchone()[0]
+        conn.close()
+
+        self.assertEqual([row["rating"] for row in rows], [4, 4])
+        self.assertEqual([row["is_favorite"] for row in rows], [1, 1])
+        self.assertEqual([row["album_name"] for row in rows], ["Batch Album", "Batch Album"])
+        self.assertEqual([row["studio_name"] for row in rows], ["Batch Studio", "Batch Studio"])
+        self.assertEqual(added_count, 2)
+        self.assertEqual(removed_count, 0)
+
+        first_fields = json.loads(rows[0]["custom_fields"])
+        second_fields = json.loads(rows[1]["custom_fields"])
+        self.assertNotIn("Old", first_fields)
+        self.assertNotIn("Old", second_fields)
+        self.assertEqual(first_fields["Keep"], "one")
+        self.assertEqual(second_fields["Keep"], "two")
+        self.assertEqual(first_fields["Score"], {"type": "number", "value": 7.5})
+        self.assertEqual(first_fields["Verified"], {"type": "boolean", "value": True})
+
+    def test_typed_custom_fields_reject_unknown_types_before_bulk_mutation(self):
+        conn = self.connection_factory()
+        conn.execute(
+            "INSERT INTO media_assets (id, file_path, file_type, file_name, rating) VALUES (1, 'one.jpg', 'image', 'one.jpg', 1)"
+        )
+        conn.commit()
+        conn.close()
+
+        with self.assertRaises(HTTPException) as ctx:
+            backend_app.update_bulk_media_metadata(
+                backend_app.BulkMetadataRequest(
+                    ids=[1],
+                    rating=5,
+                    custom_fields={"Broken": {"type": "choice", "value": "x"}},
+                )
+            )
+        self.assertEqual(ctx.exception.status_code, 400)
+
+        conn = self.connection_factory()
+        rating = conn.execute("SELECT rating FROM media_assets WHERE id = 1").fetchone()["rating"]
+        conn.close()
+        self.assertEqual(rating, 1)
 
     def test_bulk_delete_rejects_empty_ids(self):
         with self.assertRaises(HTTPException) as ctx:

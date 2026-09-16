@@ -9,7 +9,7 @@ import re
 import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from database import delete_media_asset_record, get_db_connection
+from database import RESERVED_MEDIA_STATE_TAGS, delete_media_asset_record, get_db_connection
 from image_delivery import build_composed_png
 
 # ─── Extensions ───────────────────────────────────────────────────────────────
@@ -346,6 +346,45 @@ def generate_image_thumbnail(file_path: str, output_path: str,
                 pass
 
 
+def generate_video_thumbnail(file_path: str, output_path: str,
+                             max_size: int = 400) -> bool:
+    """Create a WebP thumbnail from roughly one third into a video."""
+    try:
+        import cv2
+        from PIL import Image as PilImage
+
+        cap = cv2.VideoCapture(file_path)
+        try:
+            total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+            if total > 0:
+                cap.set(cv2.CAP_PROP_POS_FRAMES, max(0, total // 3))
+            ret, frame = cap.read()
+        finally:
+            cap.release()
+
+        if not ret or frame is None:
+            return False
+
+        h, w = frame.shape[:2]
+        if w <= 0 or h <= 0:
+            return False
+
+        scale = min(1.0, max_size / max(w, h))
+        new_w = max(1, int(w * scale))
+        new_h = max(1, int(h * scale))
+        if new_w != w or new_h != h:
+            frame = cv2.resize(frame, (new_w, new_h), interpolation=cv2.INTER_AREA)
+
+        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+        img = PilImage.fromarray(rgb)
+        if img.mode not in ("RGB", "RGBA"):
+            img = img.convert("RGB")
+        img.save(output_path, "WebP", quality=82, method=4)
+        return os.path.exists(output_path)
+    except Exception:
+        return False
+
+
 # ─── Video Preview (FFmpeg clip concat) ───────────────────────────────────────
 def generate_video_preview(file_path: str, output_path: str,
                             num_clips: int = 5, clip_duration: float = 2.0) -> bool:
@@ -470,7 +509,8 @@ async def run_generate_video_previews(log_callback=None, num_clips=5, clip_durat
 
     def _do_one(item):
         media_id, fpath, out = item
-        staged_out = out + '.next'
+        out_root, out_ext = os.path.splitext(out)
+        staged_out = f"{out_root}.next{out_ext}"
         try:
             if os.path.exists(staged_out):
                 os.remove(staged_out)
@@ -502,10 +542,11 @@ async def run_generate_video_previews(log_callback=None, num_clips=5, clip_durat
         )
 
 
-# ─── Heavy Task: Image Thumbnails ─────────────────────────────────────────────
+# ─── Heavy Task: Media Thumbnails ─────────────────────────────────────────────
 async def run_generate_image_thumbnails(log_callback=None):
+    """Generate cached WebP thumbnails for both images and videos."""
     try:
-        from PIL import Image as PilImage
+        from PIL import Image as _PilImage  # noqa: F401
     except ImportError:
         if log_callback:
             await log_callback("Pillow not installed. Run: pip install Pillow", 100, "error")
@@ -513,35 +554,57 @@ async def run_generate_image_thumbnails(log_callback=None):
 
     conn = get_db_connection()
     cursor = conn.cursor()
-    cursor.execute("SELECT id, file_path FROM media_assets WHERE file_type = 'image'")
-    images = cursor.fetchall()
+    cursor.execute("SELECT id, file_path, file_type FROM media_assets WHERE file_type IN ('image', 'video')")
+    media = cursor.fetchall()
     conn.close()
 
-    total = len(images)
+    total = len(media)
     if log_callback:
-        await log_callback(f"Starting image thumbnail generation for {total} images...", 0)
+        await log_callback(f"Starting media thumbnail generation for {total} items...", 0)
 
     pending = []
-    for row in images:
-        if os.path.splitext(row['file_path'])[1].lower() == '.svg':
+    eligible = 0
+    for row in media:
+        if row['file_type'] == 'image' and os.path.splitext(row['file_path'])[1].lower() == '.svg':
             continue
+        if not os.path.exists(row['file_path']):
+            continue
+        eligible += 1
         out = thumbnail_cache_path(row['id'], row['file_path'])
-        if os.path.exists(row['file_path']) and not cache_is_fresh(out, row['file_path']):
-            pending.append((row['file_path'], out))
+        if not cache_is_fresh(out, row['file_path']):
+            pending.append((row['file_path'], out, row['file_type']))
 
     if not pending:
         if log_callback:
-            await log_callback("All image thumbnails are already up to date.", 100, "idle")
+            await log_callback("All available media thumbnails are already up to date.", 100, "idle")
         return
 
     if log_callback:
-        await log_callback(f"{total - len(pending)} cached. Generating {len(pending)} thumbnails...", 5)
+        await log_callback(f"{eligible - len(pending)} cached. Generating {len(pending)} thumbnails...", 5)
 
     def _do_one(item):
-        fpath, out = item
-        return generate_image_thumbnail(fpath, out)
+        fpath, out, file_type = item
+        out_root, out_ext = os.path.splitext(out)
+        staged_out = f"{out_root}.next{out_ext}"
+        try:
+            if os.path.exists(staged_out):
+                os.remove(staged_out)
+            if file_type == 'video':
+                ok = generate_video_thumbnail(fpath, staged_out)
+            else:
+                ok = generate_image_thumbnail(fpath, staged_out)
+            if not ok:
+                return False
+            os.replace(staged_out, out)
+            return True
+        finally:
+            try:
+                if os.path.exists(staged_out):
+                    os.remove(staged_out)
+            except OSError:
+                pass
 
-    results = await _batch(pending, batch_size=5, process_fn=_do_one,
+    results = await _batch(pending, batch_size=3, process_fn=_do_one,
                            log_callback=log_callback, progress_base=5, progress_range=93)
     succeeded = sum(bool(result) for result in results)
     failed = len(results) - succeeded
@@ -549,7 +612,7 @@ async def run_generate_image_thumbnails(log_callback=None):
     if log_callback:
         status = "idle" if failed == 0 else "error"
         await log_callback(
-            f"Image thumbnails complete. {succeeded} generated, {failed} failed.",
+            f"Media thumbnails complete. {succeeded} generated, {failed} failed.",
             100, status
         )
 
@@ -659,8 +722,9 @@ async def run_global_scan(log_callback=None):
                                 "filename": file, "file_path": file_path,
                                 "extension": ext,
                                 "size_mb": round(file_size / (1024 * 1024), 2),
-                                "domain": "LocalLibrary", "id": item_id
-                            }, scope="Knowledge")
+                                "domain": "LocalLibrary", "id": item_id,
+                                "tags": [],
+                            }, scope="Global")
 
                             # ORGANIZE rules may rename/move the file. Persist the
                             # returned path immediately so the newly-created DB row
@@ -671,6 +735,42 @@ async def run_global_scan(log_callback=None):
                                 cursor.execute(
                                     "UPDATE media_assets SET file_path = ?, file_name = ? WHERE id = ?",
                                     (final_path, final_name, item_id)
+                                )
+
+                            # Tag actions are part of the same automatic-import rule
+                            # pass. Persist them through the taxonomy link tables so
+                            # an automatically-tagged asset behaves exactly like one
+                            # tagged from the Gallery/API.
+                            seen_tags = set()
+                            for raw_tag in rule_result.get("tags") or []:
+                                tag_name = str(raw_tag).strip()
+                                tag_key = tag_name.casefold()
+                                if (
+                                    not tag_name
+                                    or tag_name.upper() in RESERVED_MEDIA_STATE_TAGS
+                                    or tag_key in seen_tags
+                                ):
+                                    continue
+                                seen_tags.add(tag_key)
+
+                                tag_row = cursor.execute(
+                                    "SELECT id FROM tags WHERE name = ?", (tag_name,)
+                                ).fetchone()
+                                if tag_row:
+                                    tag_id = tag_row["id"]
+                                    cursor.execute(
+                                        "UPDATE tags SET is_active = 1 WHERE id = ?", (tag_id,)
+                                    )
+                                else:
+                                    cursor.execute(
+                                        "INSERT INTO tags (name, is_active) VALUES (?, 1)",
+                                        (tag_name,),
+                                    )
+                                    tag_id = cursor.lastrowid
+
+                                cursor.execute(
+                                    "INSERT OR IGNORE INTO media_tags (media_id, tag_id) VALUES (?, ?)",
+                                    (item_id, tag_id),
                                 )
                     except Exception as e:
                         if log_callback:

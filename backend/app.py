@@ -1,5 +1,5 @@
-from fastapi import FastAPI, BackgroundTasks, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi import FastAPI, BackgroundTasks, HTTPException, Request, Response
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse, RedirectResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 import uvicorn
@@ -9,6 +9,14 @@ import os
 import json
 import shutil
 import subprocess
+import urllib.parse
+import urllib.request
+import zipfile
+import io
+import hashlib
+import math
+import mimetypes
+import tempfile
 import tkinter as tk
 from tkinter import filedialog
 import sqlite3
@@ -25,6 +33,13 @@ from mod_engine import load_rules, process_mod_file
 from tools_engine import save_perchance_session, get_sessions, get_session_details
 from rule_engine import apply_rules
 from rule_definitions import RULE_SCHEMA
+from metadata_plugins import (
+    COMMUNITY_SOURCES,
+    MetadataPluginError,
+    PluginManager,
+    StashCommunityScraper,
+    metadata_custom_fields,
+)
 from fastapi import File, UploadFile, Form, WebSocket, WebSocketDisconnect
 import asyncio
 from typing import List, Optional, Dict, Any
@@ -83,9 +98,11 @@ async def task_worker():
             global_tasks["current_task"] = task
             action_name = task.get("name", "Unknown Task")
             await ws_log(f"--- Started Task: {action_name} ---", 0, "running")
-            
-            # Fire and forget wrapper to release loop
-            asyncio.create_task(run_queued_task(task))
+
+            # Keep the actual asyncio runner so kill_current can cancel the
+            # running coroutine instead of relying only on cooperative polling.
+            runner = asyncio.create_task(run_queued_task(task))
+            task["_runner"] = runner
         await asyncio.sleep(1)
 
 async def run_queued_task(task: dict):
@@ -95,12 +112,7 @@ async def run_queued_task(task: dict):
         kwargs = task.get("kwargs", {})
         if "log_callback" in func.__code__.co_varnames:
             kwargs["log_callback"] = ws_log
-        
-        # Wrap in a Future so we can cancel it
-        loop = asyncio.get_event_loop()
-        future = loop.run_in_executor(None, lambda: None)  # placeholder
-        task["_cancel_flag"] = lambda: None  # placeholder
-            
+
         await func(*args, **kwargs)
     except asyncio.CancelledError:
         await ws_log(f"Task Killed: {task.get('name', 'Unknown')}", None, "error")
@@ -140,24 +152,100 @@ def run_dimension_migration():
 run_dimension_migration()
 
 app = FastAPI()
+metadata_plugins = PluginManager(get_db_connection)
+
+FONT_MEDIA_TYPES = {
+    ".ttf": "font/ttf",
+    ".otf": "font/otf",
+    ".woff": "font/woff",
+    ".woff2": "font/woff2",
+}
+FONTS_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "_fonts"))
+
+
+def _font_id(source_key: str) -> str:
+    return hashlib.sha1(source_key.encode("utf-8")).hexdigest()[:20]
+
+
+def _discover_fonts():
+    fonts = []
+    if not os.path.isdir(FONTS_DIR):
+        return fonts
+
+    for root, _, files in os.walk(FONTS_DIR):
+        for filename in sorted(files, key=str.lower):
+            path = os.path.join(root, filename)
+            rel_path = os.path.relpath(path, FONTS_DIR).replace(os.sep, "/")
+            ext = os.path.splitext(filename)[1].lower()
+
+            if ext in FONT_MEDIA_TYPES:
+                source_key = f"file:{rel_path}"
+                fonts.append({
+                    "id": _font_id(source_key),
+                    "name": os.path.splitext(filename)[0],
+                    "source": rel_path,
+                    "media_type": FONT_MEDIA_TYPES[ext],
+                    "kind": "file",
+                    "path": path,
+                })
+                continue
+
+            if ext != ".zip":
+                continue
+
+            try:
+                with zipfile.ZipFile(path) as archive:
+                    for entry in sorted(archive.namelist(), key=str.lower):
+                        entry_ext = os.path.splitext(entry)[1].lower()
+                        if entry.endswith("/") or entry_ext not in FONT_MEDIA_TYPES:
+                            continue
+                        source_key = f"zip:{rel_path}:{entry}"
+                        fonts.append({
+                            "id": _font_id(source_key),
+                            "name": os.path.splitext(os.path.basename(entry))[0],
+                            "source": f"{rel_path} › {entry}",
+                            "media_type": FONT_MEDIA_TYPES[entry_ext],
+                            "kind": "zip",
+                            "zip_path": path,
+                            "entry": entry,
+                        })
+            except (OSError, zipfile.BadZipFile):
+                continue
+
+    fonts.sort(key=lambda font: (font["name"].lower(), font["source"].lower()))
+    return fonts
+
 
 # --- Task Control Endpoints ---
+def _public_task(task):
+    if not task:
+        return None
+    public = {"id": task["id"], "name": task["name"]}
+    if isinstance(task.get("meta"), dict):
+        public["meta"] = task["meta"]
+    return public
+
+
 @app.get("/api/tasks")
 def get_task_queue():
     return {
         "is_paused": global_tasks["is_paused"],
         "max_concurrent": global_tasks["max_concurrent"],
         "active": global_tasks["active"],
-        "current_task": {"id": global_tasks["current_task"]["id"], "name": global_tasks["current_task"]["name"]} if global_tasks["current_task"] else None,
-        "queue": [{"id": t["id"], "name": t["name"]} for t in global_tasks["queue"]]
+        "current_task": _public_task(global_tasks["current_task"]),
+        "queue": [_public_task(t) for t in global_tasks["queue"]]
     }
 
 @app.post("/api/tasks/concurrency")
 async def update_concurrency(request: Request):
     data = await request.json()
     new_limit = data.get("max_concurrent", 1)
-    if isinstance(new_limit, int) and new_limit > 0:
-        global_tasks["max_concurrent"] = new_limit
+    if new_limit != 1:
+        raise HTTPException(
+            status_code=400,
+            detail="The current task-state model is serial. Multi-task concurrency is disabled until active tasks have independent cancellation/progress state.",
+        )
+    global_tasks["max_concurrent"] = 1
     return {"status": "success", "max_concurrent": global_tasks["max_concurrent"]}
 
 @app.post("/api/tasks/pause")
@@ -177,11 +265,15 @@ def cancel_all_tasks():
 
 @app.post("/api/tasks/kill_current")
 async def kill_current_task():
-    """Marks the kill flag so the running task can detect it and stop."""
+    """Cancel the current runner and also set the cooperative kill flag."""
     if not global_tasks["current_task"]:
         return {"message": "No task running"}
     global_tasks["kill_current"] = True
-    await ws_log(f"[KILL] Terminating task: {global_tasks['current_task']['name']}", None, "error")
+    current_task = global_tasks["current_task"]
+    await ws_log(f"[KILL] Terminating task: {current_task['name']}", None, "error")
+    runner = current_task.get("_runner")
+    if runner and not runner.done():
+        runner.cancel()
     return {"message": "Kill signal sent to current task"}
 
 @app.delete("/api/tasks/{task_id}")
@@ -204,17 +296,33 @@ class VideoEaterPayload(BaseModel):
     global_tag: Optional[str] = "NoTag"
     segments: List[SegmentData]
 
-from video_eater import download_segment_task
+from video_eater import download_segment_task, get_seconds, parse_smart_time
 
 @app.post("/api/tools/video_eater/eat")
 async def video_eater_eat(payload: VideoEaterPayload):
     for seg in payload.segments:
-        tag_to_use = seg.tag if seg.tag else payload.global_tag
+        start_hms = parse_smart_time(seg.start)
+        end_hms = parse_smart_time(seg.end)
+        if not start_hms or not end_hms:
+            raise HTTPException(status_code=400, detail=f"Invalid segment time: {seg.start} - {seg.end}")
+        if get_seconds(end_hms) <= get_seconds(start_hms):
+            raise HTTPException(status_code=400, detail=f"Segment end must be later than start: {seg.start} - {seg.end}")
+        tags_to_use = []
+        for raw_tag in (payload.global_tag, seg.tag):
+            tag = (raw_tag or "").strip()
+            if tag and tag not in tags_to_use:
+                tags_to_use.append(tag)
         global_tasks["queue"].append({
             "id": str(uuid.uuid4()),
-            "name": f"Video Eater: Extract {seg.start} - {seg.end}",
+            "name": f"Video Eater: Extract {start_hms} - {end_hms}",
             "func": download_segment_task,
-            "args": [payload.url, seg.start, seg.end, tag_to_use]
+            "args": [payload.url, start_hms, end_hms, tags_to_use],
+            "meta": {
+                "kind": "video_eater",
+                "url": payload.url,
+                "start": start_hms,
+                "end": end_hms,
+            },
         })
     return {"status": "enqueued", "messages": f"{len(payload.segments)} segments queued."}
 
@@ -247,11 +355,43 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["ETag"],
 )
 
 @app.get("/")
 def read_root():
     return {"message": "My Space Backend is Running", "docs": "/docs"}
+
+
+@app.get("/api/fonts")
+def list_fonts():
+    fonts = _discover_fonts()
+    return {
+        "fonts": [
+            {"id": font["id"], "name": font["name"], "source": font["source"], "kind": font["kind"]}
+            for font in fonts
+        ]
+    }
+
+
+@app.get("/api/fonts/{font_id}")
+def serve_font(font_id: str):
+    font = next((item for item in _discover_fonts() if item["id"] == font_id), None)
+    if not font:
+        raise HTTPException(status_code=404, detail="Font not found")
+
+    headers = {"Cache-Control": "public, max-age=3600"}
+    if font["kind"] == "file":
+        return FileResponse(font["path"], media_type=font["media_type"], headers=headers)
+
+    try:
+        with zipfile.ZipFile(font["zip_path"]) as archive:
+            payload = archive.read(font["entry"])
+    except (OSError, KeyError, zipfile.BadZipFile) as error:
+        raise HTTPException(status_code=404, detail="Font source is unavailable") from error
+
+    return StreamingResponse(io.BytesIO(payload), media_type=font["media_type"], headers=headers)
+
 
 @app.websocket("/api/ws/tasks")
 async def websocket_task_endpoint(websocket: WebSocket):
@@ -291,6 +431,9 @@ class MoveFolderRequest(BaseModel):
 class AlbumRequest(BaseModel):
     album_name: str
 
+class StudioRequest(BaseModel):
+    studio_name: str
+
 class TagsRequest(BaseModel):
     tags: List[str]
 
@@ -309,6 +452,18 @@ class BulkHiddenStateRequest(HiddenStateRequest):
 class BulkDeleteRequest(BaseModel):
     ids: List[int]
 
+class BulkMetadataRequest(BaseModel):
+    ids: List[int]
+    album_name: Optional[str] = None
+    studio_name: Optional[str] = None
+    rating: Optional[int] = Field(default=None, ge=0, le=5)
+    is_favorite: Optional[bool] = None
+    is_hidden: Optional[bool] = None
+    tags_add: List[str] = Field(default_factory=list)
+    tags_remove: List[str] = Field(default_factory=list)
+    custom_fields: Dict[str, Any] = Field(default_factory=dict)
+    custom_fields_remove: List[str] = Field(default_factory=list)
+
 class PathRequest(BaseModel):
     file_path: str
 
@@ -322,25 +477,158 @@ class RuleCreate(BaseModel):
 class ExecuteRulesRequest(BaseModel):
     scope: str
 
+
+def _validate_rule_definition(rule: RuleCreate) -> str:
+    """Validate a rule against the executable schema before persisting it."""
+    scope = rule.scope.strip()
+    valid_scopes = {entry["value"] for entry in RULE_SCHEMA.get("scopes", [])}
+    if scope not in valid_scopes:
+        raise HTTPException(status_code=400, detail="Unsupported rule scope")
+
+    field_defs = {
+        entry["value"]: entry for entry in RULE_SCHEMA["conditions"]["fields"]
+    }
+    operator_defs = {
+        entry["value"] for entry in RULE_SCHEMA["conditions"]["operators"]
+    }
+    for condition in rule.conditions:
+        field = condition.get("field")
+        operator = condition.get("operator")
+        field_def = field_defs.get(field)
+        if not field_def or scope not in field_def.get("scopes", [scope]):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Condition field '{field}' is not available for {scope} rules",
+            )
+        allowed_operators = set(field_def.get("operators") or operator_defs)
+        if operator not in allowed_operators:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Operator '{operator}' is not valid for condition field '{field}'",
+            )
+
+    category_defs = {
+        entry["value"]: entry for entry in RULE_SCHEMA["actions"]["categories"]
+    }
+    for action in rule.actions:
+        category = action.get("category")
+        target = action.get("target")
+        operation = action.get("operation")
+        category_def = category_defs.get(category)
+        if not category_def:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Unsupported action category '{category}'",
+            )
+        target_def = next(
+            (entry for entry in category_def["targets"] if entry["value"] == target),
+            None,
+        )
+        if not target_def or scope not in target_def.get("scopes", [scope]):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Action target '{target}' is not available for {scope} rules",
+            )
+        if operation not in target_def.get("operations", []):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Operation '{operation}' is not valid for action target '{target}'",
+            )
+
+    return scope
+
+
 def install_mod_wrapper(file_path: str, game: str):
     """Wrapper to run installation then apply rules."""
     try:
         # 1. Process/Install Mod
-        process_mod_file(file_path, game)
-        
-        # 2. Apply Rules
-        # Construct an item context. 
+        installation = process_mod_file(file_path, game, return_details=True)
+        if not isinstance(installation, dict) or not installation.get("installed"):
+            return installation
+
+        # 2. Apply rules to the installed payload, not to the source archive.
+        installed_path = installation["install_path"]
         item = {
-            "filename": os.path.basename(file_path),
-            "extension": os.path.splitext(file_path)[1],
-            "file_path": file_path, 
-            "domain": "ModManager"
+            "mod_id": installation["mod_id"],
+            "filename": installation["mod_name"],
+            "extension": os.path.splitext(installed_path)[1],
+            "file_path": installed_path,
+            "domain": "ModManager",
         }
-        apply_rules(item, scope="Mods")
-        print(f"Rules applied for {file_path}")
-        
+        result = apply_rules(item, scope="Mods")
+
+        final_path = result.get("file_path") or installed_path
+        if final_path != installed_path:
+            conn = get_db_connection()
+            try:
+                conn.execute(
+                    "UPDATE installed_mods SET install_path = ? WHERE id = ?",
+                    (final_path, installation["mod_id"]),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+        print(f"Rules applied for installed mod: {final_path}")
+        return {**installation, "install_path": final_path}
+
     except Exception as e:
         print(f"Error in install_mod_wrapper: {e}")
+        raise
+
+
+def _validate_mod_game(game: str) -> str:
+    game_name = (game or "").strip()
+    games = load_rules().get("games", {})
+    if not game_name or game_name not in games:
+        raise HTTPException(status_code=400, detail=f"Game '{game_name}' is not configured")
+    return game_name
+
+
+def _validate_mod_source(file_path: str) -> str:
+    source_path = os.path.abspath(os.path.expanduser((file_path or "").strip()))
+    if not source_path or not os.path.isfile(source_path):
+        raise HTTPException(status_code=400, detail="Mod archive was not found on the server")
+    return source_path
+
+
+async def run_mod_install_task(
+    file_path: str,
+    game: str,
+    cleanup_dir: Optional[str] = None,
+    log_callback=None,
+):
+    """Run the synchronous mod installer without blocking the shared worker loop."""
+    try:
+        if log_callback:
+            await log_callback(f"Installing mod for {game}: {os.path.basename(file_path)}", 5, "running")
+        result = await asyncio.to_thread(install_mod_wrapper, file_path, game)
+        if not isinstance(result, dict) or not result.get("installed"):
+            detail = result.get("message") if isinstance(result, dict) else None
+            raise RuntimeError(detail or "Mod installation did not complete")
+        if log_callback:
+            await log_callback(result.get("message", "Mod installation completed"), 100, "success")
+        return result
+    finally:
+        if cleanup_dir:
+            shutil.rmtree(cleanup_dir, ignore_errors=True)
+
+
+def _enqueue_mod_install(file_path: str, game: str, cleanup_dir: Optional[str] = None):
+    game_name = _validate_mod_game(game)
+    source_path = _validate_mod_source(file_path)
+    task_id = str(uuid.uuid4())
+    global_tasks["queue"].append({
+        "id": task_id,
+        "name": f"Install mod: {os.path.basename(source_path)}",
+        "func": run_mod_install_task,
+        "args": [source_path, game_name, cleanup_dir],
+    })
+    return {
+        "status": "enqueued",
+        "task_id": task_id,
+        "message": f"Installation queued for {os.path.basename(source_path)} ({game_name})",
+    }
 
 @app.get("/api/rules/schema")
 def get_rule_schema():
@@ -361,11 +649,12 @@ def get_all_rules():
 
 @app.post("/api/rules")
 def create_rule(rule: RuleCreate):
+    scope = _validate_rule_definition(rule)
     conn = get_db_connection()
     cursor = conn.cursor()
     cursor.execute(
         "INSERT INTO automation_rules (name, scope, conditions, actions, active) VALUES (?, ?, ?, ?, ?)",
-        (rule.name, rule.scope, json.dumps(rule.conditions), json.dumps(rule.actions), rule.active)
+        (rule.name, scope, json.dumps(rule.conditions), json.dumps(rule.actions), rule.active)
     )
     conn.commit()
     conn.close()
@@ -373,6 +662,7 @@ def create_rule(rule: RuleCreate):
 
 @app.put("/api/rules/{rule_id}")
 def update_rule(rule_id: int, rule: RuleCreate):
+    scope = _validate_rule_definition(rule)
     conn = get_db_connection()
     # Check existence
     cursor = conn.execute("SELECT id FROM automation_rules WHERE id = ?", (rule_id,))
@@ -382,7 +672,7 @@ def update_rule(rule_id: int, rule: RuleCreate):
 
     conn.execute(
         "UPDATE automation_rules SET name=?, scope=?, conditions=?, actions=?, active=? WHERE id=?",
-        (rule.name, rule.scope, json.dumps(rule.conditions), json.dumps(rule.actions), rule.active, rule_id)
+        (rule.name, scope, json.dumps(rule.conditions), json.dumps(rule.actions), rule.active, rule_id)
     )
     conn.commit()
     conn.close()
@@ -431,59 +721,149 @@ def delete_rule(rule_id: int):
     conn.close()
     return {"message": "Rule deleted"}
 
-@app.post("/api/rules/execute_all")
-def execute_rules_retroactive(req: ExecuteRulesRequest, background_tasks: BackgroundTasks):
-    """
-    Fetches items based on scope and applies rules retroactively.
-    """
-    scope = req.scope
-    
-    # We need a way to fetch items. For now we only have 'media_assets' in DB easily accessible.
+async def run_rules_retroactive_task(scope: str, log_callback=None):
     items_to_process = []
     conn = get_db_connection()
-    
-    if scope in ["Global", "Knowledge"]:
-         # Fetch from media_assets
-         cursor = conn.execute("SELECT * FROM media_assets")
-         rows = cursor.fetchall()
-         for r in rows:
-             # Normalize for Rule Engine
-             fpath = r['file_path']
-             if os.path.exists(fpath):
-                 size_mb = os.path.getsize(fpath) / (1024 * 1024)
-                 items_to_process.append({
-                     "filename": r['file_name'],
-                     "file_path": fpath,
-                     "extension": os.path.splitext(fpath)[1].lower(),
-                     "size_mb": round(size_mb, 2),
-                     "domain": "LocalLibrary",
-                     "id": r['id'] # Keep ID for updates if needed
-                 })
-    elif scope == "Mods":
-         cursor = conn.execute("SELECT * FROM installed_mods")
-         rows = cursor.fetchall()
-         # Reconstruct item dict for mods
-         for r in rows:
-             if r['install_path'] and os.path.exists(r['install_path']):
-                 fpath = r['install_path']
-                 size_mb = os.path.getsize(fpath) / (1024 * 1024)
-                 items_to_process.append({
-                     "filename": r['mod_name'], 
-                     "file_path": fpath,
-                     "extension": os.path.splitext(fpath)[1].lower(),
-                     "size_mb": round(size_mb, 2),
-                     "domain": "ModManager"
-                 })
-    conn.close()
-    
-    def _bg_process(items, sc):
-        print(f"Processing {len(items)} items for scope {sc}...")
-        for item in items:
-            apply_rules(item, scope=sc)
-            
-    background_tasks.add_task(_bg_process, items_to_process, scope)
-    
-    return {"message": f"Execution started for {len(items_to_process)} items in scope {scope}"}
+    try:
+        if scope == "Global":
+            rows = conn.execute(
+                """
+                SELECT m.id, m.file_path, m.file_name, m.size,
+                       (SELECT json_group_array(t.name)
+                        FROM media_tags mt
+                        JOIN tags t ON t.id = mt.tag_id
+                        WHERE mt.media_id = m.id AND t.is_active = 1) AS tag_list
+                FROM media_assets m
+                ORDER BY m.id
+                """
+            ).fetchall()
+            for row in rows:
+                fpath = row["file_path"]
+                if not fpath or not os.path.exists(fpath):
+                    continue
+                try:
+                    tags = json.loads(row["tag_list"] or "[]")
+                except (TypeError, json.JSONDecodeError):
+                    tags = []
+                size_bytes = row["size"] or os.path.getsize(fpath)
+                items_to_process.append({
+                    "id": row["id"],
+                    "filename": row["file_name"],
+                    "file_path": fpath,
+                    "extension": os.path.splitext(fpath)[1].lower(),
+                    "size_mb": round(size_bytes / (1024 * 1024), 2),
+                    "domain": "LocalLibrary",
+                    "tags": tags,
+                })
+        elif scope == "Mods":
+            rows = conn.execute("SELECT id, mod_name, install_path FROM installed_mods ORDER BY id").fetchall()
+            for row in rows:
+                fpath = row["install_path"]
+                if not fpath or not os.path.exists(fpath):
+                    continue
+                items_to_process.append({
+                    "mod_id": row["id"],
+                    "filename": row["mod_name"],
+                    "file_path": fpath,
+                    "extension": os.path.splitext(fpath)[1].lower(),
+                    "size_mb": round(os.path.getsize(fpath) / (1024 * 1024), 2),
+                    "domain": "ModManager",
+                })
+        elif scope == "Knowledge":
+            # Knowledge items do not have a persistent store yet. Running a
+            # retroactive pass against media would silently execute the wrong scope.
+            if log_callback:
+                await log_callback("No persistent Knowledge store is available for retroactive execution.", 100, "warning")
+            return {"processed": 0, "failed": 0}
+        else:
+            raise ValueError(f"Unsupported rule scope: {scope}")
+    finally:
+        conn.close()
+
+    total = len(items_to_process)
+    if log_callback:
+        await log_callback(f"Applying {scope} rules to {total} items...", 0, "running")
+
+    processed = 0
+    failed = 0
+    for index, item in enumerate(items_to_process, start=1):
+        if global_tasks["kill_current"]:
+            raise asyncio.CancelledError()
+
+        original_path = item.get("file_path")
+        original_tags = list(item.get("tags") or [])
+        try:
+            result = apply_rules(dict(item), scope=scope)
+            if scope == "Global":
+                media_id = item["id"]
+                final_path = result.get("file_path") or original_path
+                final_name = result.get("filename") or os.path.basename(final_path)
+                conn = get_db_connection()
+                try:
+                    conn.execute(
+                        "UPDATE media_assets SET file_path = ?, file_name = ? WHERE id = ?",
+                        (final_path, final_name, media_id),
+                    )
+                    conn.commit()
+                finally:
+                    conn.close()
+
+                final_tags = result.get("tags")
+                if final_tags is not None and list(final_tags) != original_tags:
+                    update_media_tags(media_id, TagsRequest(tags=list(final_tags)))
+            elif scope == "Mods":
+                final_path = result.get("file_path") or original_path
+                if final_path != original_path:
+                    conn = get_db_connection()
+                    try:
+                        conn.execute("UPDATE installed_mods SET install_path = ? WHERE id = ?", (final_path, item["mod_id"]))
+                        conn.commit()
+                    finally:
+                        conn.close()
+            processed += 1
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            failed += 1
+            if log_callback:
+                await log_callback(f"Rule execution failed for {item.get('filename')}: {error}", None, "warning")
+
+        if log_callback:
+            progress = int(index * 100 / max(1, total))
+            await log_callback(
+                f"Rules: {index}/{total} items processed",
+                progress,
+                "warning" if failed else "running",
+            )
+        await asyncio.sleep(0)
+
+    if log_callback:
+        await log_callback(
+            f"Rule execution completed: {processed} processed, {failed} failed.",
+            100,
+            "warning" if failed else "success",
+        )
+    return {"processed": processed, "failed": failed}
+
+
+@app.post("/api/rules/execute_all")
+def execute_rules_retroactive(req: ExecuteRulesRequest):
+    scope = req.scope.strip()
+    if scope not in {"Global", "Mods", "Knowledge"}:
+        raise HTTPException(status_code=400, detail="Unsupported rule scope")
+
+    task_id = str(uuid.uuid4())
+    global_tasks["queue"].append({
+        "id": task_id,
+        "name": f"Run {scope} automation rules",
+        "func": run_rules_retroactive_task,
+        "args": [scope],
+    })
+    return {
+        "status": "enqueued",
+        "task_id": task_id,
+        "message": f"{scope} rule execution queued",
+    }
 
 
 @app.post("/api/knowledge/add")
@@ -503,17 +883,37 @@ def add_knowledge_item(item: Dict[str, Any], background_tasks: BackgroundTasks):
     
     return {"message": "Knowledge processed", "item": item}
 
+@app.get("/api/mods/config")
+def get_mod_config():
+    games = load_rules().get("games", {})
+    return {"games": sorted(games.keys())}
+
+
 @app.post("/api/mods/install")
-def install_mod(request: InstallModRequest, background_tasks: BackgroundTasks):
+def install_mod(request: InstallModRequest):
+    return _enqueue_mod_install(request.file_path, request.game)
+
+
+@app.post("/api/mods/install/upload")
+async def install_mod_upload(game: str = Form(...), file: UploadFile = File(...)):
+    game_name = _validate_mod_game(game)
+    temp_dir = tempfile.mkdtemp(prefix="my-space-mod-")
+    safe_name = os.path.basename(file.filename or "mod-upload.bin") or "mod-upload.bin"
+    temp_path = os.path.join(temp_dir, safe_name)
+
     try:
-        # Update to use wrapper
-        background_tasks.add_task(install_mod_wrapper, request.file_path, request.game)
-        return {"message": f"Installation started for {request.file_path} ({request.game})"}
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    except Exception as e:
-        print(f"Install error: {e}")
-        raise HTTPException(status_code=500, detail="Internal Server Error during mod installation")
+        with open(temp_path, "wb") as output:
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                output.write(chunk)
+        return _enqueue_mod_install(temp_path, game_name, cleanup_dir=temp_dir)
+    except Exception:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        raise
+    finally:
+        await file.close()
 
 @app.get("/api/mods/history")
 def get_mod_history():
@@ -564,37 +964,95 @@ class ScanRequest(BaseModel):
 def get_status():
     return {"status": "alive", "message": "Python Engine is Ready"}
 
+def _setting_etag(value: Optional[str]) -> str:
+    payload = value if value is not None else "\0__missing_setting__\0"
+    digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+    return f'"{digest}"'
+
+
 @app.get("/api/settings/{key}")
-def get_setting(key: str):
+def get_setting(key: str, response: Response):
     conn = get_db_connection()
     cursor = conn.execute("SELECT value FROM global_settings WHERE key = ?", (key,))
     row = cursor.fetchone()
     conn.close()
-    if not row:
-        return {"value": None}
-    return {"value": row['value']}
+    value = row['value'] if row else None
+    response.headers["ETag"] = _setting_etag(value)
+    return {"value": value}
 
 @app.put("/api/settings/{key}")
 async def update_setting(key: str, req: Request):
     data = await req.json()
     value_str = data.get("value") if isinstance(data, dict) and "value" in data else json.dumps(data)
+    value_str = str(value_str)
     conn = get_db_connection()
-    conn.execute('''
-        INSERT INTO global_settings (key, value) VALUES (?, ?)
-        ON CONFLICT(key) DO UPDATE SET value=excluded.value
-    ''', (key, str(value_str)))
-    conn.commit()
-    conn.close()
-    return {"message": "Saved"}
+    try:
+        if key == "home_config":
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT value FROM global_settings WHERE key = ?", (key,)).fetchone()
+            current_value = row['value'] if row else None
+            current_etag = _setting_etag(current_value)
+            if_match = req.headers.get("if-match")
+
+            if not if_match:
+                conn.rollback()
+                return JSONResponse(
+                    status_code=428,
+                    content={"detail": "Home settings require a fresh version. Reload Home before saving."},
+                    headers={"ETag": current_etag},
+                )
+
+            if if_match.strip() != current_etag:
+                conn.rollback()
+                return JSONResponse(
+                    status_code=412,
+                    content={
+                        "detail": "Home settings changed on another device. Reload Home before saving.",
+                        "value": current_value,
+                    },
+                    headers={"ETag": current_etag},
+                )
+
+        conn.execute('''
+            INSERT INTO global_settings (key, value) VALUES (?, ?)
+            ON CONFLICT(key) DO UPDATE SET value=excluded.value
+        ''', (key, value_str))
+        conn.commit()
+        return JSONResponse(
+            content={"message": "Saved"},
+            headers={"ETag": _setting_etag(value_str)},
+        )
+    finally:
+        conn.close()
+
+class ScanRequest(BaseModel):
+    num_clips: int = Field(default=5, ge=1, le=20)
+    clip_duration: float = Field(default=2.0, ge=0.5, le=8.0)
+
 
 @app.post("/api/scan")
-async def trigger_scan(background_tasks: BackgroundTasks):
+async def trigger_scan(req: Optional[ScanRequest] = None):
+    preview_options = req or ScanRequest()
     global_tasks["queue"].append({
         "id": str(uuid.uuid4()),
         "name": "Global Engine Scan",
         "func": run_global_scan
     })
-    return {"message": "Global scanning queued in task engine"}
+    global_tasks["queue"].append({
+        "id": str(uuid.uuid4()),
+        "name": "Media Thumbnail Warmup",
+        "func": run_generate_image_thumbnails
+    })
+    global_tasks["queue"].append({
+        "id": str(uuid.uuid4()),
+        "name": "Video Preview Warmup",
+        "func": run_generate_video_previews,
+        "kwargs": {
+            "num_clips": preview_options.num_clips,
+            "clip_duration": preview_options.clip_duration,
+        }
+    })
+    return {"message": "Scan and derivative warmup queued in task engine"}
 
 # --- Heavy Task Endpoints (Separated from Scan) ---
 
@@ -624,17 +1082,55 @@ def get_thumbnail_task_status():
 
 @app.post("/api/tasks/generate_thumbnails")
 async def trigger_generate_thumbnails():
-    """Triggers thumbnail generation for images (heavy task, batched)."""
+    """Triggers cached thumbnail generation for images and videos."""
     global_tasks["queue"].append({
         "id": str(uuid.uuid4()),
-        "name": "Image Thumbnail Generation",
+        "name": "Media Thumbnail Generation",
         "func": run_generate_image_thumbnails
     })
-    return {"message": "Image thumbnail generation queued"}
+    return {"message": "Media thumbnail generation queued"}
+
+
+DERIVATIVE_REDIRECT_HEADERS = {"Cache-Control": "private, no-cache"}
+DERIVATIVE_IMMUTABLE_HEADERS = {"Cache-Control": "private, max-age=31536000, immutable"}
+
+
+def _derivative_version(path: str) -> str:
+    stat = os.stat(path)
+    return f"{stat.st_mtime_ns:x}-{stat.st_size:x}"
+
+
+def _serve_versioned_derivative(request: Request, path: str, media_type: str):
+    version = _derivative_version(path)
+    if request.query_params.get("v") != version:
+        target = request.url.include_query_params(v=version)
+        return RedirectResponse(str(target), status_code=307, headers=DERIVATIVE_REDIRECT_HEADERS)
+    return FileResponse(path, media_type=media_type, headers=DERIVATIVE_IMMUTABLE_HEADERS)
+
+
+def _media_derivative_versions(media_id: int, file_path: str, file_type: str):
+    thumbnail_version = None
+    preview_version = None
+    source_available = bool(file_path and os.path.exists(file_path))
+
+    if source_available:
+        if file_type == "image" and os.path.splitext(file_path)[1].lower() == '.svg':
+            thumbnail_version = _derivative_version(file_path)
+        else:
+            thumb_path = thumbnail_cache_path(media_id, file_path)
+            if cache_is_fresh(thumb_path, file_path):
+                thumbnail_version = _derivative_version(thumb_path)
+
+        if file_type == "video":
+            preview_path = preview_cache_path(media_id, file_path)
+            if cache_is_fresh(preview_path, file_path):
+                preview_version = _derivative_version(preview_path)
+
+    return thumbnail_version, preview_version, source_available
 
 # Endpoint to serve video previews
 @app.get("/api/preview/{media_id}")
-def serve_video_preview(media_id: int):
+def serve_video_preview(media_id: int, request: Request):
     conn = get_db_connection()
     cursor = conn.cursor()
     cursor.execute("SELECT file_path FROM media_assets WHERE id = ?", (media_id,))
@@ -647,17 +1143,13 @@ def serve_video_preview(media_id: int):
     preview_path = preview_cache_path(media_id, row["file_path"])
     
     if cache_is_fresh(preview_path, row["file_path"]):
-        return FileResponse(
-            preview_path,
-            media_type="video/webm",
-            headers={"Cache-Control": "no-cache"},
-        )
+        return _serve_versioned_derivative(request, preview_path, "video/webm")
     raise HTTPException(status_code=404, detail="Preview not found or stale")
 
 
 @app.get("/api/thumbnail/{media_id}")
-def serve_thumbnail(media_id: int):
-    """Serve a stable ID-based thumbnail, generating it on demand when needed."""
+def serve_thumbnail(media_id: int, request: Request):
+    """Serve a pre-generated thumbnail without doing decode/encode work on the request path."""
     conn = get_db_connection()
     cursor = conn.cursor()
     cursor.execute("SELECT file_path, file_type FROM media_assets WHERE id = ?", (media_id,))
@@ -671,53 +1163,15 @@ def serve_thumbnail(media_id: int):
     file_type = row["file_type"]
 
     if file_type == "image" and os.path.splitext(file_path)[1].lower() == '.svg':
-        return FileResponse(file_path, media_type="image/svg+xml",
-                            headers={"Cache-Control": "no-cache"})
+        return _serve_versioned_derivative(request, file_path, "image/svg+xml")
 
     thumb_path = thumbnail_cache_path(media_id, file_path)
 
     # Return the cached thumbnail only while it is at least as new as the source.
     if cache_is_fresh(thumb_path, file_path):
-        return FileResponse(thumb_path, media_type="image/webp",
-                            headers={"Cache-Control": "no-cache"})
+        return _serve_versioned_derivative(request, thumb_path, "image/webp")
 
-    # On-the-fly generation
-    import cv2
-    from PIL import Image as PilImage
-    THUMB_SIZE = (400, 400)  # max dimension
-    try:
-        if file_type == "video":
-            cap = cv2.VideoCapture(file_path)
-            total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-            cap.set(cv2.CAP_PROP_POS_FRAMES, max(0, total // 3))
-            ret, frame = cap.read()
-            cap.release()
-            if not ret:
-                raise HTTPException(status_code=404, detail="Could not extract video frame")
-            h, w = frame.shape[:2]
-            scale = min(THUMB_SIZE[0] / w, THUMB_SIZE[1] / h)
-            new_w, new_h = int(w * scale), int(h * scale)
-            resized = cv2.resize(frame, (new_w, new_h), interpolation=cv2.INTER_AREA)
-            rgb = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB)
-            img = PilImage.fromarray(rgb)
-        else:
-            if not generate_image_thumbnail(file_path, thumb_path, max_size=THUMB_SIZE[0]):
-                raise HTTPException(status_code=500, detail="Could not generate image thumbnail")
-            return FileResponse(thumb_path, media_type="image/webp",
-                                headers={"Cache-Control": "no-cache"})
-
-        # WebP requires RGB or RGBA
-        if img.mode not in ("RGB", "RGBA"):
-            img = img.convert("RGB")
-
-        img.save(thumb_path, "WebP", quality=82, method=4)
-        return FileResponse(thumb_path, media_type="image/webp",
-                            headers={"Cache-Control": "no-cache"})
-    except HTTPException:
-        raise
-    except Exception as e:
-        print(f"[Thumbnail ERR] id={media_id} path={file_path} err={e}")
-        raise HTTPException(status_code=500, detail=f"Thumbnail generation failed: {e}")
+    raise HTTPException(status_code=404, detail="Thumbnail not found or stale")
 
 
 @app.get("/api/media/{media_id}/image")
@@ -755,6 +1209,7 @@ def get_media(sort_by: str = "date_added", order: str = "desc", group_by: str = 
         "type": "m.file_type",
         "path": "m.file_path",
         "album": "a.name",
+        "studio": "s.name",
         "rating": "m.rating",
         "duration": "m.duration",
         "resolution": "m.resolution",
@@ -766,7 +1221,7 @@ def get_media(sort_by: str = "date_added", order: str = "desc", group_by: str = 
     conn = get_db_connection()
     cursor = conn.cursor()
     cursor.execute(f'''
-        SELECT m.*, a.name as album_name,
+        SELECT m.*, a.name as album_name, s.name as studio_name,
                (SELECT json_group_array(t.name) 
                 FROM media_tags mt 
                 JOIN tags t ON mt.tag_id = t.id 
@@ -779,6 +1234,7 @@ def get_media(sort_by: str = "date_added", order: str = "desc", group_by: str = 
                 WHERE cm.media_asset_id = m.id) as character_list
         FROM media_assets m
         LEFT JOIN albums a ON m.album_id = a.id
+        LEFT JOIN studios s ON m.studio_id = s.id
         WHERE (a.is_active = 1 OR m.album_id IS NULL)
         ORDER BY {order_col} {order_dir}, m.id DESC
     ''')
@@ -790,6 +1246,7 @@ def get_media(sort_by: str = "date_added", order: str = "desc", group_by: str = 
     for row in rows:
         d = dict(row)
         d['album'] = d.get('album_name') or ""
+        d['studio'] = d.get('studio_name') or ""
         d['is_favorite'] = bool(d.get('is_favorite'))
         d['is_hidden'] = bool(d.get('is_hidden'))
         tags_raw = d.get('tag_list', "[]")
@@ -804,8 +1261,15 @@ def get_media(sort_by: str = "date_added", order: str = "desc", group_by: str = 
             d['characters'] = []
             
         d.pop('album_name', None)
+        d.pop('studio_name', None)
         d.pop('tag_list', None)
         d.pop('character_list', None)
+        thumbnail_version, preview_version, source_available = _media_derivative_versions(
+            d['id'], d.get('file_path'), d.get('file_type')
+        )
+        d['thumbnail_version'] = thumbnail_version
+        d['preview_version'] = preview_version
+        d['source_available'] = source_available
         assets.append(d)
         
     if group_by == "none":
@@ -819,6 +1283,8 @@ def get_media(sort_by: str = "date_added", order: str = "desc", group_by: str = 
             key = (asset.get('file_type') or 'other').capitalize()
         elif group_by == "album":
             key = asset.get('album') or "No Album"
+        elif group_by == "studio":
+            key = asset.get('studio') or "No Studio"
         elif group_by == "folder":
             key = os.path.dirname(asset.get('file_path') or '') or "Unknown"
         elif group_by in {"date", "date_added"}:
@@ -844,12 +1310,13 @@ def serve_file(filepath: str, request: Request):
         raise HTTPException(status_code=404, detail="File not found")
     
     file_size = os.path.getsize(filepath)
-    content_type = "video/mp4" # Default for streaming compatibility
-    if filepath.lower().endswith('.webm'): content_type = "video/webm"
-    elif filepath.lower().endswith('.mkv'): content_type = "video/x-matroska"
-    elif filepath.lower().endswith(('.jpg', '.jpeg')): content_type = "image/jpeg"
-    elif filepath.lower().endswith('.png'): content_type = "image/png"
-    elif filepath.lower().endswith('.webp'): content_type = "image/webp"
+    # Keep generic serving useful for Home backgrounds and tool imports without
+    # pretending every unknown file is MP4. In particular, GIF backgrounds used
+    # to be returned as video/mp4 and failed when the source was outside the
+    # catalog and therefore had to use this endpoint.
+    content_type = mimetypes.guess_type(filepath)[0] or "application/octet-stream"
+    if filepath.lower().endswith('.mkv'):
+        content_type = "video/x-matroska"
 
     if request.method == "HEAD":
         return JSONResponse(
@@ -1292,6 +1759,8 @@ class TagCreateRequest(BaseModel):
     is_active: Optional[bool] = True
     avatar_id: Optional[int] = None
     aliases: List[str] = Field(default_factory=list)
+    description: str = ""
+    favorite: bool = False
     parent_id: Optional[int] = None
 
 class TagUpdateRequest(BaseModel):
@@ -1299,6 +1768,30 @@ class TagUpdateRequest(BaseModel):
     is_active: Optional[bool] = None
     avatar_id: Optional[int] = None
     aliases: Optional[List[str]] = None
+    description: Optional[str] = None
+    favorite: Optional[bool] = None
+    parent_id: Optional[int] = None
+
+
+class StudioCreateRequest(BaseModel):
+    name: str
+    is_active: Optional[bool] = True
+    aliases: List[str] = Field(default_factory=list)
+    description: str = ""
+    url: str = ""
+    favorite: bool = False
+    image_id: Optional[int] = None
+    parent_id: Optional[int] = None
+
+
+class StudioUpdateRequest(BaseModel):
+    name: Optional[str] = None
+    is_active: Optional[bool] = None
+    aliases: Optional[List[str]] = None
+    description: Optional[str] = None
+    url: Optional[str] = None
+    favorite: Optional[bool] = None
+    image_id: Optional[int] = None
     parent_id: Optional[int] = None
 
 
@@ -1342,6 +1835,26 @@ def _validate_tag_parent(conn, tag_id: Optional[int], parent_id: Optional[int]):
         current = conn.execute("SELECT parent_id FROM tags WHERE id = ?", (current_id,)).fetchone()
         current_id = current["parent_id"] if current else None
 
+
+def _validate_studio_parent(conn, studio_id: Optional[int], parent_id: Optional[int]):
+    if parent_id is None:
+        return
+    row = conn.execute("SELECT id, parent_id FROM studios WHERE id = ?", (parent_id,)).fetchone()
+    if not row:
+        raise HTTPException(status_code=400, detail="Parent studio does not exist")
+    if studio_id is None:
+        return
+    if parent_id == studio_id:
+        raise HTTPException(status_code=400, detail="A studio cannot be its own parent")
+    current_id = parent_id
+    visited = set()
+    while current_id is not None and current_id not in visited:
+        if current_id == studio_id:
+            raise HTTPException(status_code=400, detail="Studio parent relationship would create a cycle")
+        visited.add(current_id)
+        current = conn.execute("SELECT parent_id FROM studios WHERE id = ?", (current_id,)).fetchone()
+        current_id = current["parent_id"] if current else None
+
 # --- Albums Management ---
 @app.get("/api/manage/sources/albums")
 def manage_get_albums():
@@ -1350,6 +1863,25 @@ def manage_get_albums():
     res = [dict(row) for row in cursor.fetchall()]
     conn.close()
     return res
+
+@app.post("/api/manage/sources/albums")
+def manage_create_album(req: SourceUpdateSchema):
+    name = (req.name or '').strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="Album name cannot be empty")
+    conn = get_db_connection()
+    try:
+        cursor = conn.execute(
+            "INSERT INTO albums (name, is_active) VALUES (?, ?)",
+            (name, 1 if req.is_active is not False else 0),
+        )
+        conn.commit()
+        return {"id": cursor.lastrowid, "name": name, "is_active": req.is_active is not False}
+    except sqlite3.IntegrityError as exc:
+        conn.rollback()
+        raise HTTPException(status_code=400, detail="Album name already exists") from exc
+    finally:
+        conn.close()
 
 @app.put("/api/manage/sources/albums/{album_id}")
 def manage_update_album(album_id: int, req: SourceUpdateSchema):
@@ -1411,10 +1943,14 @@ def manage_clear_album(album_id: int):
 def manage_get_tags():
     conn = get_db_connection()
     cursor = conn.execute('''
-        SELECT id, name, is_active, avatar_id, aliases, parent_id
+        SELECT tags.id, tags.name, tags.is_active, tags.avatar_id, tags.aliases,
+               tags.description, tags.favorite, tags.parent_id,
+               parent.name AS parent_name,
+               (SELECT COUNT(*) FROM media_tags mt WHERE mt.tag_id = tags.id) AS media_count
         FROM tags
-        WHERE UPPER(name) NOT IN ('FAV', 'HIDDEN')
-        ORDER BY name ASC
+        LEFT JOIN tags parent ON parent.id = tags.parent_id
+        WHERE UPPER(tags.name) NOT IN ('FAV', 'HIDDEN')
+        ORDER BY tags.name ASC
     ''')
     rows = cursor.fetchall()
     res = []
@@ -1427,6 +1963,124 @@ def manage_get_tags():
     conn.close()
     return res
 
+
+# --- Studios Management ---
+@app.get("/api/manage/sources/studios")
+def manage_get_studios():
+    conn = get_db_connection()
+    rows = conn.execute('''
+        SELECT s.id, s.name, s.is_active, s.aliases, s.description, s.url,
+               s.favorite, s.image_id, s.parent_id, parent.name AS parent_name,
+               (SELECT COUNT(*) FROM media_assets m WHERE m.studio_id = s.id) AS media_count
+        FROM studios s
+        LEFT JOIN studios parent ON parent.id = s.parent_id
+        ORDER BY s.name COLLATE NOCASE ASC
+    ''').fetchall()
+    conn.close()
+    result = []
+    for row in rows:
+        item = dict(row)
+        try:
+            item['aliases'] = json.loads(item.get('aliases') or '[]')
+        except Exception:
+            item['aliases'] = []
+        result.append(item)
+    return result
+
+
+@app.post("/api/manage/sources/studios")
+def manage_create_studio(req: StudioCreateRequest):
+    name = req.name.strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="Studio name cannot be empty")
+    conn = get_db_connection()
+    try:
+        _validate_studio_parent(conn, None, req.parent_id)
+        cursor = conn.execute(
+            "INSERT INTO studios (name, is_active, aliases, description, url, favorite, image_id, parent_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                name,
+                1 if req.is_active is not False else 0,
+                json.dumps(req.aliases or []),
+                (req.description or '').strip(),
+                (req.url or '').strip(),
+                1 if req.favorite else 0,
+                req.image_id,
+                req.parent_id,
+            ),
+        )
+        conn.commit()
+        return {"id": cursor.lastrowid, "name": name}
+    except sqlite3.IntegrityError as exc:
+        conn.rollback()
+        raise HTTPException(status_code=400, detail="Studio name already exists") from exc
+    finally:
+        conn.close()
+
+
+@app.put("/api/manage/sources/studios/{studio_id}")
+def manage_update_studio(studio_id: int, req: StudioUpdateRequest):
+    conn = get_db_connection()
+    try:
+        if not conn.execute("SELECT id FROM studios WHERE id = ?", (studio_id,)).fetchone():
+            raise HTTPException(status_code=404, detail="Studio not found")
+        supplied = _request_fields_set(req)
+        assignments = []
+        values = []
+        if 'name' in supplied:
+            name = (req.name or '').strip()
+            if not name:
+                raise HTTPException(status_code=400, detail="Studio name cannot be empty")
+            assignments.append('name = ?')
+            values.append(name)
+        if 'is_active' in supplied:
+            assignments.append('is_active = ?')
+            values.append(1 if req.is_active else 0)
+        if 'aliases' in supplied:
+            assignments.append('aliases = ?')
+            values.append(json.dumps(req.aliases or []))
+        if 'description' in supplied:
+            assignments.append('description = ?')
+            values.append((req.description or '').strip())
+        if 'url' in supplied:
+            assignments.append('url = ?')
+            values.append((req.url or '').strip())
+        if 'favorite' in supplied:
+            assignments.append('favorite = ?')
+            values.append(1 if req.favorite else 0)
+        if 'image_id' in supplied:
+            assignments.append('image_id = ?')
+            values.append(req.image_id)
+        if 'parent_id' in supplied:
+            _validate_studio_parent(conn, studio_id, req.parent_id)
+            assignments.append('parent_id = ?')
+            values.append(req.parent_id)
+        if assignments:
+            values.append(studio_id)
+            conn.execute(f"UPDATE studios SET {', '.join(assignments)} WHERE id = ?", values)
+            conn.commit()
+        return {"message": "Updated"}
+    except sqlite3.IntegrityError as exc:
+        conn.rollback()
+        raise HTTPException(status_code=400, detail="Studio name already exists") from exc
+    finally:
+        conn.close()
+
+
+@app.delete("/api/manage/sources/studios/{studio_id}")
+def manage_delete_studio(studio_id: int):
+    conn = get_db_connection()
+    try:
+        if not conn.execute("SELECT id FROM studios WHERE id = ?", (studio_id,)).fetchone():
+            raise HTTPException(status_code=404, detail="Studio not found")
+        conn.execute("UPDATE media_assets SET studio_id = NULL WHERE studio_id = ?", (studio_id,))
+        conn.execute("UPDATE studios SET parent_id = NULL WHERE parent_id = ?", (studio_id,))
+        conn.execute("DELETE FROM studios WHERE id = ?", (studio_id,))
+        conn.commit()
+        return {"message": "Deleted"}
+    finally:
+        conn.close()
+
 @app.post("/api/manage/sources/tags")
 def manage_create_tag(req: TagCreateRequest):
     conn = get_db_connection()
@@ -1437,8 +2091,16 @@ def manage_create_tag(req: TagCreateRequest):
         _ensure_taxonomy_tag_name(tag_name)
         _validate_tag_parent(conn, None, req.parent_id)
         cursor = conn.execute(
-            "INSERT INTO tags (name, is_active, avatar_id, aliases, parent_id) VALUES (?, ?, ?, ?, ?)",
-            (tag_name, 1 if req.is_active else 0, req.avatar_id, json.dumps(req.aliases), req.parent_id)
+            "INSERT INTO tags (name, is_active, avatar_id, aliases, description, favorite, parent_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                tag_name,
+                1 if req.is_active else 0,
+                req.avatar_id,
+                json.dumps(req.aliases),
+                (req.description or '').strip(),
+                1 if req.favorite else 0,
+                req.parent_id,
+            )
         )
         conn.commit()
         return {"status": "success", "id": cursor.lastrowid, "name": tag_name}
@@ -1476,6 +2138,12 @@ def manage_update_tag(tag_id: int, req: TagUpdateRequest):
         if "aliases" in supplied:
             assignments.append("aliases = ?")
             values.append(json.dumps(req.aliases or []))
+        if "description" in supplied:
+            assignments.append("description = ?")
+            values.append((req.description or '').strip())
+        if "favorite" in supplied:
+            assignments.append("favorite = ?")
+            values.append(1 if req.favorite else 0)
         if "parent_id" in supplied:
             _validate_tag_parent(conn, tag_id, req.parent_id)
             assignments.append("parent_id = ?")
@@ -1559,6 +2227,34 @@ def update_media_album(asset_id: int, req: AlbumRequest):
     conn.commit()
     conn.close()
     return {"message": "Success", "album": album_name}
+
+
+@app.put("/api/media/{asset_id}/studio")
+def update_media_studio(asset_id: int, req: StudioRequest):
+    conn = get_db_connection()
+    try:
+        cursor = conn.execute("SELECT id FROM media_assets WHERE id = ?", (asset_id,))
+        if not cursor.fetchone():
+            raise HTTPException(status_code=404, detail="Asset not found")
+
+        studio_name = req.studio_name.strip()
+        studio_id = None
+        if studio_name:
+            row = conn.execute("SELECT id FROM studios WHERE name = ?", (studio_name,)).fetchone()
+            if row:
+                studio_id = row["id"]
+                conn.execute("UPDATE studios SET is_active = 1 WHERE id = ?", (studio_id,))
+            else:
+                studio_id = conn.execute(
+                    "INSERT INTO studios (name, is_active) VALUES (?, 1)",
+                    (studio_name,),
+                ).lastrowid
+
+        conn.execute("UPDATE media_assets SET studio_id = ? WHERE id = ?", (studio_id, asset_id))
+        conn.commit()
+        return {"message": "Success", "studio": studio_name}
+    finally:
+        conn.close()
 
 
 def _set_media_flag(asset_id: int, column: str, value: bool):
@@ -2072,21 +2768,204 @@ def delete_video_marker(marker_id: int):
 class CustomFieldsRequest(BaseModel):
     custom_fields: dict
 
+
+CUSTOM_FIELD_TYPES = {"text", "number", "boolean", "date", "url"}
+
+
+def _normalize_custom_fields_payload(fields: Dict[str, Any]) -> Dict[str, Any]:
+    normalized: Dict[str, Any] = {}
+    for raw_key, raw_value in (fields or {}).items():
+        key = str(raw_key).strip()
+        if not key:
+            raise HTTPException(status_code=400, detail="Custom field names cannot be blank")
+
+        # Legacy custom fields are primitive JSON values. Keep accepting those
+        # unchanged, while typed fields use {type, value} envelopes.
+        if not isinstance(raw_value, dict) or not ({"type", "value"} & set(raw_value.keys())):
+            normalized[key] = raw_value
+            continue
+
+        field_type = str(raw_value.get("type") or "text").strip().lower()
+        if field_type not in CUSTOM_FIELD_TYPES:
+            raise HTTPException(status_code=400, detail=f"Unsupported custom field type: {field_type}")
+
+        value = raw_value.get("value")
+        if field_type == "number":
+            if value in (None, ""):
+                value = None
+            elif isinstance(value, bool):
+                raise HTTPException(status_code=400, detail=f"Custom field '{key}' must be a number")
+            else:
+                try:
+                    numeric = float(value)
+                except (TypeError, ValueError) as error:
+                    raise HTTPException(status_code=400, detail=f"Custom field '{key}' must be a number") from error
+                value = int(numeric) if numeric.is_integer() else numeric
+        elif field_type == "boolean":
+            if isinstance(value, bool):
+                pass
+            elif isinstance(value, str) and value.strip().lower() in {"true", "false"}:
+                value = value.strip().lower() == "true"
+            else:
+                raise HTTPException(status_code=400, detail=f"Custom field '{key}' must be true or false")
+        else:
+            value = "" if value is None else str(value)
+
+        normalized[key] = {"type": field_type, "value": value}
+
+    return normalized
+
 @app.put("/api/media/{asset_id}/custom_fields")
 def update_media_custom_fields(asset_id: int, req: CustomFieldsRequest):
+    normalized_fields = _normalize_custom_fields_payload(req.custom_fields)
     conn = get_db_connection()
     cursor = conn.execute("SELECT id FROM media_assets WHERE id = ?", (asset_id,))
     if not cursor.fetchone():
         conn.close()
         raise HTTPException(status_code=404, detail="Asset not found")
         
-    conn.execute("UPDATE media_assets SET custom_fields = ? WHERE id = ?", (json.dumps(req.custom_fields), asset_id))
+    conn.execute("UPDATE media_assets SET custom_fields = ? WHERE id = ?", (json.dumps(normalized_fields), asset_id))
     conn.commit()
     conn.close()
     return {"message": "Custom fields updated"}
 
+
+@app.put("/api/media/bulk/metadata")
+def update_bulk_media_metadata(req: BulkMetadataRequest):
+    unique_ids = list(dict.fromkeys(req.ids))
+    if not unique_ids:
+        raise HTTPException(status_code=400, detail="Select at least one media item")
+
+    tags_add = list(dict.fromkeys(tag.strip() for tag in req.tags_add if tag.strip()))
+    tags_remove = list(dict.fromkeys(tag.strip() for tag in req.tags_remove if tag.strip()))
+    for tag_name in [*tags_add, *tags_remove]:
+        _ensure_taxonomy_tag_name(tag_name)
+
+    custom_fields = _normalize_custom_fields_payload(req.custom_fields)
+    custom_fields_remove = list(dict.fromkeys(str(key).strip() for key in req.custom_fields_remove if str(key).strip()))
+
+    conn = get_db_connection()
+    try:
+        placeholders = ",".join("?" for _ in unique_ids)
+        rows = conn.execute(
+            f"SELECT id, custom_fields FROM media_assets WHERE id IN ({placeholders})",
+            unique_ids,
+        ).fetchall()
+        existing = {row["id"]: row for row in rows}
+        updated = [asset_id for asset_id in unique_ids if asset_id in existing]
+        missing = [asset_id for asset_id in unique_ids if asset_id not in existing]
+
+        album_id = None
+        if req.album_name is not None:
+            album_name = req.album_name.strip()
+            if album_name:
+                album_row = conn.execute("SELECT id FROM albums WHERE name = ?", (album_name,)).fetchone()
+                if album_row:
+                    album_id = album_row["id"]
+                    conn.execute("UPDATE albums SET is_active = 1 WHERE id = ?", (album_id,))
+                else:
+                    album_id = conn.execute(
+                        "INSERT INTO albums (name, is_active) VALUES (?, 1)",
+                        (album_name,),
+                    ).lastrowid
+
+        studio_id = None
+        if req.studio_name is not None:
+            studio_name = req.studio_name.strip()
+            if studio_name:
+                studio_row = conn.execute("SELECT id FROM studios WHERE name = ?", (studio_name,)).fetchone()
+                if studio_row:
+                    studio_id = studio_row["id"]
+                    conn.execute("UPDATE studios SET is_active = 1 WHERE id = ?", (studio_id,))
+                else:
+                    studio_id = conn.execute(
+                        "INSERT INTO studios (name, is_active) VALUES (?, 1)",
+                        (studio_name,),
+                    ).lastrowid
+
+        tag_ids_add: Dict[str, int] = {}
+        for tag_name in tags_add:
+            row = conn.execute("SELECT id FROM tags WHERE name = ?", (tag_name,)).fetchone()
+            if row:
+                tag_id = row["id"]
+                conn.execute("UPDATE tags SET is_active = 1 WHERE id = ?", (tag_id,))
+            else:
+                tag_id = conn.execute(
+                    "INSERT INTO tags (name, is_active) VALUES (?, 1)",
+                    (tag_name,),
+                ).lastrowid
+            tag_ids_add[tag_name] = tag_id
+
+        tag_ids_remove: Dict[str, int] = {}
+        for tag_name in tags_remove:
+            row = conn.execute("SELECT id FROM tags WHERE name = ?", (tag_name,)).fetchone()
+            if row:
+                tag_ids_remove[tag_name] = row["id"]
+
+        for asset_id in updated:
+            assignments = []
+            values: List[Any] = []
+            if req.album_name is not None:
+                assignments.append("album_id = ?")
+                values.append(album_id)
+            if req.studio_name is not None:
+                assignments.append("studio_id = ?")
+                values.append(studio_id)
+            if req.rating is not None:
+                assignments.append("rating = ?")
+                values.append(req.rating)
+            if req.is_favorite is not None:
+                assignments.append("is_favorite = ?")
+                values.append(1 if req.is_favorite else 0)
+            if req.is_hidden is not None:
+                assignments.append("is_hidden = ?")
+                values.append(1 if req.is_hidden else 0)
+
+            if custom_fields or custom_fields_remove:
+                try:
+                    current_fields = json.loads(existing[asset_id]["custom_fields"] or "{}")
+                    if not isinstance(current_fields, dict):
+                        current_fields = {}
+                except (TypeError, json.JSONDecodeError):
+                    current_fields = {}
+                for key in custom_fields_remove:
+                    current_fields.pop(key, None)
+                current_fields.update(custom_fields)
+                assignments.append("custom_fields = ?")
+                values.append(json.dumps(current_fields))
+
+            if assignments:
+                values.append(asset_id)
+                conn.execute(
+                    f"UPDATE media_assets SET {', '.join(assignments)} WHERE id = ?",
+                    values,
+                )
+
+            for tag_id in tag_ids_remove.values():
+                conn.execute(
+                    "DELETE FROM media_tags WHERE media_id = ? AND tag_id = ?",
+                    (asset_id, tag_id),
+                )
+            for tag_id in tag_ids_add.values():
+                conn.execute(
+                    "INSERT OR IGNORE INTO media_tags (media_id, tag_id) VALUES (?, ?)",
+                    (asset_id, tag_id),
+                )
+
+        conn.commit()
+        return {
+            "updated": updated,
+            "missing": missing,
+            "count": len(updated),
+        }
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
 @app.get("/api/media/{asset_id}/related")
-def get_related_media(asset_id: int):
+def get_related_media(asset_id: int, include_hidden: bool = False):
     conn = get_db_connection()
     try:
         cursor = conn.cursor()
@@ -2098,18 +2977,7 @@ def get_related_media(asset_id: int):
         #
         # SQLite does not allow HAVING on this non-aggregate SELECT, so score in
         # an inner query and filter it in the outer SELECT instead.
-        query = """
-        WITH Target_Chars AS (SELECT character_id FROM character_media WHERE media_asset_id = ?),
-             Target_Tags AS (SELECT tag_id FROM media_tags WHERE media_id = ?),
-             Target_Album AS (SELECT album_id FROM media_assets WHERE id = ?)
-        SELECT *
-        FROM (
-            SELECT m.*,
-                   (SELECT COUNT(*) FROM character_media cm WHERE cm.media_asset_id = m.id AND cm.character_id IN Target_Chars) * 5 +
-                   (SELECT COUNT(*) FROM media_tags mt WHERE mt.media_id = m.id AND mt.tag_id IN Target_Tags) * 2 +
-                   CASE WHEN m.album_id = (SELECT album_id FROM Target_Album) AND m.album_id IS NOT NULL THEN 1 ELSE 0 END AS match_score
-            FROM media_assets m
-            WHERE m.id != ?
+        hidden_filter = "" if include_hidden else """
               AND COALESCE(m.is_hidden, 0) = 0
               AND NOT EXISTS (
                   SELECT 1
@@ -2119,6 +2987,30 @@ def get_related_media(asset_id: int):
                     AND hidden_t.is_active = 1
                     AND UPPER(hidden_t.name) = 'HIDDEN'
               )
+        """
+        query = f"""
+        WITH Target_Chars AS (SELECT character_id FROM character_media WHERE media_asset_id = ?),
+             Target_Tags AS (SELECT tag_id FROM media_tags WHERE media_id = ?),
+             Target_Album AS (SELECT album_id FROM media_assets WHERE id = ?)
+        SELECT *
+        FROM (
+            SELECT m.*,
+                   a.name AS album_name,
+                   (SELECT json_group_array(t.name)
+                    FROM media_tags mt
+                    JOIN tags t ON mt.tag_id = t.id
+                    WHERE mt.media_id = m.id AND t.is_active = 1) AS tag_list,
+                   (SELECT json_group_array(c.name)
+                    FROM character_media cm_all
+                    JOIN characters c ON cm_all.character_id = c.id
+                    WHERE cm_all.media_asset_id = m.id) AS character_list,
+                   (SELECT COUNT(*) FROM character_media cm WHERE cm.media_asset_id = m.id AND cm.character_id IN Target_Chars) * 5 +
+                   (SELECT COUNT(*) FROM media_tags mt WHERE mt.media_id = m.id AND mt.tag_id IN Target_Tags) * 2 +
+                   CASE WHEN m.album_id = (SELECT album_id FROM Target_Album) AND m.album_id IS NOT NULL THEN 1 ELSE 0 END AS match_score
+             FROM media_assets m
+             LEFT JOIN albums a ON a.id = m.album_id
+             WHERE m.id != ?
+              {hidden_filter}
         ) AS scored
         WHERE match_score > 0
         ORDER BY match_score DESC, created_at DESC
@@ -2128,6 +3020,115 @@ def get_related_media(asset_id: int):
         return [dict(row) for row in cursor.fetchall()]
     finally:
         conn.close()
+
+HOME_BACKGROUND_DIR = os.path.join("data", "home_backgrounds")
+HOME_BACKGROUND_MAX_BYTES = 1024 * 1024 * 1024
+HOME_BACKGROUND_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".jfif", ".png", ".gif", ".webp", ".avif", ".bmp"}
+HOME_BACKGROUND_VIDEO_EXTENSIONS = {".mp4", ".webm", ".mkv", ".mov", ".avi", ".m4v"}
+
+
+def _home_background_type(filename: str, content_type: Optional[str] = None):
+    extension = os.path.splitext(filename or "")[1].lower()
+    media_type = (content_type or "").split(";", 1)[0].strip().lower()
+    if extension in HOME_BACKGROUND_VIDEO_EXTENSIONS or media_type.startswith("video/"):
+        return "video"
+    if extension in HOME_BACKGROUND_IMAGE_EXTENSIONS or media_type.startswith("image/"):
+        return "gif"
+    raise HTTPException(status_code=400, detail="Background must be a supported image, GIF, or video")
+
+
+def _home_background_target(filename: str, content_type: Optional[str] = None):
+    extension = os.path.splitext(filename or "")[1].lower()
+    if extension not in HOME_BACKGROUND_IMAGE_EXTENSIONS | HOME_BACKGROUND_VIDEO_EXTENSIONS:
+        guessed = mimetypes.guess_extension((content_type or "").split(";", 1)[0].strip().lower()) or ""
+        extension = guessed if guessed in HOME_BACKGROUND_IMAGE_EXTENSIONS | HOME_BACKGROUND_VIDEO_EXTENSIONS else ""
+    if not extension:
+        raise HTTPException(status_code=400, detail="Could not determine the background file type")
+    os.makedirs(HOME_BACKGROUND_DIR, exist_ok=True)
+    return os.path.join(HOME_BACKGROUND_DIR, f"{uuid.uuid4().hex}{extension}")
+
+
+@app.post("/api/home/background/import-file")
+async def import_home_background_file(file: UploadFile = File(...)):
+    source_name = os.path.basename(file.filename or "background")
+    background_type = _home_background_type(source_name, file.content_type)
+    file_path = _home_background_target(source_name, file.content_type)
+    size = 0
+    try:
+        with open(file_path, "wb") as buffer:
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > HOME_BACKGROUND_MAX_BYTES:
+                    raise HTTPException(status_code=413, detail="Background file is larger than 1 GB")
+                buffer.write(chunk)
+    except Exception:
+        if os.path.exists(file_path):
+            os.remove(file_path)
+        raise
+    return {
+        "message": "Success",
+        "file_path": file_path,
+        "file_name": source_name,
+        "background_type": background_type,
+        "size": size,
+    }
+
+
+class HomeBackgroundUrlRequest(BaseModel):
+    url: str = Field(min_length=8, max_length=4096)
+
+
+@app.post("/api/home/background/import-url")
+def import_home_background_url(request: HomeBackgroundUrlRequest):
+    parsed = urllib.parse.urlparse(request.url)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise HTTPException(status_code=400, detail="Background URL must use http or https")
+
+    remote_request = urllib.request.Request(
+        request.url,
+        headers={"User-Agent": "Mozilla/5.0 My-Space-Background/1.0", "Accept": "image/*,video/*,*/*;q=0.5"},
+    )
+    try:
+        with urllib.request.urlopen(remote_request, timeout=30) as response:
+            content_type = response.headers.get("Content-Type", "")
+            declared_size = response.headers.get("Content-Length")
+            if declared_size and int(declared_size) > HOME_BACKGROUND_MAX_BYTES:
+                raise HTTPException(status_code=413, detail="Remote background is larger than 1 GB")
+            source_name = os.path.basename(urllib.parse.unquote(parsed.path)) or "remote-background"
+            background_type = _home_background_type(source_name, content_type)
+            file_path = _home_background_target(source_name, content_type)
+            size = 0
+            try:
+                with open(file_path, "wb") as buffer:
+                    while True:
+                        chunk = response.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        size += len(chunk)
+                        if size > HOME_BACKGROUND_MAX_BYTES:
+                            raise HTTPException(status_code=413, detail="Remote background is larger than 1 GB")
+                        buffer.write(chunk)
+            except Exception:
+                if os.path.exists(file_path):
+                    os.remove(file_path)
+                raise
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Failed to download background: {exc}") from exc
+
+    return {
+        "message": "Success",
+        "file_path": file_path,
+        "file_name": source_name,
+        "background_type": background_type,
+        "size": size,
+        "source_url": request.url,
+    }
+
 
 @app.post("/api/upload_asset")
 async def upload_asset(file: UploadFile = File(...)):
@@ -2163,37 +3164,479 @@ async def upload_asset(file: UploadFile = File(...)):
     asset_id = cursor.lastrowid
     conn.commit()
     conn.close()
+    generate_image_thumbnail(file_path, thumbnail_cache_path(asset_id, file_path))
     
+    return {"message": "Success", "asset_id": asset_id, "file_path": file_path}
+
+
+class RemoteAssetImportRequest(BaseModel):
+    url: str = Field(min_length=8, max_length=4096)
+
+
+@app.post("/api/import_asset_url")
+def import_asset_url(request: RemoteAssetImportRequest):
+    parsed = urllib.parse.urlparse(request.url)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise HTTPException(status_code=400, detail="Remote artwork URL must use http or https")
+
+    max_bytes = 25 * 1024 * 1024
+    remote_request = urllib.request.Request(
+        request.url,
+        headers={
+            "User-Agent": "Mozilla/5.0 My-Space-Metadata/0.1",
+            "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+        },
+    )
+    try:
+        with urllib.request.urlopen(remote_request, timeout=20) as response:
+            declared_size = response.headers.get("Content-Length")
+            if declared_size and int(declared_size) > max_bytes:
+                raise HTTPException(status_code=413, detail="Remote artwork is larger than 25 MB")
+            image_bytes = response.read(max_bytes + 1)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Failed to download remote artwork: {exc}") from exc
+
+    if len(image_bytes) > max_bytes:
+        raise HTTPException(status_code=413, detail="Remote artwork is larger than 25 MB")
+
+    from PIL import Image
+    try:
+        with Image.open(io.BytesIO(image_bytes)) as image:
+            width, height = image.size
+            image_format = (image.format or "").upper()
+            image.verify()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="Remote artwork is not a supported image") from exc
+
+    extension_by_format = {
+        "JPEG": ".jpg",
+        "PNG": ".png",
+        "WEBP": ".webp",
+        "GIF": ".gif",
+        "AVIF": ".avif",
+        "BMP": ".bmp",
+    }
+    extension = extension_by_format.get(image_format, ".img")
+    source_name = os.path.basename(urllib.parse.unquote(parsed.path)) or f"scraped-portrait{extension}"
+    if not os.path.splitext(source_name)[1]:
+        source_name += extension
+
+    upload_dir = os.path.join("data", "avatars")
+    os.makedirs(upload_dir, exist_ok=True)
+    file_path = os.path.join(upload_dir, f"{uuid.uuid4().hex}{extension}")
+    with open(file_path, "wb") as buffer:
+        buffer.write(image_bytes)
+
+    conn = get_db_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute("""
+            INSERT INTO media_assets (file_path, file_type, file_name, is_hidden, width, height, size)
+            VALUES (?, ?, ?, 1, ?, ?, ?)
+        """, (file_path, "image", source_name, width, height, len(image_bytes)))
+        asset_id = cursor.lastrowid
+        conn.commit()
+    finally:
+        conn.close()
+
+    generate_image_thumbnail(file_path, thumbnail_cache_path(asset_id, file_path))
+
     return {"message": "Success", "asset_id": asset_id, "file_path": file_path}
 
 # ==========================================
 
+
+class CommunityPluginInstallRequest(BaseModel):
+    package_id: str = Field(min_length=1, max_length=200)
+    channel: str = "develop"
+
+
+class PluginEnabledRequest(BaseModel):
+    enabled: bool
+
+
+class PerformerMetadataSearchRequest(BaseModel):
+    provider_id: str = Field(min_length=1, max_length=240)
+    query: str = Field(min_length=1, max_length=200)
+
+
+class PerformerMetadataDetailsRequest(BaseModel):
+    provider_id: str = Field(min_length=1, max_length=240)
+    candidate: Dict[str, Any]
+
+
+class PerformerMetadataImportRequest(BaseModel):
+    provider_id: str = Field(min_length=1, max_length=240)
+    candidate: Dict[str, Any]
+    character_id: Optional[int] = None
+    fields: List[str] = Field(default_factory=lambda: [
+        "name", "alias", "gender", "nationality", "bio", "metadata"
+    ])
+
+
+def _metadata_error(exc: Exception):
+    if isinstance(exc, MetadataPluginError):
+        raise HTTPException(status_code=400, detail=str(exc))
+    raise exc
+
+
+def _metadata_scraper(provider_id: str) -> StashCommunityScraper:
+    plugin = metadata_plugins.get(provider_id)
+    if not plugin.get("enabled"):
+        raise MetadataPluginError("Metadata provider is disabled")
+    if plugin.get("category") != "metadata.scraper":
+        raise MetadataPluginError("Plugin is not a metadata scraper")
+    if plugin.get("provider_type") != "stash-community":
+        raise MetadataPluginError("Unsupported metadata provider type")
+    return StashCommunityScraper(plugin)
+
+
+def _save_character_external_identity(character_id: int, provider_id: str, candidate: Dict[str, Any]):
+    external_id = candidate.get("external_id")
+    source_url = candidate.get("source_url")
+    conn = get_db_connection()
+    try:
+        if external_id:
+            conflict = conn.execute(
+                """
+                SELECT character_id FROM character_external_identities
+                WHERE provider_id = ? AND external_id = ? AND character_id != ?
+                """,
+                (provider_id, str(external_id), character_id),
+            ).fetchone()
+            if conflict:
+                raise HTTPException(
+                    status_code=409,
+                    detail="This provider identity is already linked to another character",
+                )
+        conn.execute(
+            """
+            INSERT INTO character_external_identities
+                (character_id, provider_id, external_id, source_url, metadata_json, last_synced_at)
+            VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(character_id, provider_id) DO UPDATE SET
+                external_id=excluded.external_id,
+                source_url=excluded.source_url,
+                metadata_json=excluded.metadata_json,
+                last_synced_at=CURRENT_TIMESTAMP
+            """,
+            (
+                character_id,
+                provider_id,
+                str(external_id) if external_id else None,
+                str(source_url) if source_url else None,
+                json.dumps(candidate, ensure_ascii=False),
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _character_payload_from_metadata(
+    candidate: Dict[str, Any],
+    fields: List[str],
+    current: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    selected = set(fields or [])
+    payload: Dict[str, Any] = {}
+    if "name" in selected and candidate.get("name"):
+        payload["name"] = candidate["name"]
+    if "alias" in selected:
+        aliases = candidate.get("aliases") or []
+        if aliases:
+            payload["alias"] = aliases[0]
+    if "gender" in selected and candidate.get("gender"):
+        payload["gender"] = candidate["gender"]
+    if "nationality" in selected and candidate.get("country"):
+        payload["nationality"] = candidate["country"]
+    if "bio" in selected and candidate.get("details"):
+        payload["bio"] = candidate["details"]
+    metadata_fields = metadata_custom_fields(candidate)
+    selected_metadata_keys = {
+        field.split(".", 1)[1]
+        for field in selected
+        if field.startswith("metadata.") and "." in field
+    }
+    if "metadata" in selected or selected_metadata_keys:
+        existing: Dict[str, Any] = {}
+        if current:
+            try:
+                existing = json.loads(current.get("custom_fields") or "{}")
+            except (TypeError, json.JSONDecodeError):
+                existing = {}
+        if "metadata" in selected:
+            existing.update(metadata_fields)
+        else:
+            existing.update({
+                key: value for key, value in metadata_fields.items()
+                if key in selected_metadata_keys
+            })
+        payload["custom_fields"] = json.dumps(existing, ensure_ascii=False)
+    return payload
+
+
+@app.get("/api/plugins")
+def list_plugins():
+    return metadata_plugins.list()
+
+
+@app.get("/api/plugins/community/packages")
+def list_community_plugin_packages(
+    channel: str = "develop",
+    query: str = "",
+    offset: int = 0,
+    limit: int = 50,
+):
+    try:
+        page = metadata_plugins.community_catalog(
+            channel=channel,
+            query=query,
+            offset=offset,
+            limit=limit,
+        )
+        return {"source": COMMUNITY_SOURCES.get(channel), **page}
+    except Exception as exc:
+        _metadata_error(exc)
+
+
+@app.post("/api/plugins/community/install")
+def install_community_plugin(request: CommunityPluginInstallRequest):
+    try:
+        return metadata_plugins.install_community(request.package_id, request.channel)
+    except Exception as exc:
+        _metadata_error(exc)
+
+
+@app.put("/api/plugins/{plugin_id}/enabled")
+def set_plugin_enabled(plugin_id: str, request: PluginEnabledRequest):
+    try:
+        return metadata_plugins.set_enabled(plugin_id, request.enabled)
+    except Exception as exc:
+        _metadata_error(exc)
+
+
+@app.get("/api/metadata/providers")
+def list_metadata_providers():
+    providers = []
+    for plugin in metadata_plugins.list(category="metadata.scraper"):
+        manifest = plugin.get("manifest") or {}
+        capabilities = manifest.get("capabilities") or []
+        capability_actions = manifest.get("capability_actions") or {}
+        search_actions = capability_actions.get("character.metadata.search") or manifest.get("actions") or []
+        providers.append({
+            "id": plugin["id"],
+            "name": plugin["name"],
+            "version": plugin.get("version"),
+            "enabled": plugin.get("enabled", False),
+            "provider_type": plugin.get("provider_type"),
+            "capabilities": capabilities,
+            "permissions": manifest.get("permissions") or [],
+            "actions": manifest.get("actions") or [],
+            "content_types": manifest.get("content_types") or [],
+            "compatibility": manifest.get("compatibility") or {},
+            "source": manifest.get("source") or {},
+            "usable_for_character_search": (
+                plugin.get("enabled", False)
+                and "character.metadata.search" in capabilities
+                and any(action in {"scrapeJson", "scrapeXPath", "script"} for action in search_actions)
+            ),
+        })
+    return providers
+
+
+@app.get("/api/metadata/community/providers")
+def list_community_metadata_providers(
+    channel: str = "develop",
+    query: str = "",
+    offset: int = 0,
+    limit: int = 300,
+):
+    try:
+        page = metadata_plugins.community_character_providers(
+            channel=channel,
+            query=query,
+            offset=offset,
+            limit=limit,
+        )
+        installed_plugins = metadata_plugins.list(category="metadata.scraper")
+        installed_by_package = {
+            str((plugin.get("manifest") or {}).get("source", {}).get("package_id") or "").casefold(): plugin
+            for plugin in installed_plugins
+            if (plugin.get("manifest") or {}).get("source", {}).get("package_id")
+        }
+        providers = []
+        for item in page["providers"]:
+            installed = installed_by_package.get(item["id"].casefold())
+            providers.append({
+                **item,
+                "package_id": item["id"],
+                "provider_id": installed["id"] if installed else f"stash-community.{item['id']}",
+                "installed": bool(installed),
+                "enabled": bool(installed and installed.get("enabled")),
+                "installed_version": installed.get("version") if installed else None,
+            })
+        return {**page, "providers": providers}
+    except Exception as exc:
+        _metadata_error(exc)
+
+
+@app.post("/api/metadata/performers/search")
+def search_performer_metadata(request: PerformerMetadataSearchRequest):
+    try:
+        scraper = _metadata_scraper(request.provider_id)
+        return {"results": scraper.search(request.query)}
+    except Exception as exc:
+        _metadata_error(exc)
+
+
+@app.post("/api/metadata/performers/details")
+def get_performer_metadata_details(request: PerformerMetadataDetailsRequest):
+    try:
+        scraper = _metadata_scraper(request.provider_id)
+        return scraper.details(request.candidate)
+    except Exception as exc:
+        _metadata_error(exc)
+
+
+@app.post("/api/metadata/performers/import")
+def import_performer_metadata(request: PerformerMetadataImportRequest):
+    candidate = dict(request.candidate or {})
+    if candidate.get("provider_id") and candidate.get("provider_id") != request.provider_id:
+        raise HTTPException(status_code=400, detail="Candidate provider does not match the selected provider")
+
+    try:
+        _metadata_scraper(request.provider_id)
+    except Exception as exc:
+        _metadata_error(exc)
+
+    if request.character_id is None:
+        payload = _character_payload_from_metadata(candidate, request.fields)
+        if not payload.get("name"):
+            raise HTTPException(status_code=400, detail="A scraped name is required to create a character")
+        payload.setdefault("tags", "[]")
+        payload.setdefault("custom_fields", "{}")
+        result = create_character(CharacterCreate(**payload))
+        character_id = int(result["id"])
+        action = "created"
+    else:
+        current = get_character(request.character_id)
+        payload = _character_payload_from_metadata(candidate, request.fields, current=current)
+        if payload:
+            update_character(request.character_id, payload)
+        character_id = request.character_id
+        action = "updated"
+
+    _save_character_external_identity(character_id, request.provider_id, candidate)
+    return {
+        "message": f"Character {action} from metadata provider",
+        "action": action,
+        "character_id": character_id,
+        "character": get_character(character_id),
+    }
+
+
+@app.get("/api/characters/{char_id}/external_identities")
+def get_character_external_identities(char_id: int):
+    get_character(char_id)
+    conn = get_db_connection()
+    try:
+        rows = conn.execute(
+            """
+            SELECT provider_id, external_id, source_url, last_synced_at
+            FROM character_external_identities
+            WHERE character_id = ?
+            ORDER BY last_synced_at DESC
+            """,
+            (char_id,),
+        ).fetchall()
+        return [dict(row) for row in rows]
+    finally:
+        conn.close()
+
+
+# ==========================================
+
+CHARACTER_MUTABLE_FIELDS = {
+    'name', 'alias', 'bio', 'age', 'nationality', 'gender', 'race',
+    'avatar_id', 'banner_id', 'rating', 'tags', 'custom_fields', 'root_folder',
+    'favorite', 'hidden', 'archived'
+}
+
+
 class CharacterCreate(BaseModel):
-    name: str
+    name: str = Field(min_length=1, max_length=200)
     alias: Optional[str] = None
     bio: Optional[str] = None
-    age: Optional[int] = None
+    age: Optional[int] = Field(default=None, ge=0)
     nationality: Optional[str] = None
     gender: Optional[str] = None
     race: Optional[str] = None
     avatar_id: Optional[int] = None
     banner_id: Optional[int] = None
-    rating: Optional[int] = 0
-    tags: Optional[str] = '[]'
-    custom_fields: Optional[str] = '{}'
+    rating: int = Field(default=0, ge=0, le=5)
+    tags: str = '[]'
+    custom_fields: str = '{}'
     root_folder: Optional[str] = None
+    favorite: bool = False
+    hidden: bool = False
+    archived: bool = False
+
+
+def _normalize_character_name(name: Any) -> str:
+    normalized = str(name or '').strip()
+    if not normalized:
+        raise HTTPException(status_code=400, detail="Character name is required")
+    if len(normalized) > 200:
+        raise HTTPException(status_code=400, detail="Character name is too long")
+    return normalized
+
+
+def _ensure_unique_character_name(cursor, name: str, exclude_id: Optional[int] = None):
+    if exclude_id is None:
+        cursor.execute("SELECT id FROM characters WHERE name = ? COLLATE NOCASE", (name,))
+    else:
+        cursor.execute("SELECT id FROM characters WHERE name = ? COLLATE NOCASE AND id != ?", (name, exclude_id))
+    if cursor.fetchone():
+        raise HTTPException(status_code=409, detail="A character with this name already exists")
+
+
+def _validate_character_media_reference(cursor, field_name: str, media_id: Optional[int]):
+    if media_id is None:
+        return
+    cursor.execute("SELECT file_type FROM media_assets WHERE id = ?", (media_id,))
+    row = cursor.fetchone()
+    if not row:
+        raise HTTPException(status_code=400, detail=f"{field_name} media asset does not exist")
+    if row['file_type'] != 'image':
+        raise HTTPException(status_code=400, detail=f"{field_name} must reference an image")
+
+
+def _validate_character_json(field_name: str, value: Any, expected_type):
+    if value is None:
+        return
+    try:
+        parsed = json.loads(value) if isinstance(value, str) else value
+    except (TypeError, json.JSONDecodeError):
+        raise HTTPException(status_code=400, detail=f"{field_name} must be valid JSON")
+    if not isinstance(parsed, expected_type):
+        expected_name = 'array' if expected_type is list else 'object'
+        raise HTTPException(status_code=400, detail=f"{field_name} must be a JSON {expected_name}")
 
 @app.get("/api/characters")
 def get_characters():
     conn = get_db_connection()
     cursor = conn.cursor()
     cursor.execute("""
-        SELECT c.*, 
+        SELECT c.*,
                (SELECT COUNT(*) FROM character_media cm WHERE cm.character_id = c.id) as media_count,
                (SELECT COUNT(*) FROM character_media cm JOIN media_assets m ON cm.media_asset_id = m.id WHERE cm.character_id = c.id AND m.file_type = 'video') as video_count,
                (SELECT COUNT(*) FROM character_media cm JOIN media_assets m ON cm.media_asset_id = m.id WHERE cm.character_id = c.id AND m.file_type = 'image') as image_count,
                (SELECT COUNT(DISTINCT m.album_id) FROM character_media cm JOIN media_assets m ON cm.media_asset_id = m.id WHERE cm.character_id = c.id AND m.album_id IS NOT NULL) as album_count,
                (SELECT COUNT(DISTINCT mt.tag_id) FROM character_media cm JOIN media_tags mt ON cm.media_asset_id = mt.media_id WHERE cm.character_id = c.id) as media_tag_count,
+               (SELECT COUNT(*) FROM character_visual_details cvd WHERE cvd.character_id = c.id) as visual_detail_count,
                (SELECT m.id FROM character_media cm JOIN media_assets m ON cm.media_asset_id = m.id WHERE cm.character_id = c.id AND m.file_type = 'image' ORDER BY m.created_at DESC LIMIT 1) as fallback_avatar_id,
                (SELECT m.id FROM character_media cm JOIN media_assets m ON cm.media_asset_id = m.id WHERE cm.character_id = c.id AND m.file_type = 'image' AND m.width > m.height ORDER BY m.created_at DESC LIMIT 1) as fallback_banner_id
         FROM characters c
@@ -2208,15 +3651,31 @@ def create_character(char: CharacterCreate):
     conn = get_db_connection()
     cursor = conn.cursor()
     try:
+        name = _normalize_character_name(char.name)
+        _ensure_unique_character_name(cursor, name)
+        _validate_character_media_reference(cursor, 'avatar_id', char.avatar_id)
+        _validate_character_media_reference(cursor, 'banner_id', char.banner_id)
+        _validate_character_json('tags', char.tags, list)
+        _validate_character_json('custom_fields', char.custom_fields, dict)
+
         cursor.execute("""
-            INSERT INTO characters (name, alias, bio, age, nationality, gender, race, avatar_id, banner_id, rating, tags, custom_fields, root_folder)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, (char.name, char.alias, char.bio, char.age, char.nationality, char.gender, char.race, char.avatar_id, char.banner_id, char.rating, char.tags, char.custom_fields, char.root_folder))
+            INSERT INTO characters (
+                name, alias, bio, age, nationality, gender, race,
+                avatar_id, banner_id, rating, tags, custom_fields, root_folder,
+                favorite, hidden, archived, updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+        """, (
+            name, char.alias, char.bio, char.age, char.nationality, char.gender, char.race,
+            char.avatar_id, char.banner_id, char.rating, char.tags, char.custom_fields, char.root_folder,
+            int(char.favorite), int(char.hidden), int(char.archived)
+        ))
         conn.commit()
         char_id = cursor.lastrowid
         return {"message": "Character created", "id": char_id}
     except sqlite3.IntegrityError:
-        raise HTTPException(status_code=400, detail="Character name might already exist")
+        conn.rollback()
+        raise HTTPException(status_code=400, detail="Invalid character media reference")
     finally:
         conn.close()
 
@@ -2245,93 +3704,994 @@ def get_character(char_id: int):
 def update_character(char_id: int, updates: Dict[str, Any]):
     conn = get_db_connection()
     cursor = conn.cursor()
-    
-    # Exclude id and created_at from updates
-    fields = []
-    values = []
-    for k, v in updates.items():
-        if k not in ['id', 'created_at', 'media_count']:
-            fields.append(f"{k} = ?")
-            values.append(v)
-            
-    if not fields:
-        return {"message": "No changes"}
-        
-    values.append(char_id)
-    cursor.execute(f"UPDATE characters SET {', '.join(fields)} WHERE id = ?", values)
-    conn.commit()
-    conn.close()
-    return {"message": "Character updated"}
+    try:
+        cursor.execute("SELECT id FROM characters WHERE id = ?", (char_id,))
+        if not cursor.fetchone():
+            raise HTTPException(status_code=404, detail="Character not found")
+
+        unknown_fields = sorted(set(updates) - CHARACTER_MUTABLE_FIELDS)
+        if unknown_fields:
+            raise HTTPException(status_code=400, detail=f"Unsupported character fields: {', '.join(unknown_fields)}")
+        if not updates:
+            return {"message": "No changes"}
+
+        normalized = dict(updates)
+        if 'name' in normalized:
+            normalized['name'] = _normalize_character_name(normalized['name'])
+            _ensure_unique_character_name(cursor, normalized['name'], exclude_id=char_id)
+        if 'rating' in normalized:
+            try:
+                normalized['rating'] = int(normalized['rating'])
+            except (TypeError, ValueError):
+                raise HTTPException(status_code=400, detail="rating must be an integer from 0 to 5")
+            if not 0 <= normalized['rating'] <= 5:
+                raise HTTPException(status_code=400, detail="rating must be between 0 and 5")
+        if 'age' in normalized and normalized['age'] is not None:
+            try:
+                normalized['age'] = int(normalized['age'])
+            except (TypeError, ValueError):
+                raise HTTPException(status_code=400, detail="age must be a non-negative integer")
+            if normalized['age'] < 0:
+                raise HTTPException(status_code=400, detail="age must be a non-negative integer")
+
+        for field_name in ('avatar_id', 'banner_id'):
+            if field_name in normalized:
+                _validate_character_media_reference(cursor, field_name, normalized[field_name])
+        if 'tags' in normalized:
+            _validate_character_json('tags', normalized['tags'], list)
+        if 'custom_fields' in normalized:
+            _validate_character_json('custom_fields', normalized['custom_fields'], dict)
+
+        for field_name in ('favorite', 'hidden', 'archived'):
+            if field_name in normalized:
+                normalized[field_name] = int(bool(normalized[field_name]))
+
+        fields = [f"{key} = ?" for key in normalized]
+        values = list(normalized.values()) + [char_id]
+        fields.append("updated_at = CURRENT_TIMESTAMP")
+        cursor.execute(f"UPDATE characters SET {', '.join(fields)} WHERE id = ?", values)
+        conn.commit()
+        return {"message": "Character updated"}
+    except sqlite3.IntegrityError:
+        conn.rollback()
+        raise HTTPException(status_code=400, detail="Invalid character media reference")
+    finally:
+        conn.close()
 
 @app.delete("/api/characters/{char_id}")
 def delete_character(char_id: int):
     conn = get_db_connection()
     cursor = conn.cursor()
-    cursor.execute("DELETE FROM character_media WHERE character_id = ?", (char_id,))
-    cursor.execute("DELETE FROM characters WHERE id = ?", (char_id,))
-    conn.commit()
-    conn.close()
-    return {"message": "Character deleted"}
+    try:
+        cursor.execute("SELECT id FROM characters WHERE id = ?", (char_id,))
+        if not cursor.fetchone():
+            raise HTTPException(status_code=404, detail="Character not found")
+        cursor.execute("DELETE FROM character_featured_media WHERE character_id = ?", (char_id,))
+        cursor.execute("DELETE FROM character_notes WHERE character_id = ?", (char_id,))
+        cursor.execute("DELETE FROM character_relations WHERE character_id = ? OR related_character_id = ?", (char_id, char_id))
+        cursor.execute("DELETE FROM character_collection_members WHERE character_id = ?", (char_id,))
+        cursor.execute("DELETE FROM character_external_identities WHERE character_id = ?", (char_id,))
+        cursor.execute("DELETE FROM character_visual_details WHERE character_id = ?", (char_id,))
+        cursor.execute("DELETE FROM character_media WHERE character_id = ?", (char_id,))
+        cursor.execute("DELETE FROM characters WHERE id = ?", (char_id,))
+        conn.commit()
+        return {"message": "Character deleted"}
+    finally:
+        conn.close()
 
 @app.get("/api/characters/{char_id}/media")
 def get_character_media(char_id: int):
     conn = get_db_connection()
     cursor = conn.cursor()
-    cursor.execute("""
-        SELECT m.* 
-        FROM media_assets m
-        JOIN character_media cm ON m.id = cm.media_asset_id
-        WHERE cm.character_id = ?
-    """, (char_id,))
-    media = [dict(row) for row in cursor.fetchall()]
-    conn.close()
-    return media
+    try:
+        cursor.execute("SELECT id FROM characters WHERE id = ?", (char_id,))
+        if not cursor.fetchone():
+            raise HTTPException(status_code=404, detail="Character not found")
+        cursor.execute("""
+            SELECT m.*,
+                   a.name AS album_name,
+                   cm.linked_at,
+                   (SELECT json_group_array(t.name)
+                    FROM media_tags mt
+                    JOIN tags t ON mt.tag_id = t.id
+                    WHERE mt.media_id = m.id AND t.is_active = 1) AS tag_list,
+                   (SELECT json_group_array(c.name)
+                    FROM character_media all_cm
+                    JOIN characters c ON all_cm.character_id = c.id
+                    WHERE all_cm.media_asset_id = m.id) AS character_list
+            FROM media_assets m
+            JOIN character_media cm ON m.id = cm.media_asset_id
+            LEFT JOIN albums a ON m.album_id = a.id
+            WHERE cm.character_id = ?
+            ORDER BY COALESCE(cm.linked_at, m.created_at) DESC, m.id DESC
+        """, (char_id,))
+        return [dict(row) for row in cursor.fetchall()]
+    finally:
+        conn.close()
 
 class AddMediaRequest(BaseModel):
     media_ids: List[int]
 
-@app.post("/api/characters/{char_id}/media")
-def add_character_media(char_id: int, request: AddMediaRequest):
-    if not request.media_ids:
-        raise HTTPException(status_code=400, detail="No media_ids provided")
-        
+
+class CharacterVisualDetailCreate(BaseModel):
+    media_id: int
+    label: str = Field(min_length=1, max_length=120)
+    group_id: int = Field(default=1, ge=1)
+    shape: str = Field(default='rect', min_length=4, max_length=12)
+    crop_x: float = Field(ge=0, le=1)
+    crop_y: float = Field(ge=0, le=1)
+    crop_width: float = Field(gt=0, le=1)
+    crop_height: float = Field(gt=0, le=1)
+    note: Optional[str] = Field(default=None, max_length=1000)
+
+
+class CharacterVisualDetailGroupCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+
+
+class FeaturedMediaRequest(BaseModel):
+    media_ids: List[int]
+
+
+class CharacterNoteCreate(BaseModel):
+    body: str = Field(min_length=1, max_length=10000)
+
+
+class CharacterRelationCreate(BaseModel):
+    related_character_id: int
+    relation_type: str = Field(default='Related', min_length=1, max_length=80)
+    note: Optional[str] = Field(default=None, max_length=1000)
+
+
+class CharacterCollectionCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    color: Optional[str] = Field(default=None, max_length=40)
+
+
+def _validate_visual_detail_crop(request: CharacterVisualDetailCreate):
+    if request.shape not in {'rect', 'square', 'circle'}:
+        raise HTTPException(status_code=400, detail="Visual detail shape must be rect, square, or circle")
+    values = (
+        request.crop_x,
+        request.crop_y,
+        request.crop_width,
+        request.crop_height,
+    )
+    if not all(math.isfinite(value) for value in values):
+        raise HTTPException(status_code=400, detail="Crop values must be finite numbers")
+    epsilon = 1e-6
+    if request.crop_x + request.crop_width > 1 + epsilon:
+        raise HTTPException(status_code=400, detail="Crop extends beyond the image width")
+    if request.crop_y + request.crop_height > 1 + epsilon:
+        raise HTTPException(status_code=400, detail="Crop extends beyond the image height")
+
+
+VISUAL_DETAIL_PNG_DIR = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "data", "visual_details"
+)
+
+
+def _visual_detail_png_path(detail_id: int):
+    return os.path.join(VISUAL_DETAIL_PNG_DIR, f"{detail_id}.png")
+
+
+def _render_visual_detail_png(source_path: str, request: CharacterVisualDetailCreate, target_path: str):
+    from PIL import Image, ImageDraw, ImageOps
+
+    os.makedirs(os.path.dirname(target_path), exist_ok=True)
+    try:
+        with Image.open(source_path) as source_image:
+            source_image.seek(0)
+            normalized = ImageOps.exif_transpose(source_image).convert("RGBA")
+            source_width, source_height = normalized.size
+            left = max(0, min(source_width - 1, int(round(request.crop_x * source_width))))
+            top = max(0, min(source_height - 1, int(round(request.crop_y * source_height))))
+            right = max(left + 1, min(source_width, int(round((request.crop_x + request.crop_width) * source_width))))
+            bottom = max(top + 1, min(source_height, int(round((request.crop_y + request.crop_height) * source_height))))
+            cropped = normalized.crop((left, top, right, bottom))
+
+            if request.shape == 'circle':
+                mask = Image.new("L", cropped.size, 0)
+                ImageDraw.Draw(mask).ellipse((0, 0, cropped.width - 1, cropped.height - 1), fill=255)
+                cropped.putalpha(mask)
+
+            cropped.save(target_path, format="PNG")
+    except HTTPException:
+        raise
+    except Exception as error:
+        raise HTTPException(status_code=500, detail="Could not create the visual-detail PNG") from error
+
+
+def _remove_visual_detail_png(detail_id: int):
+    try:
+        os.remove(_visual_detail_png_path(detail_id))
+    except FileNotFoundError:
+        pass
+
+
+def _get_visual_detail_row(cursor, char_id: int, detail_id: int):
+    cursor.execute("""
+        SELECT cvd.*,
+               COALESCE(vdg.name, 'General') AS group_name,
+               m.file_name,
+               m.file_type,
+               m.file_path AS _source_file_path,
+               m.width AS media_width,
+               m.height AS media_height
+        FROM character_visual_details cvd
+        JOIN media_assets m ON m.id = cvd.media_asset_id
+        LEFT JOIN character_visual_detail_groups vdg ON vdg.id = cvd.group_id
+        WHERE cvd.character_id = ? AND cvd.id = ?
+    """, (char_id, detail_id))
+    return cursor.fetchone()
+
+
+def _visual_detail_to_dict(row):
+    if not row:
+        return None
+    item = dict(row)
+    source_path = item.pop("_source_file_path", None)
+    item["source_available"] = bool(source_path and os.path.isfile(source_path))
+    return item
+
+
+def _require_visual_detail_group(cursor, group_id: int):
+    cursor.execute("SELECT id, name FROM character_visual_detail_groups WHERE id = ?", (group_id,))
+    row = cursor.fetchone()
+    if not row:
+        raise HTTPException(status_code=400, detail="Visual detail group does not exist")
+    return row
+
+
+@app.get("/api/character-visual-detail-groups")
+def get_character_visual_detail_groups():
+    conn = get_db_connection()
+    try:
+        rows = conn.execute("""
+            SELECT g.*,
+                   (SELECT COUNT(*) FROM character_visual_details cvd WHERE cvd.group_id = g.id) AS usage_count
+            FROM character_visual_detail_groups g
+            ORDER BY g.is_system DESC, LOWER(g.name), g.id
+        """).fetchall()
+        return [dict(row) for row in rows]
+    finally:
+        conn.close()
+
+
+@app.post("/api/character-visual-detail-groups")
+def create_character_visual_detail_group(request: CharacterVisualDetailGroupCreate):
+    name = request.name.strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="Group name is required")
+    conn = get_db_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute("SELECT id FROM character_visual_detail_groups WHERE LOWER(name) = LOWER(?)", (name,))
+        if cursor.fetchone():
+            raise HTTPException(status_code=409, detail="A visual detail group with this name already exists")
+        cursor.execute(
+            "INSERT INTO character_visual_detail_groups (name, is_system) VALUES (?, 0)",
+            (name,),
+        )
+        group_id = cursor.lastrowid
+        conn.commit()
+        return dict(conn.execute("SELECT * FROM character_visual_detail_groups WHERE id = ?", (group_id,)).fetchone())
+    finally:
+        conn.close()
+
+
+@app.put("/api/character-visual-detail-groups/{group_id}")
+def update_character_visual_detail_group(group_id: int, request: CharacterVisualDetailGroupCreate):
+    name = request.name.strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="Group name is required")
+    conn = get_db_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute("SELECT id, is_system FROM character_visual_detail_groups WHERE id = ?", (group_id,))
+        existing = cursor.fetchone()
+        if not existing:
+            raise HTTPException(status_code=404, detail="Visual detail group not found")
+        if existing['is_system']:
+            raise HTTPException(status_code=400, detail="The General group is fixed and cannot be renamed")
+        cursor.execute(
+            "SELECT id FROM character_visual_detail_groups WHERE LOWER(name) = LOWER(?) AND id != ?",
+            (name, group_id),
+        )
+        if cursor.fetchone():
+            raise HTTPException(status_code=409, detail="A visual detail group with this name already exists")
+        cursor.execute(
+            "UPDATE character_visual_detail_groups SET name = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            (name, group_id),
+        )
+        conn.commit()
+        return dict(conn.execute("SELECT * FROM character_visual_detail_groups WHERE id = ?", (group_id,)).fetchone())
+    finally:
+        conn.close()
+
+
+@app.delete("/api/character-visual-detail-groups/{group_id}")
+def delete_character_visual_detail_group(group_id: int):
+    conn = get_db_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute("SELECT id, is_system FROM character_visual_detail_groups WHERE id = ?", (group_id,))
+        existing = cursor.fetchone()
+        if not existing:
+            raise HTTPException(status_code=404, detail="Visual detail group not found")
+        if existing['is_system']:
+            raise HTTPException(status_code=400, detail="The General group cannot be deleted")
+        cursor.execute("UPDATE character_visual_details SET group_id = 1 WHERE group_id = ?", (group_id,))
+        cursor.execute("DELETE FROM character_visual_detail_groups WHERE id = ?", (group_id,))
+        conn.commit()
+        return {"message": "Visual detail group deleted; references moved to General"}
+    finally:
+        conn.close()
+
+
+@app.get("/api/media/{media_id}/characters")
+def get_media_characters(media_id: int):
     conn = get_db_connection()
     cursor = conn.cursor()
-    added = 0
-    for m_id in request.media_ids:
-        try:
-            cursor.execute("INSERT INTO character_media (character_id, media_asset_id) VALUES (?, ?)", (char_id, m_id))
-            # Also add character name as a tag for legacy compatibility and visual filtering
-            cursor.execute("SELECT name FROM characters WHERE id = ?", (char_id,))
-            c_row = cursor.fetchone()
-            if c_row:
-                char_name = c_row['name']
-                cursor.execute("SELECT id FROM tags WHERE name = ?", (char_name,))
-                t_row = cursor.fetchone()
-                if t_row:
-                    tag_id = t_row['id']
-                else:
-                    cursor.execute("INSERT INTO tags (name, is_active) VALUES (?, 1)", (char_name,))
-                    tag_id = cursor.lastrowid
+    try:
+        cursor.execute("SELECT id FROM media_assets WHERE id = ?", (media_id,))
+        if not cursor.fetchone():
+            raise HTTPException(status_code=404, detail="Media not found")
+        cursor.execute("""
+            SELECT c.id, c.name, c.alias, c.avatar_id
+            FROM character_media cm
+            JOIN characters c ON c.id = cm.character_id
+            WHERE cm.media_asset_id = ?
+            ORDER BY c.name COLLATE NOCASE ASC
+        """, (media_id,))
+        return [dict(row) for row in cursor.fetchall()]
+    finally:
+        conn.close()
+
+
+@app.get("/api/characters/{char_id}/visual-details")
+def get_character_visual_details(char_id: int):
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute("SELECT id FROM characters WHERE id = ?", (char_id,))
+        if not cursor.fetchone():
+            raise HTTPException(status_code=404, detail="Character not found")
+        cursor.execute("""
+            SELECT cvd.*,
+                   COALESCE(vdg.name, 'General') AS group_name,
+                   m.file_name,
+                   m.file_type,
+                   m.file_path AS _source_file_path,
+                   m.width AS media_width,
+                   m.height AS media_height
+            FROM character_visual_details cvd
+            JOIN media_assets m ON m.id = cvd.media_asset_id
+            LEFT JOIN character_visual_detail_groups vdg ON vdg.id = cvd.group_id
+            WHERE cvd.character_id = ?
+            ORDER BY LOWER(COALESCE(vdg.name, 'General')), LOWER(cvd.label), cvd.created_at DESC, cvd.id DESC
+        """, (char_id,))
+        return [_visual_detail_to_dict(row) for row in cursor.fetchall()]
+    finally:
+        conn.close()
+
+
+@app.get("/api/characters/{char_id}/visual-details/{detail_id}/image")
+def serve_character_visual_detail_png(char_id: int, detail_id: int):
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    try:
+        row = _get_visual_detail_row(cursor, char_id, detail_id)
+        if not row:
+            raise HTTPException(status_code=404, detail="Visual detail not found")
+        source_path = row['_source_file_path']
+        if not source_path or not os.path.isfile(source_path):
+            raise HTTPException(status_code=404, detail="Visual detail source image is unavailable")
+
+        png_path = _visual_detail_png_path(detail_id)
+        if not os.path.isfile(png_path):
+            request = CharacterVisualDetailCreate(
+                media_id=row['media_asset_id'],
+                label=row['label'],
+                group_id=row['group_id'] or 1,
+                shape=row['shape'] or 'rect',
+                crop_x=row['crop_x'],
+                crop_y=row['crop_y'],
+                crop_width=row['crop_width'],
+                crop_height=row['crop_height'],
+                note=row['note'],
+            )
+            temporary_path = f"{png_path}.{uuid.uuid4().hex}.tmp.png"
+            try:
+                _render_visual_detail_png(source_path, request, temporary_path)
+                os.replace(temporary_path, png_path)
+            finally:
                 try:
-                    cursor.execute("INSERT INTO media_tags (media_id, tag_id) VALUES (?, ?)", (m_id, tag_id))
-                except sqlite3.IntegrityError:
+                    os.remove(temporary_path)
+                except FileNotFoundError:
                     pass
-            added += 1
-        except sqlite3.IntegrityError:
-            pass # Already linked
-    conn.commit()
-    conn.close()
-    return {"message": f"Added {added} media assets to character"}
+        return FileResponse(png_path, media_type="image/png", headers={"Cache-Control": "no-cache"})
+    finally:
+        conn.close()
+
+
+@app.post("/api/characters/{char_id}/visual-details")
+def create_character_visual_detail(char_id: int, request: CharacterVisualDetailCreate):
+    _validate_visual_detail_crop(request)
+    label = request.label.strip()
+    if not label:
+        raise HTTPException(status_code=400, detail="Visual detail label is required")
+
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute("SELECT id FROM characters WHERE id = ?", (char_id,))
+        if not cursor.fetchone():
+            raise HTTPException(status_code=404, detail="Character not found")
+        cursor.execute("SELECT id, file_type, file_path FROM media_assets WHERE id = ?", (request.media_id,))
+        media_row = cursor.fetchone()
+        if not media_row:
+            raise HTTPException(status_code=404, detail="Media not found")
+        if media_row['file_type'] != 'image':
+            raise HTTPException(status_code=400, detail="Visual details require an image")
+        if not media_row['file_path'] or not os.path.isfile(media_row['file_path']):
+            raise HTTPException(
+                status_code=409,
+                detail="Source image file is unavailable. Rescan the library or choose another image.",
+            )
+        _require_visual_detail_group(cursor, request.group_id)
+
+        cursor.execute(
+            "INSERT OR IGNORE INTO character_media (character_id, media_asset_id) VALUES (?, ?)",
+            (char_id, request.media_id),
+        )
+        cursor.execute("""
+            INSERT INTO character_visual_details (
+                character_id, media_asset_id, label, group_id, shape,
+                crop_x, crop_y, crop_width, crop_height, note
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            char_id, request.media_id, label, request.group_id, request.shape,
+            request.crop_x, request.crop_y, request.crop_width, request.crop_height,
+            request.note.strip() if request.note else None,
+        ))
+        detail_id = cursor.lastrowid
+        png_path = _visual_detail_png_path(detail_id)
+        temporary_path = f"{png_path}.{uuid.uuid4().hex}.tmp.png"
+        _render_visual_detail_png(media_row['file_path'], request, temporary_path)
+        cursor.execute("UPDATE characters SET updated_at = CURRENT_TIMESTAMP WHERE id = ?", (char_id,))
+        try:
+            conn.commit()
+            os.makedirs(os.path.dirname(png_path), exist_ok=True)
+            os.replace(temporary_path, png_path)
+        finally:
+            try:
+                os.remove(temporary_path)
+            except FileNotFoundError:
+                pass
+        row = _get_visual_detail_row(cursor, char_id, detail_id)
+        return _visual_detail_to_dict(row)
+    finally:
+        conn.close()
+
+
+@app.put("/api/characters/{char_id}/visual-details/{detail_id}")
+def update_character_visual_detail(char_id: int, detail_id: int, request: CharacterVisualDetailCreate):
+    _validate_visual_detail_crop(request)
+    label = request.label.strip()
+    if not label:
+        raise HTTPException(status_code=400, detail="Visual detail label is required")
+
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    try:
+        existing = _get_visual_detail_row(cursor, char_id, detail_id)
+        if not existing:
+            raise HTTPException(status_code=404, detail="Visual detail not found")
+        cursor.execute("SELECT id, file_type, file_path FROM media_assets WHERE id = ?", (request.media_id,))
+        media_row = cursor.fetchone()
+        if not media_row:
+            raise HTTPException(status_code=404, detail="Media not found")
+        if media_row['file_type'] != 'image':
+            raise HTTPException(status_code=400, detail="Visual details require an image")
+        if not media_row['file_path'] or not os.path.isfile(media_row['file_path']):
+            raise HTTPException(
+                status_code=409,
+                detail="Source image file is unavailable. Rescan the library or choose another image.",
+            )
+        _require_visual_detail_group(cursor, request.group_id)
+
+        cursor.execute(
+            "INSERT OR IGNORE INTO character_media (character_id, media_asset_id) VALUES (?, ?)",
+            (char_id, request.media_id),
+        )
+        png_path = _visual_detail_png_path(detail_id)
+        temporary_path = f"{png_path}.{uuid.uuid4().hex}.tmp.png"
+        _render_visual_detail_png(media_row['file_path'], request, temporary_path)
+        cursor.execute("""
+            UPDATE character_visual_details
+            SET media_asset_id = ?, label = ?, group_id = ?, shape = ?, crop_x = ?, crop_y = ?,
+                crop_width = ?, crop_height = ?, note = ?, updated_at = CURRENT_TIMESTAMP
+            WHERE id = ? AND character_id = ?
+        """, (
+            request.media_id, label, request.group_id, request.shape, request.crop_x, request.crop_y,
+            request.crop_width, request.crop_height,
+            request.note.strip() if request.note else None,
+            detail_id, char_id,
+        ))
+        cursor.execute("UPDATE characters SET updated_at = CURRENT_TIMESTAMP WHERE id = ?", (char_id,))
+        try:
+            conn.commit()
+            os.makedirs(os.path.dirname(png_path), exist_ok=True)
+            os.replace(temporary_path, png_path)
+        finally:
+            try:
+                os.remove(temporary_path)
+            except FileNotFoundError:
+                pass
+        row = _get_visual_detail_row(cursor, char_id, detail_id)
+        return _visual_detail_to_dict(row)
+    finally:
+        conn.close()
+
+
+@app.delete("/api/characters/{char_id}/visual-details/{detail_id}")
+def delete_character_visual_detail(char_id: int, detail_id: int):
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute(
+            "DELETE FROM character_visual_details WHERE id = ? AND character_id = ?",
+            (detail_id, char_id),
+        )
+        if cursor.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Visual detail not found")
+        cursor.execute("UPDATE characters SET updated_at = CURRENT_TIMESTAMP WHERE id = ?", (char_id,))
+        conn.commit()
+        _remove_visual_detail_png(detail_id)
+        return {"message": "Visual detail deleted"}
+    finally:
+        conn.close()
+
+@app.post("/api/characters/{char_id}/media")
+def add_character_media(char_id: int, request: AddMediaRequest):
+    media_ids = list(dict.fromkeys(request.media_ids))
+    if not media_ids:
+        raise HTTPException(status_code=400, detail="No media_ids provided")
+
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute("SELECT name FROM characters WHERE id = ?", (char_id,))
+        c_row = cursor.fetchone()
+        if not c_row:
+            raise HTTPException(status_code=404, detail="Character not found")
+
+        placeholders = ','.join('?' for _ in media_ids)
+        cursor.execute(f"SELECT id FROM media_assets WHERE id IN ({placeholders})", media_ids)
+        existing_media_ids = {row['id'] for row in cursor.fetchall()}
+        missing_media_ids = [media_id for media_id in media_ids if media_id not in existing_media_ids]
+        if missing_media_ids:
+            missing = ', '.join(str(media_id) for media_id in missing_media_ids)
+            raise HTTPException(status_code=404, detail=f"Media assets not found: {missing}")
+
+        added = 0
+        for media_id in media_ids:
+            cursor.execute("INSERT OR IGNORE INTO character_media (character_id, media_asset_id) VALUES (?, ?)", (char_id, media_id))
+            added += cursor.rowcount
+
+        if added:
+            cursor.execute("UPDATE characters SET updated_at = CURRENT_TIMESTAMP WHERE id = ?", (char_id,))
+        conn.commit()
+        return {"message": f"Added {added} media assets to character", "added": added}
+    finally:
+        conn.close()
 
 @app.delete("/api/characters/{char_id}/media/{media_id}")
 def remove_character_media(char_id: int, media_id: int):
     conn = get_db_connection()
     cursor = conn.cursor()
-    cursor.execute("DELETE FROM character_media WHERE character_id = ? AND media_asset_id = ?", (char_id, media_id))
-    conn.commit()
-    conn.close()
-    return {"message": "Media removed from character"}
+    try:
+        cursor.execute("SELECT id FROM characters WHERE id = ?", (char_id,))
+        if not cursor.fetchone():
+            raise HTTPException(status_code=404, detail="Character not found")
+        cursor.execute("DELETE FROM character_media WHERE character_id = ? AND media_asset_id = ?", (char_id, media_id))
+        if cursor.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Media is not linked to this character")
+        cursor.execute("DELETE FROM character_featured_media WHERE character_id = ? AND media_asset_id = ?", (char_id, media_id))
+        cursor.execute("UPDATE characters SET updated_at = CURRENT_TIMESTAMP WHERE id = ?", (char_id,))
+        conn.commit()
+        return {"message": "Media removed from character"}
+    finally:
+        conn.close()
+
+
+@app.get("/api/characters/{char_id}/featured-media")
+def get_character_featured_media(char_id: int):
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute("SELECT id FROM characters WHERE id = ?", (char_id,))
+        if not cursor.fetchone():
+            raise HTTPException(status_code=404, detail="Character not found")
+        cursor.execute("""
+            SELECT m.*, cfm.position, cfm.created_at AS featured_at,
+                   a.name AS album_name,
+                   (SELECT json_group_array(t.name)
+                    FROM media_tags mt
+                    JOIN tags t ON mt.tag_id = t.id
+                    WHERE mt.media_id = m.id AND t.is_active = 1) AS tag_list
+            FROM character_featured_media cfm
+            JOIN media_assets m ON m.id = cfm.media_asset_id
+            LEFT JOIN albums a ON m.album_id = a.id
+            WHERE cfm.character_id = ?
+            ORDER BY cfm.position ASC, cfm.created_at ASC
+        """, (char_id,))
+        return [dict(row) for row in cursor.fetchall()]
+    finally:
+        conn.close()
+
+
+@app.put("/api/characters/{char_id}/featured-media")
+def set_character_featured_media(char_id: int, request: FeaturedMediaRequest):
+    media_ids = list(dict.fromkeys(request.media_ids))
+    if len(media_ids) > 6:
+        raise HTTPException(status_code=400, detail="A character can have at most 6 featured media items")
+
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute("SELECT id FROM characters WHERE id = ?", (char_id,))
+        if not cursor.fetchone():
+            raise HTTPException(status_code=404, detail="Character not found")
+
+        if media_ids:
+            placeholders = ','.join('?' for _ in media_ids)
+            cursor.execute(
+                f"SELECT media_asset_id FROM character_media WHERE character_id = ? AND media_asset_id IN ({placeholders})",
+                [char_id, *media_ids],
+            )
+            linked_ids = {row['media_asset_id'] for row in cursor.fetchall()}
+            missing = [media_id for media_id in media_ids if media_id not in linked_ids]
+            if missing:
+                raise HTTPException(status_code=400, detail="Featured media must already be linked to the character")
+
+        cursor.execute("DELETE FROM character_featured_media WHERE character_id = ?", (char_id,))
+        for position, media_id in enumerate(media_ids):
+            cursor.execute(
+                "INSERT INTO character_featured_media (character_id, media_asset_id, position) VALUES (?, ?, ?)",
+                (char_id, media_id, position),
+            )
+        cursor.execute("UPDATE characters SET updated_at = CURRENT_TIMESTAMP WHERE id = ?", (char_id,))
+        conn.commit()
+        return {"message": "Featured media updated", "media_ids": media_ids}
+    finally:
+        conn.close()
+
+
+@app.get("/api/characters/{char_id}/notes")
+def get_character_notes(char_id: int):
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute("SELECT id FROM characters WHERE id = ?", (char_id,))
+        if not cursor.fetchone():
+            raise HTTPException(status_code=404, detail="Character not found")
+        cursor.execute(
+            "SELECT * FROM character_notes WHERE character_id = ? ORDER BY updated_at DESC, id DESC",
+            (char_id,),
+        )
+        return [dict(row) for row in cursor.fetchall()]
+    finally:
+        conn.close()
+
+
+@app.post("/api/characters/{char_id}/notes")
+def create_character_note(char_id: int, note: CharacterNoteCreate):
+    body = note.body.strip()
+    if not body:
+        raise HTTPException(status_code=400, detail="Note cannot be empty")
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute("SELECT id FROM characters WHERE id = ?", (char_id,))
+        if not cursor.fetchone():
+            raise HTTPException(status_code=404, detail="Character not found")
+        cursor.execute("INSERT INTO character_notes (character_id, body) VALUES (?, ?)", (char_id, body))
+        note_id = cursor.lastrowid
+        cursor.execute("UPDATE characters SET updated_at = CURRENT_TIMESTAMP WHERE id = ?", (char_id,))
+        conn.commit()
+        return {"message": "Note created", "id": note_id}
+    finally:
+        conn.close()
+
+
+@app.put("/api/characters/{char_id}/notes/{note_id}")
+def update_character_note(char_id: int, note_id: int, note: CharacterNoteCreate):
+    body = note.body.strip()
+    if not body:
+        raise HTTPException(status_code=400, detail="Note cannot be empty")
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute(
+            "UPDATE character_notes SET body = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND character_id = ?",
+            (body, note_id, char_id),
+        )
+        if cursor.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Note not found")
+        cursor.execute("UPDATE characters SET updated_at = CURRENT_TIMESTAMP WHERE id = ?", (char_id,))
+        conn.commit()
+        return {"message": "Note updated"}
+    finally:
+        conn.close()
+
+
+@app.delete("/api/characters/{char_id}/notes/{note_id}")
+def delete_character_note(char_id: int, note_id: int):
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute("DELETE FROM character_notes WHERE id = ? AND character_id = ?", (note_id, char_id))
+        if cursor.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Note not found")
+        cursor.execute("UPDATE characters SET updated_at = CURRENT_TIMESTAMP WHERE id = ?", (char_id,))
+        conn.commit()
+        return {"message": "Note deleted"}
+    finally:
+        conn.close()
+
+
+@app.get("/api/characters/{char_id}/relations")
+def get_character_relations(char_id: int):
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute("SELECT id FROM characters WHERE id = ?", (char_id,))
+        if not cursor.fetchone():
+            raise HTTPException(status_code=404, detail="Character not found")
+        cursor.execute("""
+            SELECT cr.*,
+                   CASE WHEN cr.character_id = ? THEN cr.related_character_id ELSE cr.character_id END AS other_character_id,
+                   c.name AS other_character_name,
+                   c.alias AS other_character_alias,
+                   c.avatar_id AS other_character_avatar_id
+            FROM character_relations cr
+            JOIN characters c ON c.id = CASE
+                WHEN cr.character_id = ? THEN cr.related_character_id ELSE cr.character_id
+            END
+            WHERE cr.character_id = ? OR cr.related_character_id = ?
+            ORDER BY cr.created_at DESC, cr.id DESC
+        """, (char_id, char_id, char_id, char_id))
+        return [dict(row) for row in cursor.fetchall()]
+    finally:
+        conn.close()
+
+
+@app.post("/api/characters/{char_id}/relations")
+def create_character_relation(char_id: int, relation: CharacterRelationCreate):
+    if char_id == relation.related_character_id:
+        raise HTTPException(status_code=400, detail="A character cannot be related to itself")
+    relation_type = relation.relation_type.strip()
+    if not relation_type:
+        raise HTTPException(status_code=400, detail="Relation type is required")
+
+    first_id, second_id = sorted((char_id, relation.related_character_id))
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute("SELECT id FROM characters WHERE id IN (?, ?)", (first_id, second_id))
+        if len(cursor.fetchall()) != 2:
+            raise HTTPException(status_code=404, detail="Character not found")
+        try:
+            cursor.execute(
+                "INSERT INTO character_relations (character_id, related_character_id, relation_type, note) VALUES (?, ?, ?, ?)",
+                (first_id, second_id, relation_type, relation.note),
+            )
+        except sqlite3.IntegrityError:
+            raise HTTPException(status_code=409, detail="This relation already exists")
+        relation_id = cursor.lastrowid
+        cursor.execute("UPDATE characters SET updated_at = CURRENT_TIMESTAMP WHERE id IN (?, ?)", (first_id, second_id))
+        conn.commit()
+        return {"message": "Relation created", "id": relation_id}
+    finally:
+        conn.close()
+
+
+@app.delete("/api/characters/{char_id}/relations/{relation_id}")
+def delete_character_relation(char_id: int, relation_id: int):
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute(
+            "SELECT character_id, related_character_id FROM character_relations WHERE id = ? AND (character_id = ? OR related_character_id = ?)",
+            (relation_id, char_id, char_id),
+        )
+        row = cursor.fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Relation not found")
+        cursor.execute("DELETE FROM character_relations WHERE id = ?", (relation_id,))
+        cursor.execute(
+            "UPDATE characters SET updated_at = CURRENT_TIMESTAMP WHERE id IN (?, ?)",
+            (row['character_id'], row['related_character_id']),
+        )
+        conn.commit()
+        return {"message": "Relation deleted"}
+    finally:
+        conn.close()
+
+
+@app.get("/api/characters/{char_id}/activity")
+def get_character_activity(char_id: int):
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute("SELECT id, created_at, updated_at FROM characters WHERE id = ?", (char_id,))
+        character = cursor.fetchone()
+        if not character:
+            raise HTTPException(status_code=404, detail="Character not found")
+
+        events = []
+        if character['created_at']:
+            events.append({"type": "created", "timestamp": character['created_at'], "label": "Character created"})
+        if character['updated_at'] and character['updated_at'] != character['created_at']:
+            events.append({"type": "updated", "timestamp": character['updated_at'], "label": "Profile updated"})
+
+        cursor.execute("""
+            SELECT cm.media_asset_id, cm.linked_at, m.file_name
+            FROM character_media cm
+            JOIN media_assets m ON m.id = cm.media_asset_id
+            WHERE cm.character_id = ? AND cm.linked_at IS NOT NULL
+        """, (char_id,))
+        events.extend({
+            "type": "media_linked",
+            "timestamp": row['linked_at'],
+            "label": "Media linked",
+            "detail": row['file_name'],
+            "entity_id": row['media_asset_id'],
+        } for row in cursor.fetchall())
+
+        cursor.execute("SELECT id, body, created_at, updated_at FROM character_notes WHERE character_id = ?", (char_id,))
+        for row in cursor.fetchall():
+            events.append({
+                "type": "note",
+                "timestamp": row['updated_at'] or row['created_at'],
+                "label": "Note updated" if row['updated_at'] != row['created_at'] else "Note added",
+                "detail": row['body'][:120],
+                "entity_id": row['id'],
+            })
+
+        cursor.execute("""
+            SELECT cr.id, cr.relation_type, cr.created_at,
+                   CASE WHEN cr.character_id = ? THEN rc.name ELSE c.name END AS other_name
+            FROM character_relations cr
+            JOIN characters c ON c.id = cr.character_id
+            JOIN characters rc ON rc.id = cr.related_character_id
+            WHERE cr.character_id = ? OR cr.related_character_id = ?
+        """, (char_id, char_id, char_id))
+        events.extend({
+            "type": "relation",
+            "timestamp": row['created_at'],
+            "label": f"Relation added: {row['relation_type']}",
+            "detail": row['other_name'],
+            "entity_id": row['id'],
+        } for row in cursor.fetchall())
+
+        cursor.execute("""
+            SELECT provider_id, last_synced_at
+            FROM character_external_identities
+            WHERE character_id = ? AND last_synced_at IS NOT NULL
+        """, (char_id,))
+        events.extend({
+            "type": "metadata_sync",
+            "timestamp": row['last_synced_at'],
+            "label": "Metadata synced",
+            "detail": row['provider_id'],
+        } for row in cursor.fetchall())
+
+        return sorted(events, key=lambda item: str(item.get('timestamp') or ''), reverse=True)
+    finally:
+        conn.close()
+
+
+@app.get("/api/character-collections")
+def get_character_collections():
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute("""
+            SELECT cc.*,
+                   COUNT(ccm.character_id) AS member_count
+            FROM character_collections cc
+            LEFT JOIN character_collection_members ccm ON ccm.collection_id = cc.id
+            GROUP BY cc.id
+            ORDER BY cc.name COLLATE NOCASE ASC
+        """)
+        collections = [dict(row) for row in cursor.fetchall()]
+        for collection in collections:
+            cursor.execute(
+                "SELECT character_id FROM character_collection_members WHERE collection_id = ? ORDER BY created_at ASC",
+                (collection['id'],),
+            )
+            collection['character_ids'] = [row['character_id'] for row in cursor.fetchall()]
+        return collections
+    finally:
+        conn.close()
+
+
+@app.post("/api/character-collections")
+def create_character_collection(collection: CharacterCollectionCreate):
+    name = collection.name.strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="Collection name is required")
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    try:
+        try:
+            cursor.execute("INSERT INTO character_collections (name, color) VALUES (?, ?)", (name, collection.color))
+        except sqlite3.IntegrityError:
+            raise HTTPException(status_code=409, detail="A collection with this name already exists")
+        collection_id = cursor.lastrowid
+        conn.commit()
+        return {"message": "Collection created", "id": collection_id}
+    finally:
+        conn.close()
+
+
+@app.delete("/api/character-collections/{collection_id}")
+def delete_character_collection(collection_id: int):
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute("DELETE FROM character_collection_members WHERE collection_id = ?", (collection_id,))
+        cursor.execute("DELETE FROM character_collections WHERE id = ?", (collection_id,))
+        if cursor.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Collection not found")
+        conn.commit()
+        return {"message": "Collection deleted"}
+    finally:
+        conn.close()
+
+
+@app.post("/api/character-collections/{collection_id}/characters/{char_id}")
+def add_character_to_collection(collection_id: int, char_id: int):
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute("SELECT id FROM character_collections WHERE id = ?", (collection_id,))
+        if not cursor.fetchone():
+            raise HTTPException(status_code=404, detail="Collection not found")
+        cursor.execute("SELECT id FROM characters WHERE id = ?", (char_id,))
+        if not cursor.fetchone():
+            raise HTTPException(status_code=404, detail="Character not found")
+        cursor.execute(
+            "INSERT OR IGNORE INTO character_collection_members (collection_id, character_id) VALUES (?, ?)",
+            (collection_id, char_id),
+        )
+        added = cursor.rowcount
+        cursor.execute("UPDATE characters SET updated_at = CURRENT_TIMESTAMP WHERE id = ?", (char_id,))
+        conn.commit()
+        return {"message": "Character added to collection", "added": added}
+    finally:
+        conn.close()
+
+
+@app.delete("/api/character-collections/{collection_id}/characters/{char_id}")
+def remove_character_from_collection(collection_id: int, char_id: int):
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute(
+            "DELETE FROM character_collection_members WHERE collection_id = ? AND character_id = ?",
+            (collection_id, char_id),
+        )
+        if cursor.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Character is not in this collection")
+        cursor.execute("UPDATE characters SET updated_at = CURRENT_TIMESTAMP WHERE id = ?", (char_id,))
+        conn.commit()
+        return {"message": "Character removed from collection"}
+    finally:
+        conn.close()
 
 @app.post("/api/media/{media_id}/open_native")
 def open_native(media_id: int):

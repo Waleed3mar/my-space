@@ -4,27 +4,61 @@ import { GlobalStatusBar } from './components/GlobalStatusBar'
 import { SettingsProvider, useSettings } from './context/SettingsContext'
 import { AnimatePresence, LayoutGroup, motion } from 'framer-motion';
 import { API_BASE } from './config';
+import { APP_NAV_ITEMS } from './config/appSurfaces';
+import { getOpenSurfaceMode } from './utils/openSurfaceMotion';
+import { WindowCloseIcon, WindowMaximizeIcon, WindowMinimizeIcon, WindowRestoreIcon } from './components/icons/ToolbarIcons.jsx';
 import './index.css';
 
 const MediaGrid = lazy(() => import('./components/MediaGrid'));
-const MediaModal = lazy(() => import('./components/MediaModal').then(module => ({ default: module.MediaModal })));
+let mediaModalModulePromise = null;
+const loadMediaModalModule = () => {
+  if (!mediaModalModulePromise) mediaModalModulePromise = import('./components/MediaModal');
+  return mediaModalModulePromise;
+};
+const MediaModal = lazy(() => loadMediaModalModule().then(module => ({ default: module.MediaModal })));
 const ModsDashboard = lazy(() => import('./components/ModsDashboard').then(module => ({ default: module.ModsDashboard })));
 const ToolsDashboard = lazy(() => import('./components/tools/ToolsDashboard').then(module => ({ default: module.ToolsDashboard })));
 const RulesManager = lazy(() => import('./components/RulesManager'));
 const SettingsDashboard = lazy(() => import('./components/SettingsDashboard'));
 const CharactersDashboard = lazy(() => import('./components/CharactersDashboard').then(module => ({ default: module.CharactersDashboard })));
+const MetadataCatalogDashboard = lazy(() => import('./components/MetadataCatalogWorkspace'));
+const CharacterVisualDetailEditor = lazy(() => import('./components/CharacterVisualDetailEditor'));
 
-const NAV_ITEMS = [
-  { id: 'home', label: 'Home', color: 'var(--section-home)' },
-  { id: 'gallery', label: 'Gallery', color: 'var(--section-gallery)' },
-  { id: 'mods', label: 'Mod Manager', color: 'var(--section-mods)' },
-  { id: 'tools', label: 'Creative Suite', color: 'var(--section-tools)' },
-  { id: 'automation', label: 'Automation', color: 'var(--section-automation)' },
-  { id: 'characters', label: 'Characters', color: 'var(--section-characters)' },
-  { id: 'settings', label: 'Settings', color: 'var(--section-settings)' },
-];
+const NAV_INDEX = Object.fromEntries(APP_NAV_ITEMS.map((item, index) => [item.id, index]));
 
-const NAV_INDEX = Object.fromEntries(NAV_ITEMS.map((item, index) => [item.id, index]));
+const metadataTabFromHash = () => {
+  const match = window.location.hash.match(/^#metadata\/(tags|studios)\/\d+$/i);
+  return match ? match[1].toLowerCase() : null;
+};
+
+const parseMediaListValue = (value) => {
+  if (Array.isArray(value)) return value.map(String);
+  if (!value) return [];
+  if (typeof value === 'string') {
+    try {
+      const parsed = JSON.parse(value);
+      if (Array.isArray(parsed)) return parsed.map(String);
+    } catch {
+      return value.split(',').map(entry => entry.trim()).filter(Boolean);
+    }
+  }
+  return [String(value)];
+};
+
+const shortcutMediaScope = (shortcut, mediaList) => {
+  const detailType = shortcut?.detailType || 'none';
+  const detailValue = String(shortcut?.detailValue || '').trim();
+  if (!detailValue || detailType === 'none') return [];
+  const normalized = detailValue.toLowerCase();
+  return (Array.isArray(mediaList) ? mediaList : []).filter(media => {
+    if (!media || media.is_hidden || media.source_available === false) return false;
+    if (detailType === 'media') return String(media.id) === detailValue;
+    if (detailType === 'album') return String(media.album || media.album_name || '').toLowerCase() === normalized;
+    if (detailType === 'tag') return parseMediaListValue(media.tags ?? media.tag_names).some(value => value.toLowerCase() === normalized);
+    if (detailType === 'character') return parseMediaListValue(media.characters ?? media.character_list).some(value => value.toLowerCase() === normalized);
+    return false;
+  });
+};
 
 const PAGE_SLIDE_VARIANTS = {
   enter: direction => ({ opacity: 0, x: direction > 0 ? '9%' : '-9%' }),
@@ -45,9 +79,13 @@ function AppContent() {
   const enableAnimations = globalSettings?.enableAnimations ?? true;
   const navCardAnimation = enableAnimations ? (globalSettings?.navCardAnimation || 'slide') : 'none';
   const pageTransitionAnimation = enableAnimations ? (globalSettings?.pageTransitionAnimation || 'slide') : 'none';
+  const openSurfaceAnimation = getOpenSurfaceMode(globalSettings, enableAnimations);
   const brandNeonAnimation = enableAnimations && (globalSettings?.brandNeonAnimation ?? true);
+  const brandAnimationMode = ['sweep', 'glow'].includes(globalSettings?.brandAnimationMode) ? globalSettings.brandAnimationMode : 'sweep';
+  const brandAnimationDuration = Math.min(60, Math.max(3, Number(globalSettings?.brandAnimationDuration) || 14));
+  const brandText = globalSettings?.brandText ?? 'MY SPACE';
+  const brandFontId = globalSettings?.brandFontId || 'system';
   const showWelcomeScreen = globalSettings?.showWelcomeScreen ?? true;
-  const hasNativeWindowControls = Boolean(window.electronAPI?.closeWindow);
   
   const { sortBy, sortOrder, groupMode } = galleryUIState;
   
@@ -56,13 +94,88 @@ function AppContent() {
   const [groupedMedia, setGroupedMedia] = useState(null);
   
   const [selectedMedia, setSelectedMedia] = useState(null);
-  const [activeTab, setActiveTab] = useState(showWelcomeScreen ? "home" : "gallery");
+  const [viewerMediaScope, setViewerMediaScope] = useState(null);
+  const [visualDetailEditor, setVisualDetailEditor] = useState(null);
+  const [galleryExternalRequest, setGalleryExternalRequest] = useState(null);
+  const [charactersExternalRequest, setCharactersExternalRequest] = useState(null);
+  const [toolsExternalRequest, setToolsExternalRequest] = useState(null);
+  const [activeTab, setActiveTab] = useState(() => metadataTabFromHash() || (showWelcomeScreen ? "home" : "gallery"));
   const [pageDirection, setPageDirection] = useState(1);
+  const [brandFontFamily, setBrandFontFamily] = useState('');
+  const [isWindowMaximized, setIsWindowMaximized] = useState(false);
   const activeTabRef = useRef(activeTab);
+
+  useEffect(() => {
+    const warmViewer = () => loadMediaModalModule().catch(() => {});
+    if (typeof window.requestIdleCallback === 'function') {
+      const id = window.requestIdleCallback(warmViewer, { timeout: 1200 });
+      return () => window.cancelIdleCallback?.(id);
+    }
+    const id = window.setTimeout(warmViewer, 450);
+    return () => window.clearTimeout(id);
+  }, []);
+
+  useEffect(() => {
+    const controls = window.electronAPI?.windowControls;
+    if (!controls) return undefined;
+
+    let mounted = true;
+    controls.isMaximized?.().then(value => {
+      if (mounted) setIsWindowMaximized(Boolean(value));
+    }).catch(() => {});
+    const unsubscribe = controls.onMaximizedChange?.(value => {
+      if (mounted) setIsWindowMaximized(Boolean(value));
+    });
+
+    return () => {
+      mounted = false;
+      unsubscribe?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!brandFontId || brandFontId === 'system' || typeof FontFace === 'undefined') {
+      setBrandFontFamily('');
+      return undefined;
+    }
+
+    let cancelled = false;
+    const familyName = `MySpaceBrand_${brandFontId.replace(/[^a-zA-Z0-9_-]/g, '')}`;
+    const fontFace = new FontFace(familyName, `url("${API_BASE}/api/fonts/${encodeURIComponent(brandFontId)}")`);
+
+    fontFace.load()
+      .then((loadedFont) => {
+        if (cancelled) return;
+        document.fonts.add(loadedFont);
+        setBrandFontFamily(`"${familyName}"`);
+      })
+      .catch((error) => {
+        if (!cancelled) {
+          console.error('Failed to load brand font:', error);
+          setBrandFontFamily('');
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [brandFontId]);
 
   const activateTab = useCallback((nextTab) => {
     const currentTab = activeTabRef.current;
     if (!nextTab || nextTab === currentTab) return;
+    if (!APP_NAV_ITEMS.some(item => item.id === nextTab)) return;
+    // Viewers/editors belong to the section they were opened from. Close them
+    // before the page transition so a fixed overlay cannot leak into the next tab.
+    setSelectedMedia(null);
+    setViewerMediaScope(null);
+    setVisualDetailEditor(null);
+    const metadataTab = metadataTabFromHash();
+    if (metadataTab && metadataTab !== nextTab) {
+      const url = new URL(window.location.href);
+      url.hash = '';
+      window.history.replaceState({}, '', url.toString());
+    }
     setPageDirection((NAV_INDEX[nextTab] ?? 0) >= (NAV_INDEX[currentTab] ?? 0) ? 1 : -1);
     activeTabRef.current = nextTab;
     setActiveTab(nextTab);
@@ -103,27 +216,45 @@ function AppContent() {
     // Refresh when sort/group changes OR explicit refresh events (scan, delete, rename, etc.)
     window.addEventListener('media-needs-refresh', fetchMedia);
     
-    const handleSwitchToGallery = () => activateTab('gallery');
+    const handleSwitchToGallery = (event) => {
+      if (event?.detail?.type === 'openGallery') {
+        setGalleryExternalRequest({
+          ...event.detail,
+          requestId: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        });
+      }
+      activateTab('gallery');
+    };
+    const handleInternalNavigate = (event) => {
+      const nextTab = String(event?.detail?.tab || '').trim();
+      if (NAV_INDEX[nextTab] === undefined) return;
+      activateTab(nextTab);
+    };
     window.addEventListener('switch-to-gallery', handleSwitchToGallery);
+    window.addEventListener('my-space-navigate', handleInternalNavigate);
     
     return () => {
       window.removeEventListener('media-needs-refresh', fetchMedia);
       window.removeEventListener('switch-to-gallery', handleSwitchToGallery);
+      window.removeEventListener('my-space-navigate', handleInternalNavigate);
     };
   }, [refreshTrigger, sortBy, sortOrder, groupMode, activateTab]);
 
-  const handleScan = async () => {
+  const handleScan = useCallback(async () => {
     try {
       await fetch(`${API_BASE}/api/scan`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ path: ".." }), 
+        body: JSON.stringify({
+          num_clips: globalSettings.videoPreviewClips ?? 5,
+          clip_duration: globalSettings.videoPreviewDuration ?? 2,
+        }),
       });
       setRefreshTrigger(prev => prev + 1);
     } catch (error) {
       console.error('Error triggering scan:', error);
     }
-  };
+  }, [globalSettings.videoPreviewClips, globalSettings.videoPreviewDuration]);
 
   useEffect(() => {
     const handleKeyDown = (e) => {
@@ -142,9 +273,39 @@ function AppContent() {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [selectedMedia]);
+  }, [selectedMedia, handleScan]);
 
-  const handleSelect = (media) => setSelectedMedia(media);
+  const handleSelect = useCallback((media, scopeList = null) => {
+      setViewerMediaScope(Array.isArray(scopeList) ? scopeList : null);
+      setSelectedMedia(media);
+  }, []);
+
+  const handleCloseViewer = () => {
+      setSelectedMedia(null);
+      setViewerMediaScope(null);
+  };
+
+  const openVisualDetailFromMedia = useCallback((media) => {
+      if (!media || media.file_type === 'video') return;
+      setVisualDetailEditor({ characterId: null, media, existingDetail: null });
+  }, []);
+
+  const openVisualDetailForCharacter = useCallback((characterId, existingDetail = null) => {
+      const sourceMedia = existingDetail
+        ? mediaList.find(item => Number(item.id) === Number(existingDetail.media_asset_id)) || null
+        : null;
+      setVisualDetailEditor({ characterId, media: sourceMedia, existingDetail });
+  }, [mediaList]);
+
+  const closeVisualDetailEditor = useCallback(() => {
+      setVisualDetailEditor(null);
+  }, []);
+
+  const openMetadataEntity = useCallback((kind, name) => {
+      const entityType = kind === 'studios' ? 'studio' : 'tag';
+      setGalleryExternalRequest({ type: 'openGallery', entityType, value: name, requestId: `${Date.now()}-${Math.random()}` });
+      activateTab('gallery');
+  }, [activateTab]);
 
   const handleDeleteMedia = async (id) => {
       if(!confirm("Delete this file?")) return;
@@ -161,7 +322,7 @@ function AppContent() {
               throw new Error(detail);
           }
           setMediaList(prev => prev.filter(m => m.id !== id));
-          if(selectedMedia?.id === id) setSelectedMedia(null);
+          if(selectedMedia?.id === id) handleCloseViewer();
       } catch(error) {
           console.error("Delete error:", error);
           alert("Delete failed");
@@ -169,18 +330,125 @@ function AppContent() {
   };
   
   const handleNext = () => {
-      if (!mediaList.length || !selectedMedia) return;
-      const currentIndex = mediaList.findIndex(m => m.id === selectedMedia.id);
-      const nextIndex = (currentIndex + 1) % mediaList.length;
-      setSelectedMedia(mediaList[nextIndex]);
+      if (!selectedMedia) return;
+      const scopedList = viewerMediaScope?.length ? viewerMediaScope : mediaList;
+      if (!scopedList.length) return;
+      const currentIndex = scopedList.findIndex(m => m.id === selectedMedia.id);
+      if (currentIndex < 0) return;
+      const nextIndex = (currentIndex + 1) % scopedList.length;
+      setSelectedMedia(scopedList[nextIndex]);
   };
 
   const handlePrev = () => {
-      if (!mediaList.length || !selectedMedia) return;
-      const currentIndex = mediaList.findIndex(m => m.id === selectedMedia.id);
-      const prevIndex = (currentIndex - 1 + mediaList.length) % mediaList.length;
-      setSelectedMedia(mediaList[prevIndex]);
+      if (!selectedMedia) return;
+      const scopedList = viewerMediaScope?.length ? viewerMediaScope : mediaList;
+      if (!scopedList.length) return;
+      const currentIndex = scopedList.findIndex(m => m.id === selectedMedia.id);
+      if (currentIndex < 0) return;
+      const prevIndex = (currentIndex - 1 + scopedList.length) % scopedList.length;
+      setSelectedMedia(scopedList[prevIndex]);
   };
+
+  const handleHomeShortcut = useCallback((shortcut = {}) => {
+      const targetKind = shortcut.targetKind || 'internal';
+      if (targetKind === 'url') {
+          const target = String(shortcut.target || '').trim();
+          if (!target) return;
+          if (shortcut.openInNewWindow) window.open(target, '_blank', 'noopener,noreferrer');
+          else window.location.assign(target);
+          return;
+      }
+      if (targetKind === 'path') {
+          const target = String(shortcut.target || '').trim();
+          if (!target) return;
+          fetch(`${API_BASE}/api/tools/open_file`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ file_path: target }),
+          }).catch(error => console.error('Could not open shortcut path:', error));
+          return;
+      }
+      if (targetKind === 'action') {
+          const actionId = shortcut.actionId || 'add-media';
+          if (actionId === 'add-media') {
+              handleScan();
+              activateTab('gallery');
+              return;
+          }
+          if (actionId === 'refresh-media') {
+              window.dispatchEvent(new Event('media-needs-refresh'));
+              activateTab('gallery');
+              return;
+          }
+          if (actionId === 'add-character') {
+              setCharactersExternalRequest({ type: 'action', actionId, requestId: `${Date.now()}-${Math.random()}` });
+              activateTab('characters');
+              return;
+          }
+          if (actionId === 'add-tag' || actionId === 'add-album') {
+              setGalleryExternalRequest({ type: 'action', actionId, requestId: `${Date.now()}-${Math.random()}` });
+              activateTab('gallery');
+              return;
+          }
+          if (actionId === 'open-sources') {
+              activateTab('settings');
+          }
+          return;
+      }
+
+      const target = String(shortcut.target || 'gallery').trim();
+      const behavior = shortcut.behavior || 'navigate';
+      const detailType = shortcut.detailType || 'none';
+      const detailValue = String(shortcut.detailValue || '').trim();
+      const scope = shortcutMediaScope(shortcut, mediaList);
+
+      if (behavior === 'viewer-home' && scope.length) {
+          handleSelect(scope[0], scope);
+          return;
+      }
+      if (behavior === 'viewer-destination' && scope.length) {
+          activateTab(target === 'home' ? 'home' : target);
+          handleSelect(scope[0], scope);
+          return;
+      }
+      if (behavior === 'gallery' && detailType === 'character' && detailValue) {
+          setGalleryExternalRequest({ type: 'openGallery', entityType: 'character', value: detailValue, requestId: `${Date.now()}-${Math.random()}` });
+          activateTab('gallery');
+          return;
+      }
+      if (target === 'gallery') {
+          setGalleryExternalRequest({
+              type: detailType === 'none' ? 'openGallery' : 'openGallery',
+              entityType: detailType === 'media' ? null : detailType,
+              value: detailValue,
+              mediaId: detailType === 'media' ? Number(detailValue) || null : null,
+              requestId: `${Date.now()}-${Math.random()}`,
+          });
+          activateTab('gallery');
+          if (detailType === 'media' && scope.length && behavior !== 'filter') handleSelect(scope[0], scope);
+          return;
+      }
+      if (target === 'characters') {
+          setCharactersExternalRequest({
+              type: 'character',
+              name: detailType === 'character' ? detailValue : '',
+              behavior,
+              requestId: `${Date.now()}-${Math.random()}`,
+          });
+          activateTab('characters');
+          return;
+      }
+      if (target === 'tools') {
+          setToolsExternalRequest({
+              type: 'tool',
+              subTab: detailType === 'tool' ? detailValue : '',
+              requestId: `${Date.now()}-${Math.random()}`,
+          });
+          activateTab('tools');
+          return;
+      }
+      activateTab(target);
+  }, [activateTab, handleScan, handleSelect, mediaList]);
 
   const mainContent = (
     <div className="h-full w-full overflow-hidden relative">
@@ -188,10 +456,8 @@ function AppContent() {
            <HomeDashboard 
                mediaList={mediaList} 
                enableAnimations={enableAnimations}
-               onSelectMedia={(m) => {
-                   activateTab('gallery');
-                   setSelectedMedia(m);
-               }} 
+               onSelectMedia={handleSelect}
+               onShortcutInvoke={handleHomeShortcut}
            />
       )}
       <Suspense fallback={<TabLoadingFallback />}>
@@ -206,24 +472,37 @@ function AppContent() {
                     isActive={activeTab === 'gallery'}
                     isViewerOpen={!!selectedMedia}
                     enableAnimations={enableAnimations}
+                    externalRequest={galleryExternalRequest}
                 />
              </div>
         )}
         {activeTab === 'mods' && (
-             <ModsDashboard isActive={activeTab === 'mods'} />
+             <ModsDashboard isActive={activeTab === 'mods'} enableAnimations={enableAnimations} />
         )}
         {activeTab === 'tools' && (
-             <ToolsDashboard isActive={activeTab === 'tools'} />
+             <ToolsDashboard key={toolsExternalRequest?.requestId || 'tools-default'} isActive={activeTab === 'tools'} enableAnimations={enableAnimations} externalRequest={toolsExternalRequest} />
         )}
         {activeTab === 'automation' && (
              <div className="h-full overflow-y-auto scrollbar-thin scrollbar-thumb-white/20">
-                <RulesManager />
+                <RulesManager enableAnimations={enableAnimations} />
              </div>
         )}
         {activeTab === 'characters' && (
              <div className="h-full w-full overflow-hidden">
-                <CharactersDashboard isActive={activeTab === 'characters'} mediaList={mediaList} onSelect={handleSelect} />
+                <CharactersDashboard
+                    isActive={activeTab === 'characters'}
+                    mediaList={mediaList}
+                    onSelect={handleSelect}
+                    onCreateVisualDetail={openVisualDetailForCharacter}
+                    externalRequest={charactersExternalRequest}
+                />
              </div>
+        )}
+        {activeTab === 'tags' && (
+             <MetadataCatalogDashboard kind="tags" onOpenEntity={openMetadataEntity} onSelectMedia={handleSelect} mediaList={mediaList} />
+        )}
+        {activeTab === 'studios' && (
+             <MetadataCatalogDashboard kind="studios" onOpenEntity={openMetadataEntity} onSelectMedia={handleSelect} mediaList={mediaList} />
         )}
         {activeTab === 'settings' && (
              <div className="h-full w-full overflow-hidden">
@@ -232,6 +511,28 @@ function AppContent() {
         )}
       </Suspense>
     </div>
+  );
+
+  const viewerOverlay = (
+    <Suspense fallback={null}>
+      <AnimatePresence>
+        {selectedMedia && (
+            <MediaModal
+                key="media-viewer"
+                media={selectedMedia}
+                onClose={handleCloseViewer}
+                mediaList={viewerMediaScope?.length ? viewerMediaScope : mediaList}
+                onNext={handleNext}
+                onPrev={handlePrev}
+                onSelect={handleSelect}
+                enableAnimations={enableAnimations}
+                openAnimationMode={openSurfaceAnimation}
+                onCreateVisualDetail={openVisualDetailFromMedia}
+                suspendShortcuts={Boolean(visualDetailEditor)}
+            />
+        )}
+      </AnimatePresence>
+    </Suspense>
   );
 
   const pageStage = (
@@ -256,55 +557,28 @@ function AppContent() {
           </motion.div>
         </AnimatePresence>
       )}
+      {viewerOverlay}
     </div>
   );
 
-  const viewerOverlay = (
-    <AnimatePresence>
-      {selectedMedia && (
-          <Suspense fallback={null}>
-            <MediaModal 
-                media={selectedMedia} 
-                onClose={() => setSelectedMedia(null)} 
-                mediaList={mediaList}
-                onNext={handleNext}
-                onPrev={handlePrev}
-                onSelect={handleSelect}
-                enableAnimations={enableAnimations}
-            />
-          </Suspense>
-      )}
-    </AnimatePresence>
-  );
-
   return (
-    <div className="h-screen bg-neutral-900 text-white flex flex-col overflow-hidden relative">
-      
-      {hasNativeWindowControls && <div className="app-window-drag-strip" aria-hidden="true" />}
-      {hasNativeWindowControls && (
-        <button
-          type="button"
-          className="app-window-close"
-          onClick={() => window.electronAPI.closeWindow()}
-          title="Close My Space"
-          aria-label="Close My Space"
-        >
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.25">
-            <path strokeLinecap="round" strokeLinejoin="round" d="M6 6l12 12M18 6L6 18" />
-          </svg>
-        </button>
-      )}
-
+    <div className="app-window-shell h-screen w-screen relative overflow-hidden">
+      <div className="app-window-surface bg-neutral-900 text-white flex flex-col overflow-hidden relative">
       {/* Navbar */}
       <div className="w-full z-50 flex-shrink-0 relative h-[54px]">
-        <div className={`app-top-shell px-2 md:px-3 flex items-center gap-2 absolute top-0 w-full h-[54px] ${hasNativeWindowControls ? 'pr-12 md:pr-14' : ''}`}>
+        <div className="app-top-shell px-2 md:px-3 flex items-center gap-2 absolute top-0 w-full h-[54px]">
           <h1
-            className={`app-brand hidden sm:block text-sm md:text-base font-bold tracking-[0.16em] shrink-0 ${brandNeonAnimation ? 'is-animated' : 'is-static'}`}
-            data-text="MY SPACE"
-          >MY SPACE</h1>
+            className={`app-brand hidden sm:block text-sm md:text-base font-bold tracking-[0.16em] shrink-0 ${brandNeonAnimation ? `is-animated brand-animation-${brandAnimationMode}` : 'is-static'}`}
+            data-text={brandText}
+            dir="auto"
+            style={{
+              '--brand-animation-duration': `${brandAnimationDuration}s`,
+              ...(brandFontFamily ? { fontFamily: brandFontFamily } : {}),
+            }}
+          >{brandText}</h1>
 
           <div className="app-nav-bookmarks flex overflow-x-auto hide-scrollbar max-w-full flex-1 scroll-smooth">
-            {NAV_ITEMS.map(({ id, label, color }) => {
+            {APP_NAV_ITEMS.map(({ id, label, color }) => {
               const isActive = activeTab === id;
               return (
                 <button
@@ -336,6 +610,40 @@ function AppContent() {
             })}
           </div>
 
+          {window.electronAPI?.windowControls && (
+            <div className="app-window-controls" aria-label="Window controls">
+              <button
+                type="button"
+                onClick={() => window.electronAPI.windowControls.minimize()}
+                className="app-window-control"
+                title="Minimize"
+                aria-label="Minimize window"
+              >
+                <WindowMinimizeIcon className="app-window-control__icon" />
+              </button>
+              <button
+                type="button"
+                onClick={() => window.electronAPI.windowControls.toggleMaximize()}
+                className="app-window-control"
+                title={isWindowMaximized ? 'Restore' : 'Maximize'}
+                aria-label={isWindowMaximized ? 'Restore window' : 'Maximize window'}
+              >
+                {isWindowMaximized
+                  ? <WindowRestoreIcon className="app-window-control__icon" />
+                  : <WindowMaximizeIcon className="app-window-control__icon" />}
+              </button>
+              <button
+                type="button"
+                onClick={() => window.electronAPI.windowControls.close()}
+                className="app-window-control app-window-control--close"
+                title="Close"
+                aria-label="Close window"
+              >
+                <WindowCloseIcon className="app-window-control__icon" />
+              </button>
+            </div>
+          )}
+
         </div>
       </div>
 
@@ -343,18 +651,25 @@ function AppContent() {
       {enableAnimations ? (
         <LayoutGroup>
           {pageStage}
-          {viewerOverlay}
         </LayoutGroup>
-      ) : (
-        <>
-          {pageStage}
-          {viewerOverlay}
-        </>
-      )}
+      ) : pageStage}
+
+      <Suspense fallback={null}>
+        <CharacterVisualDetailEditor
+          isOpen={Boolean(visualDetailEditor)}
+          characterId={visualDetailEditor?.characterId ?? null}
+          media={visualDetailEditor?.media ?? null}
+          mediaList={mediaList}
+          existingDetail={visualDetailEditor?.existingDetail ?? null}
+          onClose={closeVisualDetailEditor}
+          onSaved={() => setRefreshTrigger(value => value + 1)}
+        />
+      </Suspense>
 
       {/* Global Status Bar */}
-      <GlobalStatusBar />
+      <GlobalStatusBar inFlow={!!selectedMedia} />
 
+      </div>
     </div>
   );
 }

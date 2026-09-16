@@ -1,11 +1,12 @@
 import os
 import asyncio
 import hashlib
+import json
 from urllib.parse import urlparse, parse_qs, unquote
 import yt_dlp
 import datetime
 import time
-from database import get_db_connection
+from database import get_db_connection, sync_media_taxonomy_tags
 from scanner import _get_video_duration, _get_video_resolution
 
 # Lazy import to avoid circular — loaded at call time
@@ -21,32 +22,56 @@ os.makedirs(EATER_OUTPUT_DIR, exist_ok=True)
 
 def get_seconds(hms_str):
     try:
-        h, m, s = map(int, hms_str.split(':'))
-        return h * 3600 + m * 60 + s
-    except:
+        h, m, s = str(hms_str).split(':')
+        return int(h) * 3600 + int(m) * 60 + float(s)
+    except Exception:
         return 0
 
 def parse_smart_time(time_str):
     try:
-        if not time_str: return None
-        clean_str = str(time_str).replace(':', '.').replace(',', '.')
-        parts = [int(x) for x in clean_str.split('.')]
-        
-        h, m, s = 0, 0, 0
-        if len(parts) == 1: s = parts[0]
-        elif len(parts) == 2: m, s = parts[0], parts[1]
-        elif len(parts) == 3: h, m, s = parts[0], parts[1], parts[2]
-        else: return None
-        
-        if s >= 60:
-            m += s // 60
-            s = s % 60
-        if m >= 60:
-            h += m // 60
-            m = m % 60
+        if not time_str:
+            return None
 
-        return f"{h:02d}:{m:02d}:{s:02d}"
-    except:
+        raw = str(time_str).strip().replace(',', '.')
+        h, m, s = 0, 0, 0.0
+
+        if ':' in raw:
+            parts = raw.split(':')
+            if len(parts) == 2:
+                m, s = int(parts[0]), float(parts[1])
+            elif len(parts) == 3:
+                h, m, s = int(parts[0]), int(parts[1]), float(parts[2])
+            else:
+                return None
+        else:
+            # Backward-compatible dotted syntax: m.ss or h.mm.ss.
+            parts = raw.split('.')
+            if any(not part.isdigit() for part in parts):
+                return None
+            numbers = [int(part) for part in parts]
+            if len(numbers) == 1:
+                s = numbers[0]
+            elif len(numbers) == 2:
+                m, s = numbers
+            elif len(numbers) == 3:
+                h, m, s = numbers
+            else:
+                return None
+
+        total_seconds = h * 3600 + m * 60 + s
+        if total_seconds < 0:
+            return None
+
+        h = int(total_seconds // 3600)
+        m = int((total_seconds % 3600) // 60)
+        s = total_seconds % 60
+        if abs(s - round(s)) < 0.0005:
+            second_text = f"{int(round(s)):02d}"
+        else:
+            second_text = f"{s:06.3f}".rstrip('0').rstrip('.')
+
+        return f"{h:02d}:{m:02d}:{second_text}"
+    except (TypeError, ValueError):
         return None
 
 def get_clean_domain(url):
@@ -79,11 +104,16 @@ def extract_smart_filename(url):
     except: return "Video_File"
 
 # Async Wrapper
-async def download_segment_task(url: str, start_raw: str, end_raw: str, tag: str, log_callback):
+async def download_segment_task(url: str, start_raw: str, end_raw: str, tags, log_callback):
     loop = asyncio.get_event_loop()
-    await loop.run_in_executor(None, _execute_download, url, start_raw, end_raw, tag, log_callback, loop)
+    await loop.run_in_executor(None, _execute_download, url, start_raw, end_raw, tags, log_callback, loop)
 
-def _execute_download(url: str, start_raw: str, end_raw: str, tag: str, log_callback, loop):
+def _execute_download(url: str, start_raw: str, end_raw: str, tags, log_callback, loop):
+    if isinstance(tags, str):
+        tags = [tags]
+    tags = [str(tag).strip() for tag in (tags or []) if str(tag).strip()]
+    tags = list(dict.fromkeys(tags))
+    tag_text = " ".join(tags)
     start_hms = parse_smart_time(start_raw)
     end_hms = parse_smart_time(end_raw)
     
@@ -105,7 +135,7 @@ def _execute_download(url: str, start_raw: str, end_raw: str, tag: str, log_call
     c.execute("""
         INSERT OR REPLACE INTO download_history (hash_id, url, start_time, end_time, tag, status)
         VALUES (?, ?, ?, ?, ?, 'downloading')
-    """, (hash_str, url, start_hms, end_hms, tag))
+    """, (hash_str, url, start_hms, end_hms, tag_text))
     conn.commit()
 
     try:
@@ -128,7 +158,10 @@ def _execute_download(url: str, start_raw: str, end_raw: str, tag: str, log_call
         elif "2k" in fname.lower(): q_guess = "2K"
         elif "4k" in fname.lower(): q_guess = "4K"
 
-        final_name = f"{fname} - {s_clean}-{e_clean} - {domain} - {tag} - {q_guess}"
+        name_parts = [fname, f"{s_clean}-{e_clean}", domain]
+        name_parts.extend(tags)
+        name_parts.append(q_guess)
+        final_name = " - ".join(name_parts)
         out_template = os.path.join(EATER_OUTPUT_DIR, f"{final_name}.%(ext)s")
         
         # Try to calculate total seconds for progress fallback
@@ -183,10 +216,9 @@ def _execute_download(url: str, start_raw: str, end_raw: str, tag: str, log_call
             matching_files = glob.glob(search_pattern)
             
             actual_file = matching_files[0] if matching_files else None
+            if not actual_file or not os.path.exists(actual_file):
+                raise RuntimeError("Video Eater finished without producing an output file")
 
-            # Registration
-            c.execute("UPDATE download_history SET status = 'completed' WHERE hash_id = ?", (hash_str,))
-            
             # Movies Registration
             title = fname
             c.execute("INSERT OR IGNORE INTO movies (url, domain, title) VALUES (?, ?, ?)", (url, domain, title))
@@ -194,19 +226,48 @@ def _execute_download(url: str, start_raw: str, end_raw: str, tag: str, log_call
             movie_id = c.fetchone()['id']
 
             # Make sure Media Asset is inserted
-            if actual_file and os.path.exists(actual_file):
-                dur = _get_video_duration(actual_file)
-                res = _get_video_resolution(actual_file)
-                fsize = os.path.getsize(actual_file)
-                
-                c.execute("""
-                    INSERT INTO media_assets 
-                    (file_path, file_name, file_type, source_domain, tags, resolution, duration)
-                    VALUES (?, ?, 'video', ?, ?, ?, ?)
-                """, (actual_file, os.path.basename(actual_file), domain, f'["{tag}"]', res, dur))
-                media_id = c.lastrowid
-                
-                c.execute("INSERT OR IGNORE INTO media_movies (media_id, movie_id) VALUES (?, ?)", (media_id, movie_id))
+            dur = _get_video_duration(actual_file)
+            res = _get_video_resolution(actual_file)
+            fsize = os.path.getsize(actual_file)
+            date_modified = datetime.datetime.fromtimestamp(os.path.getmtime(actual_file)).isoformat()
+            width, height = None, None
+            if res and 'x' in res:
+                try:
+                    width_text, height_text = res.lower().split('x', 1)
+                    width, height = int(width_text), int(height_text)
+                except (TypeError, ValueError):
+                    width, height = None, None
+            c.execute("""
+                INSERT INTO media_assets
+                (file_path, file_name, file_type, source_domain, tags,
+                 size, date_modified, resolution, width, height, duration)
+                VALUES (?, ?, 'video', ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(file_path) DO UPDATE SET
+                    file_name = excluded.file_name,
+                    file_type = excluded.file_type,
+                    source_domain = excluded.source_domain,
+                    tags = excluded.tags,
+                    size = excluded.size,
+                    date_modified = excluded.date_modified,
+                    resolution = excluded.resolution,
+                    width = excluded.width,
+                    height = excluded.height,
+                    duration = excluded.duration
+            """, (
+                actual_file, os.path.basename(actual_file), domain, json.dumps(tags),
+                fsize, date_modified, res, width, height, dur
+            ))
+            media_row = c.execute(
+                "SELECT id FROM media_assets WHERE file_path = ?",
+                (actual_file,),
+            ).fetchone()
+            if not media_row:
+                raise RuntimeError("Video Eater could not register the downloaded media")
+            media_id = media_row['id']
+            sync_media_taxonomy_tags(conn, media_id, tags)
+
+            c.execute("INSERT OR IGNORE INTO media_movies (media_id, movie_id) VALUES (?, ?)", (media_id, movie_id))
+            c.execute("UPDATE download_history SET status = 'completed' WHERE hash_id = ?", (hash_str,))
 
         conn.commit()
         asyncio.run_coroutine_threadsafe(log_callback(f"[Video Eater] Downloaded {start_hms} - {end_hms} successfully.", 100, "running"), loop)

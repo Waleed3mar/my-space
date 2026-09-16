@@ -5,10 +5,21 @@ import React, { useState, useMemo, useEffect, useRef } from 'react';
  * By strictly rendering ONLY the DOM nodes within the viewport buffer, this achieves
  * 60fps scrolling even with >100,000 items in the data array.
  */
-export const MasonryVirtualizer = ({ items, cols, gap, renderItem, topInset = 0, OVERSCAN = 240 }) => {
+export const MasonryVirtualizer = ({
+    items,
+    cols,
+    gap,
+    renderItem,
+    topInset = 0,
+    itemPadding = 0,
+    showMediaName = false,
+    OVERSCAN,
+}) => {
     // Container references
     const containerRef = useRef(null);
     const scrollRef = useRef(null);
+    const renderedScrollTopRef = useRef(0);
+    const scrollIdleTimerRef = useRef(null);
 
     // Viewport dimensions State
     const [containerWidth, setContainerWidth] = useState(0);
@@ -37,31 +48,53 @@ export const MasonryVirtualizer = ({ items, cols, gap, renderItem, topInset = 0,
         return () => resizeObserver.disconnect();
     }, []);
 
-    // 2. Efficiently update scroll position (Throttled via RAF or passive listener)
+    // 2. Update the virtual window only after a meaningful scroll delta.
+    // Native scrolling moves the already-rendered absolute nodes for free; the
+    // overscan buffer lets React wait until the viewport approaches its edge.
     useEffect(() => {
         const scroller = scrollRef.current;
         if (!scroller) return;
 
         let ticking = false;
         let frameId = null;
+        const effectiveOverscan = Math.max(64, Math.min(180, OVERSCAN ?? Math.max(80, containerWidth / Math.max(1, cols) * 0.75)));
+        const updateThreshold = Math.max(40, effectiveOverscan * 0.5);
+
+        const publishScrollPosition = (nextScrollTop) => {
+            renderedScrollTopRef.current = nextScrollTop;
+            setScrollTop(nextScrollTop);
+        };
+
         const handleScroll = () => {
              if (!ticking) {
                  frameId = window.requestAnimationFrame(() => {
-                     setScrollTop(scroller.scrollTop);
+                     const nextScrollTop = scroller.scrollTop;
+                     if (Math.abs(nextScrollTop - renderedScrollTopRef.current) >= updateThreshold) {
+                         publishScrollPosition(nextScrollTop);
+                     }
                      ticking = false;
                      frameId = null;
                  });
                  ticking = true;
              }
+
+             window.clearTimeout(scrollIdleTimerRef.current);
+             scrollIdleTimerRef.current = window.setTimeout(() => {
+                 const settledScrollTop = scroller.scrollTop;
+                 if (settledScrollTop !== renderedScrollTopRef.current) {
+                     publishScrollPosition(settledScrollTop);
+                 }
+             }, 80);
         };
 
         scroller.addEventListener('scroll', handleScroll, { passive: true });
-        handleScroll(); // init
+        publishScrollPosition(scroller.scrollTop);
         return () => {
             scroller.removeEventListener('scroll', handleScroll);
             if (frameId !== null) window.cancelAnimationFrame(frameId);
+            window.clearTimeout(scrollIdleTimerRef.current);
         };
-    }, []);
+    }, [OVERSCAN, cols, containerWidth]);
 
     // 3. The Masonry Engine: Calc all X, Y, Width, and Heights
     const { itemColumns, totalHeight } = useMemo(() => {
@@ -77,6 +110,10 @@ export const MasonryVirtualizer = ({ items, cols, gap, renderItem, topInset = 0,
         const colHeights = Array(cols).fill(topInset);
         const columns = Array.from({ length: cols }, () => []);
         
+        const cardBorderWidth = 2;
+        const cardChrome = 2 * (Math.max(0, Number(itemPadding) || 0) + cardBorderWidth);
+        const mediaNameHeight = showMediaName ? 28 : 0;
+
         items.forEach((item, index) => {
              // Use width and height integers directly from db
              let w = 512, h = 512;
@@ -89,8 +126,12 @@ export const MasonryVirtualizer = ({ items, cols, gap, renderItem, topInset = 0,
              
              // Compute Aspect Ratio
              const ratio = w / h;
-             // Compute absolute target height based on column's fixed width
-             const targetHeight = colWidth / ratio;
+             // Match the actual card box: the media uses the inner width while
+             // padding/borders/name live outside that media area. Keeping the
+             // virtual height aligned with the rendered card prevents wide
+             // assets from spilling into the item below when the gap is small.
+             const mediaWidth = Math.max(1, colWidth - cardChrome);
+             const targetHeight = Math.ceil((mediaWidth / ratio) + cardChrome + mediaNameHeight);
 
              // Find Shortest Column
              let shortestColIndex = 0;
@@ -123,12 +164,13 @@ export const MasonryVirtualizer = ({ items, cols, gap, renderItem, topInset = 0,
              itemColumns: columns,
              totalHeight: Math.max(...colHeights)
         };
-    }, [items, cols, gap, containerWidth, topInset]);
+    }, [items, cols, gap, containerWidth, topInset, itemPadding, showMediaName]);
 
     // 4. Windowing Strategy (Viewport Culling)
     const visibleItems = useMemo(() => {
-         const boundaryStart = scrollTop - OVERSCAN;
-         const boundaryEnd = scrollTop + viewportHeight + OVERSCAN;
+         const effectiveOverscan = Math.max(64, Math.min(180, OVERSCAN ?? Math.max(80, containerWidth / Math.max(1, cols) * 0.75)));
+         const boundaryStart = scrollTop - effectiveOverscan;
+         const boundaryEnd = scrollTop + viewportHeight + effectiveOverscan;
          const visible = [];
 
          // Each column is naturally ordered by Y. Binary-search the first item whose
@@ -153,7 +195,7 @@ export const MasonryVirtualizer = ({ items, cols, gap, renderItem, topInset = 0,
          // Preserve the original media order for stable DOM/key behavior.
          visible.sort((a, b) => a.index - b.index);
          return visible;
-    }, [itemColumns, scrollTop, viewportHeight, OVERSCAN]);
+    }, [itemColumns, scrollTop, viewportHeight, OVERSCAN, cols, containerWidth]);
 
     return (
         <div ref={scrollRef} className="absolute inset-0 overflow-y-auto overflow-x-hidden w-full h-full custom-masonry-scroller">

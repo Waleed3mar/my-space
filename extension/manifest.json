@@ -1,13 +1,14 @@
 {
   "manifest_version": 3,
   "name": "My Space Integrator",
-  "version": "2.0.0",
-  "description": "Smart Image Downloader & My Space App Integrator",
+  "version": "2.4.0",
+  "description": "Offline-first Image Capture and Video Clipper companion for My Space",
   "permissions": [
     "storage",
     "activeTab",
     "scripting",
-    "downloads"
+    "downloads",
+    "alarms"
   ],
   "host_permissions": [
     "<all_urls>",
@@ -29,6 +30,20 @@
   "action": {
     "default_popup": "popup.html",
     "default_title": "My Space Integrator"
+  },
+  "commands": {
+    "video-capture-time": {
+      "suggested_key": { "default": "Alt+Shift+C" },
+      "description": "Capture current video time"
+    },
+    "video-send-to-space": {
+      "suggested_key": { "default": "Alt+Shift+S" },
+      "description": "Send captured video clips to My Space"
+    },
+    "video-focus-tag": {
+      "suggested_key": { "default": "Alt+Shift+T" },
+      "description": "Focus the Video Clipper global tag"
+    }
   },
   "options_page": "options.html"
 }

@@ -5,7 +5,8 @@ import tempfile
 import patoolib
 from database import get_db_connection
 
-RULES_FILE = "rules.json"
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+RULES_FILE = os.path.join(BASE_DIR, "rules.json")
 
 def load_rules():
     if not os.path.exists(RULES_FILE):
@@ -17,7 +18,7 @@ def load_rules():
         print(f"Error loading rules: {e}")
         return {}
 
-def process_mod_file(file_path, game_name):
+def process_mod_file(file_path, game_name, return_details=False):
     rules = load_rules()
     games = rules.get("games", {})
     
@@ -28,12 +29,15 @@ def process_mod_file(file_path, game_name):
     
     game_config = games[game_name]
     game_root = game_config.get("root_path")
+    if game_root and not os.path.isabs(game_root):
+        game_root = os.path.abspath(os.path.join(BASE_DIR, game_root))
     
     # Create temp dir for extraction
     temp_dir = tempfile.mkdtemp()
     installed_type = "Unknown"
     final_destination = ""
     mod_name = os.path.basename(file_path)
+    backup_path = None
     
     try:
         # Extract archive
@@ -84,8 +88,11 @@ def process_mod_file(file_path, game_name):
             final_destination = os.path.join(destination_parent, folder_name)
             
             if os.path.exists(final_destination):
-                # Simple overwrite strategy: remove old, put new
-                shutil.rmtree(final_destination)
+                # Keep the previous installation until the replacement and DB
+                # record both succeed. This prevents a failed move/record from
+                # destroying the last known-good destination.
+                backup_path = os.path.join(temp_dir, "__previous_destination__")
+                shutil.move(final_destination, backup_path)
             
             print(f"Moving {matched_path} to {final_destination}")
             shutil.move(matched_path, final_destination)
@@ -94,22 +101,50 @@ def process_mod_file(file_path, game_name):
             
             # Record in Database
             conn = get_db_connection()
-            cursor = conn.cursor()
-            cursor.execute('''
-                INSERT INTO installed_mods (mod_name, game_name, mod_type, install_path)
-                VALUES (?, ?, ?, ?)
-            ''', (mod_name, game_name, installed_type, final_destination))
-            conn.commit()
-            conn.close()
-            
-            return f"Success: Installed '{mod_name}' as '{installed_type}' to '{final_destination}'"
+            try:
+                cursor = conn.cursor()
+                cursor.execute('''
+                    INSERT INTO installed_mods (mod_name, game_name, mod_type, install_path)
+                    VALUES (?, ?, ?, ?)
+                ''', (mod_name, game_name, installed_type, final_destination))
+                mod_id = cursor.lastrowid
+                conn.commit()
+            finally:
+                conn.close()
+            # The replacement is now durable. The backup remains inside the
+            # extraction temp directory and is removed by the normal cleanup.
+            backup_path = None
+
+            message = f"Success: Installed '{mod_name}' as '{installed_type}' to '{final_destination}'"
+            if return_details:
+                return {
+                    "installed": True,
+                    "message": message,
+                    "mod_id": mod_id,
+                    "mod_name": mod_name,
+                    "mod_type": installed_type,
+                    "install_path": final_destination,
+                }
+            return message
             
         else:
             print("No matching rules found for this archive layout.")
-            return "Warning: No rules matched. Files were extracted but not moved."
+            message = "Warning: No rules matched. Files were extracted but not moved."
+            if return_details:
+                return {"installed": False, "message": message}
+            return message
 
     except Exception as e:
         print(f"Error processing mod: {e}")
+        if backup_path and os.path.exists(backup_path):
+            if final_destination and os.path.exists(final_destination):
+                if os.path.isdir(final_destination):
+                    shutil.rmtree(final_destination)
+                else:
+                    os.remove(final_destination)
+            os.makedirs(os.path.dirname(final_destination), exist_ok=True)
+            shutil.move(backup_path, final_destination)
+            backup_path = None
         raise e
     finally:
         # Cleanup

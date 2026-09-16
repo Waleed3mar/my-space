@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { API_BASE } from '../config';
 
@@ -11,12 +11,15 @@ const isPathInsideFolder = (filePath, folderPath) => {
 };
 
 // 1. Particle System component (Canvas based)
-const ParticleBackground = () => {
+const ParticleBackground = ({ enableAnimations = true }) => {
     const canvasRef = useRef(null);
     useEffect(() => {
         const canvas = canvasRef.current;
+        if (!canvas) return undefined;
         const ctx = canvas.getContext('2d');
+        if (!ctx) return undefined;
         let animationFrameId;
+        let disposed = false;
 
         // Resize canvas
         const resize = () => {
@@ -27,8 +30,9 @@ const ParticleBackground = () => {
         resize();
 
         const particles = [];
-        const numParticles = 80;
+        const numParticles = 48;
         const connectionDistance = 150;
+        const connectionDistanceSq = connectionDistance * connectionDistance;
 
         for (let i = 0; i < numParticles; i++) {
             particles.push({
@@ -40,87 +44,97 @@ const ParticleBackground = () => {
             });
         }
 
-        const draw = () => {
+        const draw = (advance = true) => {
             ctx.clearRect(0, 0, canvas.width, canvas.height);
-            ctx.fillStyle = 'rgba(255, 255, 255, 0.5)';
-            ctx.strokeStyle = 'rgba(255, 255, 255, 0.1)';
+            const uiText = getComputedStyle(document.documentElement).getPropertyValue('--ui-text').trim() || '#ffffff';
+            ctx.fillStyle = uiText;
+            ctx.strokeStyle = uiText;
             ctx.lineWidth = 1;
 
             particles.forEach((p, i) => {
-                p.x += p.vx;
-                p.y += p.vy;
+                if (advance) {
+                    p.x += p.vx;
+                    p.y += p.vy;
+                }
 
                 if (p.x < 0 || p.x > canvas.width) p.vx *= -1;
                 if (p.y < 0 || p.y > canvas.height) p.vy *= -1;
 
                 ctx.beginPath();
                 ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
+                ctx.globalAlpha = 0.42;
                 ctx.fill();
 
                 for (let j = i + 1; j < particles.length; j++) {
                     const p2 = particles[j];
                     const dx = p.x - p2.x;
                     const dy = p.y - p2.y;
-                    const dist = Math.sqrt(dx * dx + dy * dy);
+                    const distSq = dx * dx + dy * dy;
 
-                    if (dist < connectionDistance) {
+                    if (distSq < connectionDistanceSq) {
                         ctx.beginPath();
                         ctx.moveTo(p.x, p.y);
                         ctx.lineTo(p2.x, p2.y);
+                        ctx.globalAlpha = 0.08;
                         ctx.stroke();
                     }
                 }
             });
+            ctx.globalAlpha = 1;
 
-            animationFrameId = requestAnimationFrame(draw);
+            if (!disposed && enableAnimations && !document.hidden) {
+                animationFrameId = requestAnimationFrame(() => draw(true));
+            }
         };
 
-        draw();
+        const handleVisibility = () => {
+            if (document.hidden) {
+                cancelAnimationFrame(animationFrameId);
+                return;
+            }
+            if (enableAnimations) draw(true);
+        };
+        const themeObserver = new MutationObserver(() => {
+            if (!enableAnimations && !document.hidden) draw(false);
+        });
+        document.addEventListener('visibilitychange', handleVisibility);
+        themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'style'] });
+        draw(enableAnimations);
         return () => {
+            disposed = true;
             window.removeEventListener('resize', resize);
+            document.removeEventListener('visibilitychange', handleVisibility);
+            themeObserver.disconnect();
             cancelAnimationFrame(animationFrameId);
         };
-    }, []);
+    }, [enableAnimations]);
 
     return <canvas ref={canvasRef} className="absolute inset-0 w-full h-full opacity-30" />;
 };
 
-// 2. Album Slideshow component
-const AlbumSlideshow = ({ albumPath }) => {
-    const [images, setImages] = useState([]);
+// 2. Album Slideshow component. New configs use a real My Space Album name.
+// Legacy configs that stored an absolute folder path continue to work.
+const AlbumSlideshow = ({ albumName, albumPath, mediaList, enableAnimations = true }) => {
     const [currentIndex, setCurrentIndex] = useState(0);
 
-    useEffect(() => {
-        if (!albumPath) return;
-
-        let cancelled = false;
-        fetch(`${API_BASE}/api/media`)
-            .then(r => {
-                if (!r.ok) throw new Error(`Media request failed (${r.status})`);
-                return r.json();
-            })
-            .then(data => {
-                if (cancelled || !Array.isArray(data)) return;
-                const filtered = data.filter(m => m.file_type === 'image' && isPathInsideFolder(m.file_path, albumPath));
-                setImages(filtered);
-                setCurrentIndex(0);
-            })
-            .catch(() => {
-                if (!cancelled) setImages([]);
-            });
-
-        return () => {
-            cancelled = true;
-        };
-    }, [albumPath]);
+    const images = useMemo(() => {
+        const normalizedAlbum = String(albumName || '').trim().toLowerCase();
+        return (Array.isArray(mediaList) ? mediaList : []).filter(media => {
+            if (media.file_type !== 'image' || media.is_hidden || media.source_available === false) return false;
+            if (normalizedAlbum) {
+                return String(media.album || '').trim().toLowerCase() === normalizedAlbum;
+            }
+            return albumPath ? isPathInsideFolder(media.file_path, albumPath) : false;
+        });
+    }, [albumName, albumPath, mediaList]);
 
     useEffect(() => {
-        if (images.length === 0) return;
+        if (!enableAnimations || images.length <= 1) return undefined;
         const interval = setInterval(() => {
             setCurrentIndex(prev => (prev + 1) % images.length);
         }, 5000); // 5 second crossfade
         return () => clearInterval(interval);
-    }, [images]);
+    }, [images, enableAnimations]);
 
     if (images.length === 0) return null;
 
@@ -130,10 +144,10 @@ const AlbumSlideshow = ({ albumPath }) => {
                 <motion.img
                     key={currentIndex}
                     src={`${API_BASE}/api/media/${images[currentIndex].id}/image`}
-                    initial={{ opacity: 0 }}
+                    initial={enableAnimations ? { opacity: 0 } : false}
                     animate={{ opacity: 0.3 }}
-                    exit={{ opacity: 0 }}
-                    transition={{ duration: 2 }}
+                    exit={enableAnimations ? { opacity: 0 } : undefined}
+                    transition={{ duration: enableAnimations ? 2 : 0 }}
                     className="absolute inset-0 w-full h-full object-cover"
                 />
             </AnimatePresence>
@@ -143,8 +157,8 @@ const AlbumSlideshow = ({ albumPath }) => {
 
 
 // Main Wrapper Component
-export const DynamicBackground = ({ config, mediaList = [] }) => {
-    if (!config) return <div className="absolute inset-0 bg-neutral-900" />;
+export const DynamicBackground = ({ config, mediaList = [], enableAnimations = true }) => {
+    if (!config) return <div className="home-background-surface absolute inset-0" />;
 
     const { type, filePath } = config;
     const configuredMedia = filePath
@@ -159,12 +173,13 @@ export const DynamicBackground = ({ config, mediaList = [] }) => {
     // Types: 'video', 'gif', 'album', 'particles', 'none'
 
     return (
-        <div className="absolute inset-0 w-full h-full z-0 overflow-hidden bg-neutral-900 pointer-events-none">
+        <div className="home-background-surface absolute inset-0 w-full h-full z-0 overflow-hidden pointer-events-none">
             {type === 'video' && filePath && (
                 <video 
-                    autoPlay 
-                    loop 
+                    autoPlay={enableAnimations}
+                    loop={enableAnimations}
                     muted 
+                    preload={enableAnimations ? 'auto' : 'metadata'}
                     className="absolute inset-0 w-full h-full object-cover opacity-40"
                     src={videoSource}
                 />
@@ -179,16 +194,21 @@ export const DynamicBackground = ({ config, mediaList = [] }) => {
             )}
 
             {type === 'particles' && (
-                <ParticleBackground />
+                <ParticleBackground enableAnimations={enableAnimations} />
             )}
 
-            {type === 'album' && filePath && (
-                <AlbumSlideshow key={filePath} albumPath={filePath} />
+            {type === 'album' && (config.albumName || filePath) && (
+                <AlbumSlideshow
+                    key={`${config.albumName || ''}:${filePath || ''}`}
+                    albumName={config.albumName}
+                    albumPath={filePath}
+                    mediaList={mediaList}
+                    enableAnimations={enableAnimations}
+                />
             )}
             
             {/* Gradient Overlay to ensure text readability */}
-            <div className="absolute inset-0 bg-gradient-to-t from-black via-black/50 to-transparent"></div>
-            <div className="absolute inset-0 bg-gradient-to-r from-black via-transparent to-black opacity-60"></div>
+            <div className="home-background-overlay absolute inset-0"></div>
         </div>
     );
 };

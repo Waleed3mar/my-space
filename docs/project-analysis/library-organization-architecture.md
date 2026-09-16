@@ -40,9 +40,9 @@ It remains a Gallery/UI setting. In the future multi-device model it should norm
 
 ### Custom Fields
 
-Media Custom Fields remain schemaless JSON attached to the logical media asset.
+Media Custom Fields remain schemaless JSON attached to the logical media asset, with backward-compatible optional typed value envelopes.
 
-This is acceptable for the current flexible metadata use case. A typed field-definition registry should only be introduced when My Space needs capabilities such as type validation, indexed range queries, shared field definitions, or stronger conflict handling across devices.
+Legacy primitive values remain valid. New fields may be stored as `{ "type": "number", "value": 12.5 }` (or `text`, `boolean`, `date`, and `url`) so the UI can validate and render a value according to its type without introducing a global schema registry yet. A centralized field-definition registry / Schema Studio should only be introduced when My Space needs shared definitions, indexed range queries, richer per-field policies, or stronger conflict handling across devices.
 
 ### Saved Filters
 
@@ -81,4 +81,3 @@ Characters are a distinct domain entity and must not depend on a matching taxono
 The current `add_character_media` implementation still mirrors the Character name into a Tag for legacy compatibility, while removing the Character relationship does not remove that mirrored Tag. This can produce stale taxonomy and ambiguous meaning.
 
 The first Character-package audit should therefore remove or safely migrate this compatibility behavior and make Character filtering/navigation rely on the `character_media` relationship itself. Existing user-created Tags that happen to share a Character name must be preserved as independent taxonomy.
-

@@ -2,6 +2,9 @@ export const DEFAULT_FILTERS = {
   type: 'all',
   keyword: '',
   tags: [],
+  characters: [],
+  album: '',
+  studio: '',
   domain: '',
   ext: '',
   showHidden: false,
@@ -13,6 +16,7 @@ export const normalizeFilters = (value) => {
     ...DEFAULT_FILTERS,
     ...next,
     tags: Array.isArray(next.tags) ? next.tags : [],
+    characters: Array.isArray(next.characters) ? next.characters : [],
     showHidden: Boolean(next.showHidden),
   };
 };
@@ -45,6 +49,9 @@ export const itemMatchesFilters = (item, filterValue) => {
 
   if (filters.domain && item.source_domain !== filters.domain) return false;
 
+  if (filters.album && String(item.album || item.album_name || '') !== String(filters.album)) return false;
+  if (filters.studio && String(item.studio || item.studio_name || '') !== String(filters.studio)) return false;
+
   if (filters.ext) {
     const extClean = filters.ext.toLowerCase().replace('.', '');
     const itemExt = (item.file_name || '').split('.').pop().toLowerCase();
@@ -53,6 +60,9 @@ export const itemMatchesFilters = (item, filterValue) => {
 
   const itemTags = getItemTags(item);
   if (filters.tags.length > 0 && !filters.tags.every(tag => itemTags.includes(tag))) return false;
+
+  const itemCharacters = Array.isArray(item.characters) ? item.characters : [];
+  if (filters.characters.length > 0 && !filters.characters.every(character => itemCharacters.includes(character))) return false;
 
   if (filters.showHidden === false && item.is_hidden) return false;
 

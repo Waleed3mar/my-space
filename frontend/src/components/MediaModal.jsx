@@ -3,6 +3,8 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { API_BASE } from '../config';
 import { VideoPlayerWithMarkers } from './VideoPlayerWithMarkers';
 import { DynamicFieldsManager } from './DynamicFieldsManager';
+import { VisualDetailIcon } from './icons/ToolbarIcons.jsx';
+import { getSurfaceBackdropMotion, getSurfaceContentMotion, getSurfaceLayoutProps } from '../utils/openSurfaceMotion';
 
 const XIcon = () => <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" className="w-4 h-4"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>;
 const ChevronLeftIcon = () => <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" className="w-4 h-4"><path strokeLinecap="round" strokeLinejoin="round" d="M15 19l-7-7 7-7"/></svg>;
@@ -13,10 +15,49 @@ const MaximizeIcon = () => <svg viewBox="0 0 24 24" fill="none" stroke="currentC
 const InfoIcon = () => <span className="flex h-5 w-5 items-center justify-center rounded-full border border-current text-[11px] font-black leading-none">i</span>;
 const FullWidthIcon = () => <span className="font-mono text-[12px] font-black tracking-[-0.12em]">&lt;&gt;</span>;
 const FULL_WIDTH_STORAGE_KEY = 'my-space.viewer.fullWidth';
+const RELATED_CACHE_TTL_MS = 30_000;
+const relatedMediaCache = new Map();
 
-export function MediaModal({ media, mediaList = [], onClose, onNext, onPrev, onSelect }) {
+const isHiddenRelatedItem = (item) => {
+    if (!item) return false;
+    if (item.is_hidden) return true;
+    const rawTags = item.tags ?? item.tag_list;
+    let tags = rawTags;
+    if (!Array.isArray(tags) && typeof tags === 'string') {
+        try {
+            const parsed = JSON.parse(tags);
+            tags = Array.isArray(parsed) ? parsed : [];
+        } catch {
+            tags = [];
+        }
+    }
+    return Array.isArray(tags) && tags.some(tag => String(tag).toUpperCase() === 'HIDDEN');
+};
+
+const normalizeRelatedItem = (item) => {
+    if (!item) return item;
+    let characters = item.characters;
+    if (!Array.isArray(characters) && item.character_list) {
+        try {
+            const parsed = JSON.parse(item.character_list);
+            characters = Array.isArray(parsed) ? parsed : [];
+        } catch {
+            characters = [];
+        }
+    }
+    return {
+        ...item,
+        tags: item.tags ?? item.tag_list ?? '[]',
+        characters: Array.isArray(characters) ? characters : [],
+    };
+};
+
+export function MediaModal({ media, mediaList = [], onClose, onNext, onPrev, onSelect, onCreateVisualDetail, suspendShortcuts = false, openAnimationMode = 'morph' }) {
     const [relatedMedia, setRelatedMedia] = useState([]);
+    const [relatedOrigin, setRelatedOrigin] = useState(null);
+    const [showHiddenRelated, setShowHiddenRelated] = useState(false);
     const [loadingRelated, setLoadingRelated] = useState(false);
+    const [loadedImageId, setLoadedImageId] = useState(null);
     const [isFullscreenMedia, setIsFullscreenMedia] = useState(false);
     const [isInfoOpen, setIsInfoOpen] = useState(true);
     const [isFullWidth, setIsFullWidth] = useState(() => {
@@ -42,20 +83,45 @@ export function MediaModal({ media, mediaList = [], onClose, onNext, onPrev, onS
         };
     }, [isFullWidth]);
 
+    const includeHiddenRelated = showHiddenRelated;
+    const originCanBeShown = showHiddenRelated || !isHiddenRelatedItem(relatedOrigin?.item);
+    const displayedRelatedMedia = (
+        relatedOrigin?.forMediaId === media?.id
+        && relatedOrigin.item
+        && originCanBeShown
+        && !relatedMedia.some(item => item.id === relatedOrigin.item.id)
+    ) ? [relatedOrigin.item, ...relatedMedia] : relatedMedia;
+
     useEffect(() => {
         if (!media) return;
+        const cacheKey = `${media.id}:${includeHiddenRelated ? 'all' : 'visible'}`;
+        const cached = relatedMediaCache.get(cacheKey);
+        const cacheIsFresh = cached && (Date.now() - cached.timestamp) < RELATED_CACHE_TTL_MS;
+        if (cached) {
+            setRelatedMedia(cached.items);
+            setLoadingRelated(false);
+        } else {
+            setRelatedMedia([]);
+            setLoadingRelated(true);
+        }
+        if (cacheIsFresh) return undefined;
+
         const controller = new AbortController();
-        setLoadingRelated(true);
-        setRelatedMedia([]);
-        fetch(`${API_BASE}/api/media/${media.id}/related`, { signal: controller.signal })
+        if (!cached) setLoadingRelated(true);
+        const relatedUrl = `${API_BASE}/api/media/${media.id}/related${includeHiddenRelated ? '?include_hidden=true' : ''}`;
+        fetch(relatedUrl, { signal: controller.signal })
             .then(res => {
                 if (!res.ok) throw new Error(`Related media request failed: HTTP ${res.status}`);
                 return res.json();
             })
-            .then(data => setRelatedMedia(data))
+            .then(data => {
+                const items = Array.isArray(data) ? data : [];
+                relatedMediaCache.set(cacheKey, { items, timestamp: Date.now() });
+                setRelatedMedia(items);
+            })
             .catch(error => {
                 if (error.name !== 'AbortError') {
-                    setRelatedMedia([]);
+                    if (!cached) setRelatedMedia([]);
                     console.error(error);
                 }
             })
@@ -63,9 +129,10 @@ export function MediaModal({ media, mediaList = [], onClose, onNext, onPrev, onS
                 if (!controller.signal.aborted) setLoadingRelated(false);
             });
         return () => controller.abort();
-    }, [media]);
+    }, [media, includeHiddenRelated]);
 
     useEffect(() => {
+        if (suspendShortcuts) return undefined;
         const onKey = (e) => {
             if (e.key === 'Escape') {
                 e.preventDefault();
@@ -89,13 +156,15 @@ export function MediaModal({ media, mediaList = [], onClose, onNext, onPrev, onS
         };
         window.addEventListener('keydown', onKey);
         return () => window.removeEventListener('keydown', onKey);
-    }, [onClose, onNext, onPrev, isFullscreenMedia]);
+    }, [onClose, onNext, onPrev, isFullscreenMedia, suspendShortcuts]);
 
     if (!media) return null;
 
     const isVideo = media.file_type === 'video' || media.file_path.match(/\.(mp4|mkv|webm|avi|mov)$/i);
     const videoSrcUrl = `${API_BASE}/api/media/${media.id}/video`;
     const imageSrcUrl = `${API_BASE}/api/media/${media.id}/image`;
+    const imageThumbUrl = `${API_BASE}/api/thumbnail/${media.id}`;
+    const imageReady = loadedImageId === media.id;
 
     const tags = (() => {
         try { return Array.isArray(media.tags) ? media.tags : JSON.parse(media.tags || '[]'); } catch { return []; }
@@ -116,14 +185,21 @@ export function MediaModal({ media, mediaList = [], onClose, onNext, onPrev, onS
     };
 
     return (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/95 backdrop-blur-md overflow-hidden">
+        <motion.div
+            initial={false}
+            className="absolute inset-0 z-[100] flex items-center justify-center overflow-hidden"
+        >
+            <motion.div
+                {...getSurfaceBackdropMotion(openAnimationMode)}
+                className="absolute inset-0 bg-black/95 backdrop-blur-md"
+                onClick={onClose}
+            />
             
             {/* Main Modal Layout */}
             <motion.div 
-                initial={{ opacity: 0, scale: 0.95 }}
-                animate={{ opacity: 1, scale: 1 }}
-                exit={{ opacity: 0, scale: 0.95 }}
-                className="media-viewer-shell relative flex h-full w-full flex-col transition-all duration-300"
+                {...getSurfaceLayoutProps(openAnimationMode, 'media', media.id)}
+                {...getSurfaceContentMotion(openAnimationMode)}
+                className="media-viewer-shell relative z-[1] flex h-full w-full flex-col"
             >
                 {/* Global Close */}
                 <button onClick={onClose} className="viewer-chrome-button viewer-close-button absolute right-4 top-4 z-50" title="Close viewer" aria-label="Close viewer">
@@ -151,7 +227,18 @@ export function MediaModal({ media, mediaList = [], onClose, onNext, onPrev, onS
                             </div>
                         ) : (
                             <div className="group relative flex h-full w-full items-center justify-center overflow-hidden rounded-xl">
-                                <img src={imageSrcUrl} className={`max-h-full max-w-full object-contain shadow-2xl transition-all ${isFullscreenMedia ? 'h-full w-full' : 'rounded-2xl'}`} alt={media.file_name} />
+                                {!imageReady && (
+                                    <img src={imageThumbUrl} className={`absolute max-h-full max-w-full object-contain opacity-70 blur-[1px] ${isFullscreenMedia ? 'h-full w-full' : 'rounded-2xl'}`} alt="" aria-hidden="true" />
+                                )}
+                                <img
+                                    src={imageSrcUrl}
+                                    className={`relative max-h-full max-w-full object-contain shadow-2xl transition-[opacity,transform,border-radius] duration-150 ${imageReady ? 'opacity-100' : 'opacity-0'} ${isFullscreenMedia ? 'h-full w-full' : 'rounded-2xl'}`}
+                                    alt={media.file_name}
+                                    loading="eager"
+                                    fetchPriority="high"
+                                    decoding="async"
+                                    onLoad={() => setLoadedImageId(media.id)}
+                                />
                                 {!isFullscreenMedia && (
                                     <>
                                         <button onClick={onPrev} className="viewer-chrome-button absolute left-3 top-1/2 -translate-y-1/2 opacity-0 shadow-lg transition-opacity group-hover:opacity-100" aria-label="Previous media" title="Previous">
@@ -166,6 +253,9 @@ export function MediaModal({ media, mediaList = [], onClose, onNext, onPrev, onS
                                                     <InfoIcon />
                                                 </button>
                                             )}
+                                            <button onClick={() => onCreateVisualDetail?.(media)} className="viewer-chrome-button" title="Create Character Visual Detail" aria-label="Create Character Visual Detail">
+                                                <VisualDetailIcon className="h-4 w-4" />
+                                            </button>
                                             <button onClick={() => setIsFullWidth(active => !active)} className="viewer-chrome-button" data-active={isFullWidth ? 'true' : 'false'} title={isFullWidth ? 'Exit full width' : 'Full width'} aria-label={isFullWidth ? 'Exit full width' : 'Full width'}>
                                                 <FullWidthIcon />
                                             </button>
@@ -186,8 +276,8 @@ export function MediaModal({ media, mediaList = [], onClose, onNext, onPrev, onS
 
                     {/* Collapsible compact details panel */}
                     {!isFullscreenMedia && (
-                        <div className={`viewer-surface flex-shrink-0 overflow-hidden border-l transition-[width,opacity,border-color] duration-300 ${isInfoOpen && !isFullWidth ? 'w-[300px] opacity-100' : 'pointer-events-none w-0 border-transparent opacity-0'}`}>
-                            <div className="flex h-full w-[300px] flex-col">
+                        <div className={`viewer-surface media-viewer-info-panel flex-shrink-0 overflow-hidden transition-[width,height,opacity,border-color] duration-300 ${isInfoOpen && !isFullWidth ? 'is-open opacity-100' : 'is-closed pointer-events-none border-transparent opacity-0'}`}>
+                            <div className="media-viewer-info-panel__inner flex h-full flex-col">
                                 <div className="viewer-surface-header flex items-start gap-3 border-b p-4 pr-14">
                                     <div className="min-w-0 flex-1">
                                         <h2 className="break-words text-base font-black leading-snug text-white drop-shadow-md">{media.file_name}</h2>
@@ -248,17 +338,50 @@ export function MediaModal({ media, mediaList = [], onClose, onNext, onPrev, onS
                             <span className="w-2 h-2 rounded-full bg-pink-500 shadow-[0_0_10px_rgba(236,72,153,0.8)]"></span>
                             Related Media
                         </h3>
+                        <button
+                            type="button"
+                            onClick={() => setShowHiddenRelated(value => !value)}
+                            className={`flex items-center gap-2 rounded-[var(--ui-radius-global)] border px-3 py-1.5 text-[10px] font-black uppercase tracking-wider transition-colors ${showHiddenRelated ? 'border-pink-400/50 bg-pink-500/15 text-pink-200' : 'border-white/10 bg-white/[0.04] text-slate-400 hover:border-white/20 hover:text-slate-200'}`}
+                            aria-pressed={showHiddenRelated}
+                            title="Show hidden related media"
+                        >
+                            <span className={`relative h-4 w-7 flex-shrink-0 overflow-hidden rounded-[var(--ui-radius-global)] transition-colors ${showHiddenRelated ? 'bg-pink-500' : 'bg-slate-700'}`}>
+                                <span className={`absolute left-0.5 top-0.5 h-3 w-3 rounded-[var(--ui-radius-global)] bg-white transition-transform ${showHiddenRelated ? 'translate-x-3' : 'translate-x-0'}`} />
+                            </span>
+                            Show hidden
+                        </button>
                     </div>
                     <div className="flex-1 overflow-x-auto overflow-y-hidden p-4 flex gap-4 scrollbar-thin scrollbar-thumb-slate-700">
                         {loadingRelated ? (
                             <div className="flex-1 flex items-center justify-center text-slate-500"><div className="w-6 h-6 border-2 border-slate-600 border-t-pink-500 rounded-full animate-spin"></div></div>
-                        ) : relatedMedia.length > 0 ? (
-                            relatedMedia.map(m => (
+                        ) : displayedRelatedMedia.length > 0 ? (
+                            displayedRelatedMedia.map(m => (
                                 <div
                                     key={m.id}
                                     onClick={() => {
-                                        const canonical = mediaList.find(item => item.id === m.id) || m;
-                                        onSelect?.(canonical);
+                                        const inCurrentScope = mediaList.find(item => item.id === m.id);
+                                        const canonical = inCurrentScope || normalizeRelatedItem(m);
+                                        setRelatedOrigin({
+                                            forMediaId: m.id,
+                                            item: normalizeRelatedItem({ ...media, match_score: m.match_score }),
+                                        });
+
+                                        // A Related click must not discard an existing Character/filter scope.
+                                        // If the destination already belongs to the current scope, preserve it so
+                                        // Next/Prev continue walking that same scoped list.
+                                        if (inCurrentScope) {
+                                            onSelect?.(canonical, mediaList);
+                                            return;
+                                        }
+
+                                        // For a Related item outside the current scope, create an explicit Related
+                                        // scope rather than falling back to the global Gallery list.
+                                        const scopeMap = new Map();
+                                        [media, ...displayedRelatedMedia].forEach(item => {
+                                            const scoped = mediaList.find(candidate => candidate.id === item.id) || normalizeRelatedItem(item);
+                                            scopeMap.set(scoped.id, scoped);
+                                        });
+                                        onSelect?.(canonical, [...scopeMap.values()]);
                                     }}
                                     className="viewer-card-surface group relative h-full aspect-video flex-shrink-0 cursor-pointer overflow-hidden rounded-xl border transition-colors hover:border-pink-500/50"
                                 >
@@ -280,7 +403,7 @@ export function MediaModal({ media, mediaList = [], onClose, onNext, onPrev, onS
                 </div>
 
             </motion.div>
-        </div>
+        </motion.div>
     );
 }
 

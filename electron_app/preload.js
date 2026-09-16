@@ -1,7 +1,17 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('electronAPI', {
-  // Add any needed API here
   versions: process.versions,
-  closeWindow: () => ipcRenderer.send('window:close'),
+  windowControls: {
+    minimize: () => ipcRenderer.invoke('window:minimize'),
+    toggleMaximize: () => ipcRenderer.invoke('window:toggle-maximize'),
+    isMaximized: () => ipcRenderer.invoke('window:is-maximized'),
+    close: () => ipcRenderer.invoke('window:close'),
+    onMaximizedChange: (callback) => {
+      const listener = (_event, value) => callback(Boolean(value));
+      ipcRenderer.on('window:maximized-state', listener);
+      return () => ipcRenderer.removeListener('window:maximized-state', listener);
+    },
+  },
+  setAppIcon: (variant) => ipcRenderer.invoke('app:set-icon', variant),
 });

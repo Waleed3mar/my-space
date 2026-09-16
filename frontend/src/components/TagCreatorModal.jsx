@@ -82,7 +82,10 @@ export function TagCreatorModal({ isOpen, onClose, onCreated, mediaList = [] }) 
     if (!isOpen) return null;
 
     return (
-        <div className="fixed inset-0 z-[550] flex items-center justify-center bg-black/80 backdrop-blur-md p-4">
+        <div
+            className="fixed inset-0 z-[550] flex items-center justify-center bg-black/80 backdrop-blur-md p-4"
+            onMouseDown={(event) => event.target === event.currentTarget && !submitting && onClose?.()}
+        >
             <motion.div 
                 initial={{ opacity: 0, scale: 0.95 }}
                 animate={{ opacity: 1, scale: 1 }}

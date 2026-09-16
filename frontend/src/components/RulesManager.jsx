@@ -1,10 +1,12 @@
 
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
+import { API_BASE } from '../config';
+import { confirmActivity, notifyActivity } from '../lib/activityCenter';
 
-const API_BASE = "http://localhost:8000/api";
+const RULES_API = `${API_BASE}/api`;
 
-export default function RulesManager() {
+export default function RulesManager({ enableAnimations = true }) {
   const [schema, setSchema] = useState(null);
   const [rules, setRules] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -25,15 +27,17 @@ export default function RulesManager() {
   const fetchData = async () => {
     try {
       const [resSchema, resRules] = await Promise.all([
-        fetch(`${API_BASE}/rules/schema`),
-        fetch(`${API_BASE}/rules`)
+        fetch(`${RULES_API}/rules/schema`),
+        fetch(`${RULES_API}/rules`)
       ]);
+      if (!resSchema.ok || !resRules.ok) throw new Error('Failed to load automation data');
       const schemaData = await resSchema.json();
       const rulesData = await resRules.json();
       setSchema(schemaData);
       setRules(rulesData);
     } catch (err) {
       console.error(err);
+      notifyActivity({ level: 'error', source: 'Automation', title: 'Automation unavailable', message: err.message || 'Could not load rules.' });
     } finally {
       setIsLoading(false);
     }
@@ -42,14 +46,17 @@ export default function RulesManager() {
   const handleExecuteAll = async (targetScope) => {
       setExecutingScope(targetScope);
       try {
-          await fetch(`${API_BASE}/rules/execute_all`, {
+          const res = await fetch(`${RULES_API}/rules/execute_all`, {
               method: 'POST',
               headers: {'Content-Type': 'application/json'},
               body: JSON.stringify({ scope: targetScope })
           });
-          alert(`Execution started for ${targetScope} rules!`);
-      } catch {
-          alert('Failed to trigger execution');
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(data.detail || `Rule execution failed: HTTP ${res.status}`);
+          notifyActivity({ level: 'info', source: 'Automation', title: 'Automation queued', message: data.message || `${targetScope} rules added to the task queue.` });
+          window.dispatchEvent(new Event('my-space-task-queue-changed'));
+      } catch (error) {
+          notifyActivity({ level: 'error', source: 'Automation', title: 'Automation failed', message: error.message || 'Could not queue rule execution.' });
       } finally {
           setExecutingScope(null);
       }
@@ -76,7 +83,10 @@ export default function RulesManager() {
   };
 
   const handleSave = async () => {
-    if (!ruleName) return alert("Please enter a rule name");
+    if (!ruleName.trim()) {
+      notifyActivity({ level: 'warning', source: 'Automation', title: 'Rule name required', message: 'Enter a rule name before saving.' });
+      return;
+    }
     
     const payload = {
       name: ruleName,
@@ -87,7 +97,7 @@ export default function RulesManager() {
     };
 
     try {
-      const url = editingId ? `${API_BASE}/rules/${editingId}` : `${API_BASE}/rules`;
+      const url = editingId ? `${RULES_API}/rules/${editingId}` : `${RULES_API}/rules`;
       const method = editingId ? 'PUT' : 'POST';
       
       const res = await fetch(url, {
@@ -99,48 +109,141 @@ export default function RulesManager() {
       if (res.ok) {
         resetForm();
         fetchData();
+        notifyActivity({ level: 'success', source: 'Automation', title: editingId ? 'Rule updated' : 'Rule created', message: ruleName.trim() });
       } else {
-        alert("Failed to save rule");
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.detail || `Failed to save rule: HTTP ${res.status}`);
       }
-    } catch {
-      alert("Error saving rule");
+    } catch (error) {
+      notifyActivity({ level: 'error', source: 'Automation', title: 'Rule save failed', message: error.message || 'Could not save rule.' });
     }
   };
   
   const handleDuplicate = async (id) => {
-      await fetch(`${API_BASE}/rules/${id}/duplicate`, { method: 'POST' });
-      fetchData();
+      try {
+          const res = await fetch(`${RULES_API}/rules/${id}/duplicate`, { method: 'POST' });
+          if (!res.ok) throw new Error(`Duplicate failed: HTTP ${res.status}`);
+          await fetchData();
+          notifyActivity({ level: 'success', source: 'Automation', title: 'Rule duplicated', message: 'The copy was created inactive.' });
+      } catch (error) {
+          notifyActivity({ level: 'error', source: 'Automation', title: 'Duplicate failed', message: error.message || 'Could not duplicate rule.' });
+      }
   }
 
   const handleToggle = async (id) => {
-      await fetch(`${API_BASE}/rules/${id}/toggle`, { method: 'PATCH' });
-      fetchData();
+      try {
+          const res = await fetch(`${RULES_API}/rules/${id}/toggle`, { method: 'PATCH' });
+          if (!res.ok) throw new Error(`Toggle failed: HTTP ${res.status}`);
+          await fetchData();
+      } catch (error) {
+          notifyActivity({ level: 'error', source: 'Automation', title: 'Rule toggle failed', message: error.message || 'Could not change rule state.' });
+      }
   }
 
   const handleDelete = async (id) => {
-      if(!confirm("Are you sure?")) return;
-      await fetch(`${API_BASE}/rules/${id}`, { method: 'DELETE' });
-      fetchData();
+      const confirmed = await confirmActivity('This removes the rule definition. Existing media and files are not changed.', {
+          title: 'Delete automation rule?',
+          confirmLabel: 'Delete rule',
+          tone: 'danger',
+      });
+      if (!confirmed) return;
+      try {
+          const res = await fetch(`${RULES_API}/rules/${id}`, { method: 'DELETE' });
+          if (!res.ok) throw new Error(`Delete failed: HTTP ${res.status}`);
+          await fetchData();
+          notifyActivity({ level: 'success', source: 'Automation', title: 'Rule deleted', message: 'Automation rule removed.' });
+      } catch (error) {
+          notifyActivity({ level: 'error', source: 'Automation', title: 'Rule delete failed', message: error.message || 'Could not delete rule.' });
+      }
   };
 
   // --- Helpers ---
-  const addCondition = () => setConditions([...conditions, { field: "filename", operator: "contains", value: "" }]);
+  const conditionFieldsForScope = (targetScope = scope) => (
+      (schema?.conditions?.fields || []).filter(field => !field.scopes || field.scopes.includes(targetScope))
+  );
+  const conditionOperatorsForField = (fieldValue, targetScope = scope) => {
+      const field = conditionFieldsForScope(targetScope).find(entry => entry.value === fieldValue);
+      const allowed = field?.operators;
+      return (schema?.conditions?.operators || []).filter(op => !allowed || allowed.includes(op.value));
+  };
+  const actionTargetsForCategory = (categoryValue, targetScope = scope) => {
+      const category = (schema?.actions?.categories || []).find(entry => entry.value === categoryValue);
+      return (category?.targets || []).filter(target => !target.scopes || target.scopes.includes(targetScope));
+  };
+  const actionCategoriesForScope = (targetScope = scope) => (
+      (schema?.actions?.categories || []).filter(category => actionTargetsForCategory(category.value, targetScope).length > 0)
+  );
+  const normalizeActionForScope = (action, targetScope = scope) => {
+      const categories = actionCategoriesForScope(targetScope);
+      const category = categories.find(entry => entry.value === action.category) || categories[0];
+      if (!category) return null;
+      const targets = actionTargetsForCategory(category.value, targetScope);
+      const target = targets.find(entry => entry.value === action.target) || targets[0];
+      if (!target) return null;
+      const operation = target.operations.includes(action.operation) ? action.operation : target.operations[0];
+      return { ...action, category: category.value, target: target.value, operation };
+  };
+  const handleScopeChange = (nextScope) => {
+      setScope(nextScope);
+      setConditions(current => current.map(condition => {
+          const fields = conditionFieldsForScope(nextScope);
+          const field = fields.find(entry => entry.value === condition.field) || fields[0];
+          if (!field) return null;
+          const operators = conditionOperatorsForField(field.value, nextScope);
+          const operator = operators.find(entry => entry.value === condition.operator) || operators[0];
+          return operator ? { ...condition, field: field.value, operator: operator.value } : null;
+      }).filter(Boolean));
+      setActions(current => current.map(action => normalizeActionForScope(action, nextScope)).filter(Boolean));
+  };
+
+  const addCondition = () => {
+      const field = conditionFieldsForScope()[0];
+      if (!field) return;
+      const operator = conditionOperatorsForField(field.value)[0];
+      if (!operator) return;
+      setConditions([...conditions, { field: field.value, operator: operator.value, value: "" }]);
+  };
   const updateCondition = (i, k, v) => {
-      const n = [...conditions]; n[i][k] = v; setConditions(n);
+      const n = [...conditions];
+      n[i] = { ...n[i], [k]: v };
+      if (k === 'field') {
+          const allowed = conditionOperatorsForField(v);
+          if (!allowed.some(op => op.value === n[i].operator)) {
+              n[i].operator = allowed[0]?.value || '';
+          }
+      }
+      setConditions(n);
   };
   const removeCondition = (i) => {
        const n = [...conditions]; n.splice(i, 1); setConditions(n);
   };
 
-  const addAction = () => setActions([...actions, { category: "EDIT", target: "title", operation: "Set", parameter: "" }]);
+  const addAction = () => {
+      const category = actionCategoriesForScope()[0];
+      if (!category) return;
+      const target = actionTargetsForCategory(category.value)[0];
+      if (!target) return;
+      setActions([...actions, {
+          category: category.value,
+          target: target.value,
+          operation: target.operations[0],
+          parameter: "",
+      }]);
+  };
   const updateAction = (i, k, v) => {
-      const n = [...actions]; n[i][k] = v;
-      if (k === 'category') { // Smart defaults logic
-        const cat = schema.actions.categories.find(c => c.value === v);
-        if (cat?.targets.length) {
-            n[i].target = cat.targets[0].value;
-            if(cat.targets[0].operations.length) n[i].operation = cat.targets[0].operations[0];
-        }
+      const n = [...actions];
+      n[i] = { ...n[i], [k]: v };
+      if (k === 'category') {
+          const target = actionTargetsForCategory(v)[0];
+          if (target) {
+              n[i].target = target.value;
+              n[i].operation = target.operations[0];
+          }
+      } else if (k === 'target') {
+          const target = actionTargetsForCategory(n[i].category).find(entry => entry.value === v);
+          if (target && !target.operations.includes(n[i].operation)) {
+              n[i].operation = target.operations[0];
+          }
       }
       setActions(n);
   };
@@ -149,10 +252,10 @@ export default function RulesManager() {
   };
 
 
-  if (isLoading || !schema) return <div className="p-8 text-white">Loading Engine...</div>;
+  if (isLoading || !schema) return <div className="section-theme-surface automation-theme-surface p-8">Loading Engine...</div>;
 
   return (
-    <div className="p-6 text-slate-200 h-full overflow-y-auto pb-20">
+    <div className="section-theme-surface automation-theme-surface p-6 h-full overflow-y-auto pb-20">
       {/* Header */}
       <div className="flex justify-between items-center mb-8 bg-slate-800/50 p-4 rounded-xl border border-slate-700 backdrop-blur-sm sticky top-0 z-40">
         <div>
@@ -181,9 +284,10 @@ export default function RulesManager() {
       <AnimatePresence>
         {isCreating && (
           <motion.div 
-            initial={{ opacity: 0, y: -20 }}
+            initial={enableAnimations ? { opacity: 0, y: -20 } : false}
             animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -20 }}
+            exit={enableAnimations ? { opacity: 0, y: -20 } : undefined}
+            transition={{ duration: enableAnimations ? 0.18 : 0 }}
             className="bg-slate-800 p-6 rounded-xl border border-slate-600 mb-8 shadow-2xl relative"
           >
             <h2 className="text-lg font-bold text-white mb-4 border-b border-slate-700 pb-2">
@@ -205,12 +309,12 @@ export default function RulesManager() {
                 <label className="block text-xs font-bold text-slate-400 mb-1 uppercase tracking-wide">Scope</label>
                 <select 
                   value={scope}
-                  onChange={(e) => setScope(e.target.value)}
+                  onChange={(e) => handleScopeChange(e.target.value)}
                   className="w-full bg-slate-900 border border-slate-700 p-2.5 rounded text-white focus:border-blue-500 outline-none"
                 >
-                  <option value="Global">Global (All Media)</option>
-                  <option value="Mods">Mods</option>
-                  <option value="Knowledge">Knowledge Items</option>
+                  {(schema.scopes || []).map(scopeDef => (
+                    <option key={scopeDef.value} value={scopeDef.value}>{scopeDef.label}</option>
+                  ))}
                 </select>
               </div>
             </div>
@@ -232,13 +336,13 @@ export default function RulesManager() {
                         value={cond.field} onChange={(e) => updateCondition(i, 'field', e.target.value)}
                         className="bg-transparent border-none text-sm text-cyan-100 font-mono w-32 focus:ring-0"
                     >
-                        {schema.conditions.fields.map(f => <option key={f.value} value={f.value}>{f.label}</option>)}
+                        {conditionFieldsForScope().map(f => <option key={f.value} value={f.value}>{f.label}</option>)}
                     </select>
                     <select 
                         value={cond.operator} onChange={(e) => updateCondition(i, 'operator', e.target.value)}
                         className="bg-slate-800 rounded px-2 py-1 text-xs text-slate-300 border border-slate-700"
                     >
-                        {schema.conditions.operators.map(op => <option key={op.value} value={op.value}>{op.label}</option>)}
+                        {conditionOperatorsForField(cond.field).map(op => <option key={op.value} value={op.value}>{op.label}</option>)}
                     </select>
                     <input 
                         type="text" value={cond.value} onChange={(e) => updateCondition(i, 'value', e.target.value)}
@@ -264,8 +368,9 @@ export default function RulesManager() {
               </div>
               <div className="space-y-3">
                 {actions.map((act, i) => {
-                    const categoryDef = schema.actions.categories.find(c => c.value === act.category);
-                    const targetDef = categoryDef?.targets.find(t => t.value === act.target);
+                    const categoryDef = actionCategoriesForScope().find(c => c.value === act.category);
+                    const availableTargets = actionTargetsForCategory(act.category);
+                    const targetDef = availableTargets.find(t => t.value === act.target);
                     return (
                         <div key={i} className="bg-slate-900 p-3 rounded border border-slate-700 flex flex-col gap-3 relative hover:border-purple-500/30 transition">
                             <div className="flex gap-2 items-center">
@@ -274,7 +379,7 @@ export default function RulesManager() {
                                     value={act.category} onChange={(e) => updateAction(i, 'category', e.target.value)}
                                     className="bg-purple-900/20 text-purple-300 border border-purple-500/30 rounded text-xs font-bold px-2 py-1 uppercase"
                                 >
-                                    {schema.actions.categories.map(c => <option key={c.value} value={c.value}>{c.label}</option>)}
+                                    {actionCategoriesForScope().map(c => <option key={c.value} value={c.value}>{c.label}</option>)}
                                 </select>
                                 <span className="text-slate-600">to</span>
                                 {categoryDef && (
@@ -282,7 +387,7 @@ export default function RulesManager() {
                                         value={act.target} onChange={(e) => updateAction(i, 'target', e.target.value)}
                                         className="bg-slate-800 text-slate-200 border border-slate-700 rounded text-xs px-2 py-1"
                                     >
-                                        {categoryDef.targets.map(t => <option key={t.value} value={t.value}>{t.label}</option>)}
+                                        {availableTargets.map(t => <option key={t.value} value={t.value}>{t.label}</option>)}
                                     </select>
                                 )}
                                 <span className="text-slate-600">via</span>
@@ -334,7 +439,7 @@ export default function RulesManager() {
       <div className="grid md:grid-cols-2 xl:grid-cols-3 gap-4">
         {rules.map(rule => (
           <motion.div 
-            layout
+            layout={enableAnimations}
             key={rule.id} 
             className={`p-4 rounded-xl border flex flex-col justify-between group relative overflow-hidden transition-all ${rule.active ? 'bg-slate-800 border-slate-700' : 'bg-slate-900/50 border-slate-800 opacity-60'}`}
           >

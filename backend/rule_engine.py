@@ -52,6 +52,16 @@ def _check_condition(item: Dict[str, Any], condition: Dict[str, Any]) -> bool:
     field = condition.get("field")
     operator = condition.get("operator")
     value = condition.get("value")
+
+    field_def = next(
+        (entry for entry in RULE_SCHEMA["conditions"]["fields"] if entry["value"] == field),
+        None,
+    )
+    if not field_def:
+        return False
+    allowed_operators = field_def.get("operators") or []
+    if allowed_operators and operator not in allowed_operators:
+        return False
     
     item_val = item.get(field)
     
@@ -60,8 +70,21 @@ def _check_condition(item: Dict[str, Any], condition: Dict[str, Any]) -> bool:
         try:
             item_val = float(item_val) if item_val is not None else 0
             value = float(value)
-        except ValueError:
+        except (TypeError, ValueError):
             return False
+
+    if isinstance(item_val, (list, tuple, set)):
+        normalized_items = [str(entry).lower() for entry in item_val]
+        normalized_value = str(value).lower()
+        if operator == "equals":
+            return normalized_value in normalized_items
+        if operator == "contains":
+            return any(normalized_value in entry for entry in normalized_items)
+        if operator == "startswith":
+            return any(entry.startswith(normalized_value) for entry in normalized_items)
+        if operator == "endswith":
+            return any(entry.endswith(normalized_value) for entry in normalized_items)
+        return False
 
     # String normalization
     if isinstance(item_val, str):
@@ -166,6 +189,8 @@ def _execute_action(item: Dict[str, Any], action: Dict[str, Any]) -> Dict[str, A
             
             elif operation == "Copy":
                 target_dir = parameter
+                if not os.path.isabs(target_dir):
+                    target_dir = os.path.join(dir_name, target_dir)
                 if not os.path.exists(target_dir):
                     os.makedirs(target_dir)
                 
@@ -173,7 +198,10 @@ def _execute_action(item: Dict[str, Any], action: Dict[str, Any]) -> Dict[str, A
                 new_path = _get_safe_path(new_path)
 
                 try:
-                    shutil.copy2(file_path, new_path)
+                    if os.path.isdir(file_path):
+                        shutil.copytree(file_path, new_path)
+                    else:
+                        shutil.copy2(file_path, new_path)
                     # We typically don't update item path on copy, as the 'main' item stays put
                 except Exception as e:
                     logger.error(f"Copy failed: {e}")
@@ -194,7 +222,9 @@ def _execute_action(item: Dict[str, Any], action: Dict[str, Any]) -> Dict[str, A
             
             item["tags"] = current_tags
 
-    # --- LINK PROJECTS ---
+    # --- LEGACY LINK PROJECTS ---
+    # Kept only so an old on-disk rule can still be interpreted. New rules do
+    # not advertise this action because My Space has no persistent Project model.
     elif category == "LINK":
         if target == "project":
             if operation == "Assign":

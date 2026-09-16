@@ -5,3 +5,6 @@ opencv-python
 pillow
 yt-dlp
 websockets
+PyYAML
+requests
+lxml

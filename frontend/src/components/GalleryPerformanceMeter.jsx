@@ -9,6 +9,9 @@ const EMPTY_STATS = {
     jank25Pct: 0,
     jank33Pct: 0,
     renderedCards: 0,
+    thumbnailRequests: 0,
+    previewRequests: 0,
+    originalVideoRequests: 0,
 };
 
 const FILTER_LABELS = {
@@ -31,11 +34,32 @@ const writePerformanceLog = (record) => {
     }).catch(error => console.error('Gallery performance log failed', error));
 };
 
+const countMediaRequestsSince = (startTime) => {
+    const entries = performance.getEntriesByType('resource').filter(entry => entry.startTime >= startTime);
+    let thumbnailRequests = 0;
+    let previewRequests = 0;
+    let originalVideoRequests = 0;
+
+    for (const entry of entries) {
+        const url = entry.name || '';
+        if (/\/api\/thumbnail\/\d+/.test(url)) thumbnailRequests += 1;
+        else if (/\/api\/preview\/\d+/.test(url)) previewRequests += 1;
+        else if (/\/api\/media\/\d+\/video(?:[?#]|$)/.test(url)) originalVideoRequests += 1;
+    }
+
+    return { thumbnailRequests, previewRequests, originalVideoRequests };
+};
+
 export function GalleryPerformanceMeter({
     layoutMode,
     totalItems,
     filterType = 'all',
     animationsEnabled = true,
+    hoverQuality = 'webm',
+    columns = null,
+    gap = null,
+    zoom = null,
+    theme = 'unknown',
     recordingName,
     recordingRevision = 0,
 }) {
@@ -45,6 +69,7 @@ export function GalleryPerformanceMeter({
     const sessionRef = useRef(null);
     const lastScrollAtRef = useRef(0);
     const totalItemsRef = useRef(totalItems);
+    const resourceStartTimeRef = useRef(0);
 
     const filterLabel = FILTER_LABELS[filterType] || filterType || 'all';
     const fallbackSessionName = `${filterLabel}-${layoutMode}${animationsEnabled ? '' : '-animations-off'}`;
@@ -74,12 +99,13 @@ export function GalleryPerformanceMeter({
             startedAt: new Date().toISOString(),
         };
         sessionRef.current = session;
+        resourceStartTimeRef.current = performance.now();
         writePerformanceLog({
             session_id: session.id,
             session_name: session.name,
             event: 'session_start',
             timestamp: session.startedAt,
-            context: { filter_type: filterType, layout_mode: layoutMode, animations_enabled: animationsEnabled, total_items: totalItemsRef.current, recording_revision: recordingRevision },
+            context: { filter_type: filterType, layout_mode: layoutMode, animations_enabled: animationsEnabled, hover_quality: hoverQuality, total_items: totalItemsRef.current, recording_revision: recordingRevision, columns, gap, zoom, theme, viewport_width: window.innerWidth, viewport_height: window.innerHeight, device_pixel_ratio: window.devicePixelRatio },
         });
 
         return () => {
@@ -90,10 +116,10 @@ export function GalleryPerformanceMeter({
                 event: 'session_end',
                 timestamp: new Date().toISOString(),
                 metrics: statsRef.current,
-                context: { filter_type: filterType, layout_mode: layoutMode, animations_enabled: animationsEnabled, total_items: totalItemsRef.current, recording_revision: recordingRevision },
+                context: { filter_type: filterType, layout_mode: layoutMode, animations_enabled: animationsEnabled, hover_quality: hoverQuality, total_items: totalItemsRef.current, recording_revision: recordingRevision, columns, gap, zoom, theme, viewport_width: window.innerWidth, viewport_height: window.innerHeight, device_pixel_ratio: window.devicePixelRatio },
             });
         };
-    }, [enabled, sessionName, filterType, layoutMode, animationsEnabled, recordingRevision]);
+    }, [enabled, sessionName, filterType, layoutMode, animationsEnabled, hoverQuality, recordingRevision, columns, gap, zoom, theme]);
 
     useEffect(() => {
         if (!enabled) return undefined;
@@ -127,6 +153,7 @@ export function GalleryPerformanceMeter({
                 const p95Index = Math.min(sorted.length - 1, Math.ceil(sorted.length * 0.95) - 1);
                 const jank25 = frameTimes.filter(value => value > 25).length;
                 const jank33 = frameTimes.filter(value => value > 33.34).length;
+                const mediaRequests = countMediaRequestsSince(resourceStartTimeRef.current);
                 const nextStats = {
                     fps: 1000 / average,
                     avgFrameMs: average,
@@ -134,7 +161,8 @@ export function GalleryPerformanceMeter({
                     worstFrameMs: sorted[sorted.length - 1],
                     jank25Pct: (jank25 / frameTimes.length) * 100,
                     jank33Pct: (jank33 / frameTimes.length) * 100,
-                    renderedCards: document.querySelectorAll('[data-media-card]').length,
+                    renderedCards: document.querySelectorAll('[data-media-card], [data-media-list-row]').length,
+                    ...mediaRequests,
                 };
 
                 statsRef.current = nextStats;
@@ -148,7 +176,7 @@ export function GalleryPerformanceMeter({
                         event: 'sample',
                         timestamp: new Date().toISOString(),
                         metrics: { ...nextStats, scrolling: now - lastScrollAtRef.current < 750 },
-                        context: { filter_type: filterType, layout_mode: layoutMode, animations_enabled: animationsEnabled, total_items: totalItems },
+                        context: { filter_type: filterType, layout_mode: layoutMode, animations_enabled: animationsEnabled, hover_quality: hoverQuality, total_items: totalItems, columns, gap, zoom, theme, viewport_width: window.innerWidth, viewport_height: window.innerHeight, device_pixel_ratio: window.devicePixelRatio },
                     });
                     lastLog = now;
                 }
@@ -164,7 +192,7 @@ export function GalleryPerformanceMeter({
             window.removeEventListener('touchmove', markScroll);
             if (frameId !== null) window.cancelAnimationFrame(frameId);
         };
-    }, [enabled, sessionName, filterType, layoutMode, animationsEnabled, totalItems, recordingRevision]);
+    }, [enabled, sessionName, filterType, layoutMode, animationsEnabled, hoverQuality, totalItems, recordingRevision, columns, gap, zoom, theme]);
 
     if (!enabled) return null;
 
@@ -176,12 +204,14 @@ export function GalleryPerformanceMeter({
                 <span>{sessionName}</span>
                 <span className={fpsClass}>{stats.fps.toFixed(1)} FPS</span>
             </div>
-            <div>items: {totalItems} / DOM cards: {stats.renderedCards}</div>
+            <div>items: {totalItems} / DOM items: {stats.renderedCards}</div>
             <div>avg: {stats.avgFrameMs.toFixed(2)} ms</div>
             <div>p95: {stats.p95FrameMs.toFixed(2)} ms</div>
             <div>worst: {stats.worstFrameMs.toFixed(2)} ms</div>
             <div>jank &gt;25ms: {stats.jank25Pct.toFixed(1)}%</div>
             <div>jank &gt;33ms: {stats.jank33Pct.toFixed(1)}%</div>
+            <div className="mt-1 border-t border-white/10 pt-1">requests · thumb {stats.thumbnailRequests} · preview {stats.previewRequests}</div>
+            <div>original video: {stats.originalVideoRequests} · hover {hoverQuality}</div>
             <div className="mt-1 border-t border-white/10 pt-1 text-[9px] text-slate-500">logging · Ctrl+Alt+P to stop</div>
         </div>
     );

@@ -1,6 +1,7 @@
-import React from 'react';
-import { Virtuoso } from 'react-virtuoso';
+import React, { useMemo } from 'react';
 import { API_BASE } from '../config';
+import EntityListView from './EntityListView.jsx';
+import { getMediaPreviewSources, handleMediaPreviewError } from '../utils/mediaPreview';
 
 const formatBytes = (bytes) => {
     if (bytes === 0) return '0 Bytes';
@@ -18,117 +19,81 @@ const formatDate = (dateStr) => {
     }
 };
 
-const SortIcon = ({ active, ascending }) => {
-    if (!active) return <span className="opacity-0 group-hover:opacity-40 ml-1 transition-opacity">↕</span>;
-    return <span className="text-indigo-400 ml-1 font-bold">{ascending ? '↑' : '↓'}</span>;
+const buildMediaPlaceholder = (item) => {
+    const ext = (item.file_name?.split('.').pop() || item.file_type || 'MEDIA').toUpperCase();
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="120" height="90" viewBox="0 0 120 90"><rect width="120" height="90" fill="#0f172a"/><path d="M48 30 L76 45 L48 60 Z" fill="#4f46e5"/><text x="60" y="78" font-family="sans-serif" font-size="9" font-weight="bold" fill="#94a3b8" text-anchor="middle">${ext}</text></svg>`;
+    return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
 };
 
-export const DataGridView = ({ items, sortBy, sortOrder, onSort, renderItem }) => {
-    const handleSort = (field) => {
-        if (!onSort) return;
-        if (sortBy === field) {
-            onSort(field, sortOrder === 'asc' ? 'desc' : 'asc');
-        } else {
-            onSort(field, 'desc');
-        }
-    };
+export const DataGridView = ({
+    items,
+    sortBy,
+    sortOrder,
+    onSort,
+    selectedAssetIds,
+    onAssetClick,
+    onAssetMouseDown,
+    onAssetMouseEnter,
+    onAssetContextMenu,
+}) => {
+    const columns = useMemo(() => [
+        {
+            id: 'thumbnail', label: 'Thumb', width: 72, minWidth: 58, maxWidth: 140,
+            render: item => {
+                const previewSources = getMediaPreviewSources(item, API_BASE);
+                return (
+                    <img
+                        src={previewSources.primary || buildMediaPlaceholder(item)}
+                        data-fallback-src={previewSources.fallback || undefined}
+                        className="entity-list-thumbnail"
+                        alt=""
+                        loading="lazy"
+                        decoding="async"
+                        onError={(event) => handleMediaPreviewError(event, item, buildMediaPlaceholder)}
+                    />
+                );
+            },
+        },
+        { id: 'name', label: 'Name', width: 320, minWidth: 150, grow: true, sortKey: 'name', render: item => <strong className="entity-list-primary-text">{item.file_name}</strong> },
+        { id: 'dimensions', label: 'Dimensions', width: 130, minWidth: 96, align: 'center', render: item => (item.width && item.height) ? `${item.width}×${item.height}` : (item.resolution || 'N/A') },
+        { id: 'size', label: 'Size', width: 105, minWidth: 82, align: 'right', sortKey: 'size', render: item => formatBytes(item.size || 0) },
+        {
+            id: 'tags', label: 'Tags', width: 200, minWidth: 120, render: item => {
+                if (!item.tags) return '—';
+                try {
+                    const tags = Array.isArray(item.tags) ? item.tags : JSON.parse(item.tags || '[]');
+                    return tags.slice(0, 3).join(', ') || '—';
+                } catch {
+                    return String(item.tags || '—');
+                }
+            },
+        },
+        { id: 'path', label: 'Path', width: 260, minWidth: 150, sortKey: 'path', title: item => item.file_path, render: item => item.file_path || '—' },
+        { id: 'date', label: 'Date Added', width: 132, minWidth: 105, align: 'right', sortKey: 'date_added', render: item => formatDate(item.created_at) },
+        { id: 'type', label: 'Type', width: 96, minWidth: 72, defaultVisible: false, sortKey: 'type', render: item => item.file_type || item.type || '—' },
+        { id: 'extension', label: 'Extension', width: 96, minWidth: 72, defaultVisible: false, render: item => item.ext || item.extension || item.file_name?.split('.').pop()?.toUpperCase() || '—' },
+        { id: 'duration', label: 'Duration', width: 105, minWidth: 82, defaultVisible: false, align: 'right', render: item => item.duration ?? '—' },
+        { id: 'frameRate', label: 'Frame Rate', width: 112, minWidth: 90, defaultVisible: false, align: 'right', render: item => item.frame_rate ?? item.fps ?? '—' },
+        { id: 'album', label: 'Album', width: 150, minWidth: 100, defaultVisible: false, render: item => item.album || '—' },
+        { id: 'favorite', label: 'Favorite', width: 90, minWidth: 76, defaultVisible: false, align: 'center', render: item => item.favorite ? '★' : '—' },
+        { id: 'hidden', label: 'Hidden', width: 82, minWidth: 70, defaultVisible: false, align: 'center', render: item => item.hidden ? 'Yes' : 'No' },
+    ], []);
 
     return (
-        <div className="w-full h-full flex flex-col bg-slate-900/50 backdrop-blur-sm rounded-xl border border-white/5 overflow-hidden">
-            <div className="flex-1 w-full h-full overflow-x-auto hide-scrollbar flex flex-col relative">
-                {/* Header */}
-                <div className="flex bg-slate-800/80 border-b border-white/10 text-xs font-bold text-slate-300 uppercase tracking-wider select-none relative z-10 min-w-max">
-                    <div className="w-16 p-3 text-center border-r border-white/5">Thumb</div>
-                
-                <div className="flex-1 p-3 cursor-pointer hover:bg-white/5 group flex items-center border-r border-white/5" 
-                     onClick={() => handleSort('name')}>
-                    Name <SortIcon active={sortBy === 'name'} ascending={sortOrder === 'asc'} />
-                </div>
-                
-                <div className="w-32 p-3 cursor-pointer hover:bg-white/5 group flex items-center border-r border-white/5"
-                     onClick={() => handleSort('resolution')}>
-                    Dimensions <SortIcon active={sortBy === 'resolution'} ascending={sortOrder === 'asc'} />
-                </div>
-                
-                <div className="w-24 p-3 cursor-pointer hover:bg-white/5 group flex items-center border-r border-white/5"
-                     onClick={() => handleSort('size')}>
-                    Size <SortIcon active={sortBy === 'size'} ascending={sortOrder === 'asc'} />
-                </div>
-                
-                <div className="w-48 p-3 cursor-pointer hover:bg-white/5 group flex items-center border-r border-white/5"
-                     onClick={() => handleSort('tags')}>
-                    Tags <SortIcon active={sortBy === 'tags'} ascending={sortOrder === 'asc'} />
-                </div>
-
-                <div className="w-64 p-3 cursor-pointer hover:bg-white/5 group flex items-center border-r border-white/5"
-                     onClick={() => handleSort('path')}>
-                    Path <SortIcon active={sortBy === 'path'} ascending={sortOrder === 'asc'} />
-                </div>
-                
-                <div className="w-32 p-3 cursor-pointer hover:bg-white/5 group flex items-center"
-                     onClick={() => handleSort('date')}>
-                    Date Added <SortIcon active={sortBy === 'date'} ascending={sortOrder === 'asc'} />
-                </div>
-                </div>
-            
-                {/* Body */}
-                <div className="flex-1 min-h-0 relative min-w-max w-full">
-                    <Virtuoso
-                        className="h-full w-full"
-                        data={items}
-                        itemContent={(index, item) => (
-                            <div className="flex border-b border-white/5 hover:bg-white/5 transition-colors group bg-black/20 text-sm items-center h-16 pointer-events-auto relative min-w-max">
-                                 <div className="w-16 h-full p-2 border-r border-white/5 flex items-center justify-center relative z-10">
-                                 <img 
-                                    src={`${API_BASE}/api/thumbnail/${item.id}`} 
-                                    className="max-w-full max-h-full object-contain rounded"
-                                    alt="thumb" 
-                                    loading="lazy"
-                                    decoding="async"
-                                 />
-                             </div>
-                             
-                             <div className="flex-1 p-3 truncate border-r border-white/5 text-slate-200 font-medium relative z-10">
-                                 {item.file_name}
-                             </div>
-                             
-                             <div className="w-32 p-3 truncate border-r border-white/5 text-slate-400 font-mono text-xs text-center relative z-10">
-                                 {(item.width && item.height) ? `${item.width}x${item.height}` : (item.resolution || 'N/A')}
-                             </div>
-                             
-                             <div className="w-24 p-3 truncate border-r border-white/5 text-slate-400 text-right relative z-10">
-                                 {formatBytes(item.size || 0)}
-                             </div>
-                             
-                             <div className="w-48 p-3 truncate border-r border-white/5 text-indigo-300 text-xs relative z-10">
-                                 {item.tags ? (
-                                    <div className="flex flex-wrap gap-1">
-                                        {(() => {
-                                            try { 
-                                                const tg = Array.isArray(item.tags) ? item.tags : JSON.parse(item.tags || '[]'); 
-                                                return tg.slice(0, 3).map(t => <span key={t} className="bg-indigo-900/40 px-1.5 py-0.5 rounded border border-indigo-500/20">{t}</span>);
-                                            } catch { return String(item.tags || ''); }
-                                        })()}
-                                    </div>
-                                 ) : '-'}
-                             </div>
-
-                             <div className="w-64 p-3 truncate border-r border-white/5 text-slate-500 text-xs relative z-10" title={item.file_path}>
-                                 ...{item.file_path.slice(-30)}
-                             </div>
-                             
-                             <div className="w-32 p-3 truncate text-slate-400 text-xs text-right relative z-10">
-                                 {formatDate(item.created_at)}
-                             </div>
-                             
-                             <div className="absolute inset-0 z-20 opacity-0">
-                                  <div className="w-full h-full opacity-0">{renderItem(item)}</div>
-                             </div>
-                        </div>
-                    )}
-                />
-                </div>
-            </div>
-        </div>
+        <EntityListView
+            items={items}
+            columns={columns}
+            storageKey="media"
+            rowHeight={64}
+            sortBy={sortBy}
+            sortOrder={sortOrder}
+            onSort={onSort}
+            isRowSelected={item => selectedAssetIds?.has(item.id)}
+            onRowAuxClick={(event, item) => onAssetClick?.(event, item)}
+            onRowClick={(event, item) => onAssetClick?.(event, item)}
+            onRowMouseDown={(event, item) => onAssetMouseDown?.(event, item)}
+            onRowMouseEnter={(event, item) => onAssetMouseEnter?.(event, item)}
+            onRowContextMenu={(event, item) => onAssetContextMenu?.(event, item)}
+        />
     );
 };

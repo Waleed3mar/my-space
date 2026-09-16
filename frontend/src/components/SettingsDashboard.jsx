@@ -1,7 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useSettings } from '../context/SettingsContext';
 import { API_BASE } from '../config';
 import { MissingDimensionsModal } from './MissingDimensionsModal';
+import PluginsManager from './PluginsManager';
 
 const requireApiSuccess = async (response, fallbackMessage) => {
     const data = await response.json().catch(() => ({}));
@@ -11,45 +12,166 @@ const requireApiSuccess = async (response, fallbackMessage) => {
     return data;
 };
 
+const SETTINGS_NAV_GROUPS = [
+    {
+        label: 'Appearance',
+        items: [
+            { id: 'appearance_general', label: 'General' },
+            { id: 'appearance_layout', label: 'Layout & Cards' },
+            { id: 'appearance_motion', label: 'Motion & Brand' },
+        ],
+    },
+    {
+        label: 'Library',
+        items: [
+            { id: 'gallery', label: 'Gallery' },
+            { id: 'character_details', label: 'Character Details' },
+            { id: 'home_dashboard', label: 'Home' },
+            { id: 'sources_manager', label: 'Sources & Metadata' },
+        ],
+    },
+    {
+        label: 'System',
+        items: [
+            { id: 'tasks', label: 'Processing' },
+            { id: 'plugins', label: 'Plugins' },
+        ],
+    },
+    {
+        label: 'Advanced',
+        items: [
+            { id: 'advanced_css', label: 'Custom CSS' },
+            { id: 'data_integrity', label: 'Data Integrity' },
+        ],
+    },
+];
+
+const APPEARANCE_PAGE_META = {
+    appearance_general: {
+        eyebrow: 'Appearance',
+        title: 'General',
+        description: 'Theme, language, typography, and application identity.',
+    },
+    appearance_layout: {
+        eyebrow: 'Appearance',
+        title: 'Layout & Cards',
+        description: 'Shared corner language, entity surfaces, and card presentation.',
+    },
+    appearance_motion: {
+        eyebrow: 'Appearance',
+        title: 'Motion & Brand',
+        description: 'Navigation motion, opening transitions, and animated brand identity.',
+    },
+    advanced_css: {
+        eyebrow: 'Advanced',
+        title: 'Custom CSS',
+        description: 'Fine-grained visual overrides for advanced customization.',
+    },
+};
+
 const SettingsDashboard = () => {
     const { globalSettings, updateGlobalSettings, gallerySettings, updateGallerySettings, resetGalleryBarSizes } = useSettings();
-    const [activeTab, setActiveTab] = useState('display');
+    const [activeTab, setActiveTab] = useState('appearance_general');
     const [showMissingDimsModal, setShowMissingDimsModal] = useState(false);
     const [showRoundedAdvanced, setShowRoundedAdvanced] = useState(false);
     const roundedUI = globalSettings.roundedUI || { enabled: false, radius: 16, overrides: { activityBar: 'inherit', galleryToolbar: 'inherit' } };
+    const cardPresentation = globalSettings.cardPresentation || {
+        style: 'bordered',
+        hover: 'zoom',
+        radius: 16,
+        sections: {
+            gallery: { style: 'inherit', hover: 'inherit', radius: 'inherit' },
+            characters: { style: 'inherit', hover: 'inherit', radius: 'inherit' },
+        },
+    };
+
+    const updateCardPresentation = (updates) => updateGlobalSettings({
+        cardPresentation: {
+            ...cardPresentation,
+            ...updates,
+        },
+    });
+
+    const updateSectionCardPresentation = (section, updates) => updateGlobalSettings({
+        cardPresentation: {
+            ...cardPresentation,
+            sections: {
+                ...(cardPresentation.sections || {}),
+                [section]: {
+                    ...(cardPresentation.sections?.[section] || {}),
+                    ...updates,
+                },
+            },
+        },
+    });
     const [homeConfig, setHomeConfig] = useState({ 
         background: { type: 'particles', filePath: '' }, 
         sections: [],
         welcomeTitle: 'Welcome to Workspace',
         welcomeSubtitle: 'Immerse yourself in your infinite library'
     });
+    const [homeSaveError, setHomeSaveError] = useState('');
+    const homeSaveQueueRef = useRef(Promise.resolve());
+    const homeEtagRef = useRef(null);
+    const homeSaveConflictRef = useRef(false);
     
     // Management States
     const [scanLocations, setScanLocations] = useState([]);
     const [manageAlbums, setManageAlbums] = useState([]);
     const [manageTags, setManageTags] = useState([]);
+    const [visualDetailGroups, setVisualDetailGroups] = useState([]);
+    const [newVisualDetailGroup, setNewVisualDetailGroup] = useState('');
+    const [visualDetailGroupEdits, setVisualDetailGroupEdits] = useState({});
+    const [visualDetailGroupError, setVisualDetailGroupError] = useState('');
 
     const [isGenerating, setIsGenerating] = useState(false);
     
     // Remote Data for Selectors
     const [availableAlbums, setAvailableAlbums] = useState([]);
     const [availableTags, setAvailableTags] = useState([]);
+    const [availableBrandFonts, setAvailableBrandFonts] = useState([]);
 
     useEffect(() => {
         // Load Settings
-        fetch(`${API_BASE}/api/settings/home_config`).then(r => r.json()).then(data => { if(data.value) setHomeConfig(JSON.parse(data.value)); }).catch(()=>{});
+        fetch(`${API_BASE}/api/settings/home_config`)
+            .then(async (response) => {
+                const etag = response.headers.get('ETag');
+                const data = await requireApiSuccess(response, 'Failed to load Home settings');
+                if (!etag) throw new Error('Home settings version header is missing.');
+                homeEtagRef.current = etag;
+                homeSaveConflictRef.current = false;
+                setHomeSaveError('');
+                return data;
+            })
+            .then(data => {
+                if (!data.value) return;
+                const parsed = JSON.parse(data.value);
+                if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+                setHomeConfig(current => ({
+                    ...current,
+                    ...parsed,
+                    background: { ...current.background, ...(parsed.background || {}) },
+                    sections: Array.isArray(parsed.sections) ? parsed.sections : [],
+                }));
+            })
+            .catch((error) => {
+                console.error('Failed to load Home settings', error);
+                setHomeSaveError(error.message || 'Failed to load Home settings.');
+            });
         
         const loadManagementData = async () => {
              try {
-                 const [locsRes, albRes, tagsRes] = await Promise.all([
+                 const [locsRes, albRes, tagsRes, detailGroupsRes] = await Promise.all([
                      fetch(`${API_BASE}/api/manage/sources/scan_locations`),
                      fetch(`${API_BASE}/api/manage/sources/albums`),
-                     fetch(`${API_BASE}/api/manage/sources/tags`)
+                     fetch(`${API_BASE}/api/manage/sources/tags`),
+                     fetch(`${API_BASE}/api/character-visual-detail-groups`),
                  ]);
-                 const [locs, albs, tgs] = await Promise.all([locsRes.json(), albRes.json(), tagsRes.json()]);
+                 const [locs, albs, tgs, detailGroups] = await Promise.all([locsRes.json(), albRes.json(), tagsRes.json(), detailGroupsRes.json()]);
                  if(Array.isArray(locs)) setScanLocations(locs);
                  if(Array.isArray(albs)) setManageAlbums(albs);
                  if(Array.isArray(tgs)) setManageTags(tgs);
+                 if(Array.isArray(detailGroups)) setVisualDetailGroups(detailGroups);
              } catch(err) { console.error("Management fetch error", err); }
         };
         loadManagementData();
@@ -57,6 +179,7 @@ const SettingsDashboard = () => {
         // Load Albums and Tags for purely Frontend Dropdowns
         fetch(`${API_BASE}/api/media/albums`).then(r => r.json()).then(data => { if(data.albums) setAvailableAlbums(data.albums); }).catch(()=>{});
         fetch(`${API_BASE}/api/media/tags`).then(r => r.json()).then(data => { if(data.tags) setAvailableTags(data.tags); }).catch(()=>{});
+        fetch(`${API_BASE}/api/fonts`).then(r => r.json()).then(data => { if(Array.isArray(data.fonts)) setAvailableBrandFonts(data.fonts); }).catch(()=>{});
 
         // Check if Generating
         const checkGenerating = async () => {
@@ -84,78 +207,152 @@ const SettingsDashboard = () => {
         });
     };
 
-    const saveHomeConfig = async (newConfig) => {
+    const saveHomeConfig = (newConfig) => {
         setHomeConfig(newConfig);
-        try {
+        if (homeSaveConflictRef.current) return homeSaveQueueRef.current;
+        // Settings inputs can emit several updates in quick succession. Serialize
+        // writes so an older request cannot finish after a newer request and leave
+        // stale Home configuration persisted on disk.
+        homeSaveQueueRef.current = homeSaveQueueRef.current
+            .catch(() => {})
+            .then(async () => {
+            const etag = homeEtagRef.current;
+            if (!etag) throw new Error('Home version is unavailable. Reload Settings before saving.');
             const response = await fetch(`${API_BASE}/api/settings/home_config`, {
                 method: 'PUT',
-                headers: { 'Content-Type': 'application/json' },
+                headers: {
+                    'Content-Type': 'application/json',
+                    'If-Match': etag,
+                },
                 body: JSON.stringify({ value: JSON.stringify(newConfig) })
             });
+            if ([409, 412, 428].includes(response.status)) {
+                const data = await response.json().catch(() => ({}));
+                homeSaveConflictRef.current = true;
+                const message = data.detail || 'Home changed on another device. Reload Settings before saving.';
+                setHomeSaveError(message);
+                const error = new Error(message);
+                error.code = 'HOME_CONFIG_CONFLICT';
+                throw error;
+            }
             if (!response.ok) throw new Error(`Home settings save failed (${response.status})`);
-        } catch (error) {
+            homeEtagRef.current = response.headers.get('ETag') || etag;
+            setHomeSaveError('');
+        })
+        .catch((error) => {
+            if (error?.code !== 'HOME_CONFIG_CONFLICT') {
+                setHomeSaveError(error.message || 'Failed to persist Home settings.');
+            }
             console.error('Failed to persist Home settings', error);
+        });
+        return homeSaveQueueRef.current;
+    };
+
+    const refreshVisualDetailGroups = async () => {
+        const response = await fetch(`${API_BASE}/api/character-visual-detail-groups`);
+        const data = await requireApiSuccess(response, 'Failed to load visual-detail groups');
+        setVisualDetailGroups(Array.isArray(data) ? data : []);
+    };
+
+    const createVisualDetailGroup = async () => {
+        const name = newVisualDetailGroup.trim();
+        if (!name) return;
+        setVisualDetailGroupError('');
+        try {
+            await requireApiSuccess(await fetch(`${API_BASE}/api/character-visual-detail-groups`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ name }),
+            }), 'Failed to create group');
+            setNewVisualDetailGroup('');
+            await refreshVisualDetailGroups();
+        } catch (error) {
+            setVisualDetailGroupError(error.message);
+        }
+    };
+
+    const renameVisualDetailGroup = async (group) => {
+        const name = String(visualDetailGroupEdits[group.id] ?? group.name).trim();
+        if (!name || name === group.name) return;
+        setVisualDetailGroupError('');
+        try {
+            await requireApiSuccess(await fetch(`${API_BASE}/api/character-visual-detail-groups/${group.id}`, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ name }),
+            }), 'Failed to rename group');
+            setVisualDetailGroupEdits(current => {
+                const next = { ...current };
+                delete next[group.id];
+                return next;
+            });
+            await refreshVisualDetailGroups();
+        } catch (error) {
+            setVisualDetailGroupError(error.message);
+        }
+    };
+
+    const deleteVisualDetailGroup = async (group) => {
+        if (group.is_system) return;
+        setVisualDetailGroupError('');
+        try {
+            await requireApiSuccess(await fetch(`${API_BASE}/api/character-visual-detail-groups/${group.id}`, { method: 'DELETE' }), 'Failed to delete group');
+            await refreshVisualDetailGroups();
+        } catch (error) {
+            setVisualDetailGroupError(error.message);
         }
     };
 
     return (
-        <div className="flex flex-col md:flex-row h-full w-full bg-neutral-900/95 overflow-hidden text-slate-200">
-            {/* Sidebar */}
-            <div className="w-full md:w-64 border-b md:border-b-0 md:border-r border-white/10 bg-black/40 flex flex-col pt-4 md:pt-8 shrink-0">
-                <div className="px-4 md:px-6 mb-2 md:mb-6 shrink-0">
-                    <h2 className="text-lg md:text-xl font-bold tracking-widest text-white/90">SETTINGS</h2>
+        <div className="settings-shell flex h-full w-full overflow-hidden text-slate-200">
+            <aside className="settings-sidebar shrink-0">
+                <div className="settings-sidebar__header">
+                    <span className="settings-sidebar__kicker">Workspace</span>
+                    <h2>SETTINGS</h2>
+                    <p>Customize the interface, library behavior, processing, and advanced tools.</p>
                 </div>
-                <nav className="flex-1 px-2 md:px-4 space-x-2 md:space-x-0 md:space-y-2 overflow-x-auto md:overflow-y-auto hide-scrollbar flex flex-row md:flex-col pb-2 md:pb-0 scroll-smooth">
-                    <button 
-                        onClick={() => setActiveTab('display')}
-                        className={`shrink-0 md:w-full text-left px-4 py-2 md:py-3 rounded-xl transition-all font-medium text-sm md:text-base ${activeTab === 'display' ? 'bg-indigo-600/20 text-indigo-400 border border-indigo-500/30' : 'hover:bg-white/5 text-slate-400 border border-transparent'}`}
-                    >
-                        Display Settings
-                    </button>
-                    <button 
-                        onClick={() => setActiveTab('gallery')}
-                        className={`w-full text-left px-4 py-3 rounded-xl transition-all ${activeTab === 'gallery' ? 'bg-indigo-600/20 text-indigo-400 border border-indigo-500/30' : 'hover:bg-white/5 text-slate-400'}`}
-                    >
-                        Gallery Tab
-                    </button>
-                    <button 
-                        onClick={() => setActiveTab('home_dashboard')}
-                        className={`w-full text-left px-4 py-3 rounded-xl transition-all ${activeTab === 'home_dashboard' ? 'bg-indigo-600/20 text-indigo-400 border border-indigo-500/30' : 'hover:bg-white/5 text-slate-400'}`}
-                    >
-                        Welcome Home
-                    </button>
-                    <button 
-                        onClick={() => setActiveTab('sources_manager')}
-                        className={`w-full text-left px-4 py-3 rounded-xl transition-all ${activeTab === 'sources_manager' ? 'bg-indigo-600/20 text-indigo-400 border border-indigo-500/30' : 'hover:bg-white/5 text-slate-400'}`}
-                    >
-                        Sources Manager
-                    </button>
-                    <button 
-                        onClick={() => setActiveTab('tasks')}
-                        className={`w-full text-left px-4 py-3 rounded-xl transition-all flex items-center justify-between ${activeTab === 'tasks' ? 'bg-rose-600/20 text-rose-400 border border-rose-500/30' : 'hover:bg-white/5 text-slate-400'}`}
-                    >
-                        <span>Heavy Tasks</span>
-                        {isGenerating && <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse"></span>}
-                    </button>
-                    <button 
-                        onClick={() => setActiveTab('data_integrity')}
-                        className={`w-full text-left px-4 py-3 rounded-xl transition-all flex items-center justify-between mt-4 ${activeTab === 'data_integrity' ? 'bg-amber-600/20 text-amber-400 border border-amber-500/30' : 'hover:bg-amber-900/10 text-slate-400 hover:text-amber-400'}`}
-                    >
-                        <span>Data Integrity</span>
-                    </button>
+                <nav className="settings-sidebar__nav hide-scrollbar scroll-smooth" aria-label="Settings sections">
+                    {SETTINGS_NAV_GROUPS.map(group => (
+                        <section key={group.label} className="settings-nav-group">
+                            <div className="settings-nav-group__label">{group.label}</div>
+                            <div className="settings-nav-group__items">
+                                {group.items.map(item => {
+                                    const active = activeTab === item.id;
+                                    const busy = item.id === 'tasks' && isGenerating;
+                                    return (
+                                        <button
+                                            key={item.id}
+                                            type="button"
+                                            onClick={() => setActiveTab(item.id)}
+                                            className={`settings-nav-item ${active ? 'is-active' : ''}`}
+                                            aria-current={active ? 'page' : undefined}
+                                        >
+                                            <span className="settings-nav-item__marker" aria-hidden="true" />
+                                            <span>{item.label}</span>
+                                            {busy && <span className="settings-nav-item__busy" title="Processing is active" />}
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                        </section>
+                    ))}
                 </nav>
-            </div>
+            </aside>
 
             {/* Content Panel */}
-            <div className="flex-1 overflow-y-auto p-10">
-                <div className="max-w-4xl mx-auto space-y-12">
+            <div className="settings-content flex-1 overflow-y-auto">
+                <div className="settings-content__inner">
                     
-                    {activeTab === 'display' && (
-                        <div className="space-y-8 animate-fade-in">
-                            <h3 className="text-2xl font-semibold border-b border-white/10 pb-4">Global Display Settings</h3>
+                    {['appearance_general', 'appearance_layout', 'appearance_motion', 'advanced_css'].includes(activeTab) && (
+                        <div className="settings-page space-y-8 animate-fade-in">
+                            <header className="settings-page-header">
+                                <span>{APPEARANCE_PAGE_META[activeTab]?.eyebrow}</span>
+                                <h3>{APPEARANCE_PAGE_META[activeTab]?.title}</h3>
+                                <p>{APPEARANCE_PAGE_META[activeTab]?.description}</p>
+                            </header>
                             
                             <div className="space-y-6">
-                                <div className="bg-black/20 p-6 rounded-2xl border border-white/5 flex justify-between items-center">
+                                <div className={`settings-row flex justify-between items-center ${activeTab === 'appearance_general' ? '' : 'hidden'}`}>
                                     <div>
                                         <h4 className="font-medium text-lg">Language</h4>
                                         <p className="text-sm text-slate-400 mt-1">Select application interface language.</p>
@@ -170,7 +367,7 @@ const SettingsDashboard = () => {
                                     </select>
                                 </div>
 
-                                <div className="bg-black/20 p-6 rounded-2xl border border-white/5 flex justify-between items-center">
+                                <div className={`settings-row flex justify-between items-center ${activeTab === 'appearance_general' ? '' : 'hidden'}`}>
                                     <div>
                                         <h4 className="font-medium text-lg">Application Theme</h4>
                                         <p className="text-sm text-slate-400 mt-1">Choose your primary aesthetic.</p>
@@ -186,7 +383,39 @@ const SettingsDashboard = () => {
                                     </select>
                                 </div>
 
-                                <div className="appearance-setting-card p-6">
+                                <div className={`appearance-setting-card p-6 ${activeTab === 'appearance_general' ? '' : 'hidden'}`}>
+                                    <div className="flex flex-wrap items-start justify-between gap-6">
+                                        <div>
+                                            <h4 className="font-medium text-lg">Application Icon</h4>
+                                            <p className="text-sm mt-1 appearance-setting-muted">Choose the icon used by the desktop window and browser tab.</p>
+                                        </div>
+                                        <div className="grid grid-cols-2 gap-3">
+                                            {[
+                                                { id: 'transparent', label: 'Transparent', src: '/app-icons/transpIco.png' },
+                                                { id: 'black', label: 'Black plate', src: '/app-icons/blackicon.png' },
+                                            ].map(option => {
+                                                const active = (globalSettings.appIconVariant || 'transparent') === option.id;
+                                                return (
+                                                    <button
+                                                        key={option.id}
+                                                        type="button"
+                                                        onClick={() => updateGlobalSettings({ appIconVariant: option.id })}
+                                                        className={`appearance-icon-option ${active ? 'is-active' : ''}`}
+                                                        aria-pressed={active}
+                                                        title={option.label}
+                                                    >
+                                                        <span className={`appearance-icon-option__preview ${option.id === 'black' ? 'has-dark-plate' : ''}`}>
+                                                            <img src={option.src} alt="" />
+                                                        </span>
+                                                        <span>{option.label}</span>
+                                                    </button>
+                                                );
+                                            })}
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <div className={`appearance-setting-card p-6 ${activeTab === 'appearance_layout' ? '' : 'hidden'}`}>
                                     <div className="flex items-start justify-between gap-6">
                                         <div>
                                             <h4 className="font-medium text-lg">Rounded UI</h4>
@@ -253,17 +482,18 @@ const SettingsDashboard = () => {
                                                 <option value="off">Always square</option>
                                             </select>
                                             <div>
-                                                <strong>Gallery command bar</strong>
-                                                <p>Apply the same rounded policy to the floating Gallery controls.</p>
+                                                <strong>Section command bars</strong>
+                                                <p>Apply the same rounded policy to Gallery, Characters, and future shared section toolbars.</p>
                                             </div>
                                             <select
-                                                value={roundedUI.overrides?.galleryToolbar || 'inherit'}
+                                                value={roundedUI.overrides?.sectionToolbar || roundedUI.overrides?.galleryToolbar || 'inherit'}
                                                 onChange={(e) => updateGlobalSettings({
                                                     roundedUI: {
                                                         ...roundedUI,
                                                         overrides: {
                                                             ...(roundedUI.overrides || {}),
-                                                            galleryToolbar: e.target.value
+                                                            galleryToolbar: e.target.value,
+                                                            sectionToolbar: e.target.value
                                                         }
                                                     }
                                                 })}
@@ -277,7 +507,181 @@ const SettingsDashboard = () => {
                                     )}
                                 </div>
 
-                                <div className="bg-black/20 p-6 rounded-2xl border border-white/5 flex justify-between items-center">
+                                <div className={`appearance-setting-card p-6 ${activeTab === 'appearance_layout' ? '' : 'hidden'}`}>
+                                    <div className="flex items-start justify-between gap-6">
+                                        <div>
+                                            <h4 className="font-medium text-lg">Entity containers</h4>
+                                            <p className="text-sm mt-1 appearance-setting-muted">Control the shared list/table surface used by Media, Characters, Tags, Albums, and future entities.</p>
+                                        </div>
+                                        <button
+                                            type="button"
+                                            onClick={() => updateGlobalSettings({
+                                                entityContainers: {
+                                                    ...(globalSettings.entityContainers || {}),
+                                                    padded: !globalSettings.entityContainers?.padded,
+                                                }
+                                            })}
+                                            className={`settings-toggle ${globalSettings.entityContainers?.padded ? 'is-on' : ''}`}
+                                            aria-pressed={Boolean(globalSettings.entityContainers?.padded)}
+                                            title="Toggle inset entity containers"
+                                        >
+                                            <span />
+                                        </button>
+                                    </div>
+
+                                    <div className="mt-5 grid gap-4 md:grid-cols-[1fr_auto] md:items-end">
+                                        <label className="block">
+                                            <span className="appearance-setting-label">Container padding</span>
+                                            <div className="mt-2 flex items-center gap-3">
+                                                <input
+                                                    type="range"
+                                                    min="0"
+                                                    max="32"
+                                                    step="1"
+                                                    value={globalSettings.entityContainers?.padding ?? 12}
+                                                    onChange={(e) => updateGlobalSettings({
+                                                        entityContainers: {
+                                                            ...(globalSettings.entityContainers || {}),
+                                                            padding: Number(e.target.value),
+                                                        }
+                                                    })}
+                                                    className="appearance-range flex-1"
+                                                />
+                                                <span className="appearance-value-chip">{globalSettings.entityContainers?.padding ?? 12}px</span>
+                                            </div>
+                                        </label>
+                                        <span className="appearance-setting-muted text-xs max-w-52">Flush mode stays full-width and square. Inset mode adds padding and uses the shared corner radius.</span>
+                                    </div>
+                                </div>
+
+                                <div className={`appearance-setting-card p-6 space-y-5 ${activeTab === 'appearance_layout' ? '' : 'hidden'}`}>
+                                    <div>
+                                        <h4 className="font-medium text-lg">Card presentation</h4>
+                                        <p className="text-sm mt-1 appearance-setting-muted">Set the default card surface, hover motion, and roundness, then override individual sections when needed.</p>
+                                    </div>
+
+                                    <div className="appearance-animation-grid">
+                                        <label className="appearance-animation-control">
+                                            <span>Global card style</span>
+                                            <small>Used everywhere unless a section override is set.</small>
+                                            <select value={cardPresentation.style || 'bordered'} onChange={event => updateCardPresentation({ style: event.target.value })} className="appearance-select">
+                                                <option value="bordered">Bordered</option>
+                                                <option value="floating">Floating shadow</option>
+                                            </select>
+                                        </label>
+                                        <label className="appearance-animation-control">
+                                            <span>Global card hover</span>
+                                            <small>Shared interaction style for card surfaces.</small>
+                                            <select value={cardPresentation.hover || 'zoom'} onChange={event => updateCardPresentation({ hover: event.target.value })} className="appearance-select">
+                                                <option value="none">None</option>
+                                                <option value="zoom">Subtle zoom</option>
+                                                <option value="lift">Lift</option>
+                                                <option value="glow">Glow</option>
+                                            </select>
+                                        </label>
+                                        <label className="appearance-animation-control">
+                                            <span>Global card radius</span>
+                                            <small>Default roundness for every section that uses the global value.</small>
+                                            <div className="appearance-brand-speed-row">
+                                                <input
+                                                    type="range"
+                                                    min="0"
+                                                    max="64"
+                                                    step="1"
+                                                    value={Number(cardPresentation.radius ?? 16)}
+                                                    onChange={event => updateCardPresentation({ radius: Number(event.target.value) })}
+                                                    className="appearance-range"
+                                                />
+                                                <span className="appearance-value-chip">{Number(cardPresentation.radius ?? 16)}px</span>
+                                            </div>
+                                        </label>
+                                    </div>
+
+                                    <div className="flex items-center justify-between gap-4 text-xs appearance-setting-muted">
+                                        <span>Local section values take priority over the global card defaults.</span>
+                                        <button
+                                            type="button"
+                                            className="appearance-advanced-button"
+                                            onClick={() => updateCardPresentation({
+                                                sections: Object.fromEntries(
+                                                    Object.entries(cardPresentation.sections || {}).map(([section, settings]) => [
+                                                        section,
+                                                        { ...settings, radius: 'inherit' },
+                                                    ])
+                                                ),
+                                            })}
+                                        >
+                                            Use global radius everywhere
+                                        </button>
+                                    </div>
+
+                                    <div className="grid gap-3 md:grid-cols-2">
+                                        {[
+                                            ['gallery', 'Gallery'],
+                                            ['characters', 'Characters'],
+                                        ].map(([section, label]) => {
+                                            const sectionSettings = cardPresentation.sections?.[section] || {};
+                                            return (
+                                                <div key={section} className="rounded-xl border border-white/10 bg-black/20 p-4 space-y-3">
+                                                    <div className="font-semibold">{label}</div>
+                                                    <label className="block">
+                                                        <span className="appearance-setting-label">Style override</span>
+                                                        <select value={sectionSettings.style || 'inherit'} onChange={event => updateSectionCardPresentation(section, { style: event.target.value })} className="appearance-select mt-2 w-full">
+                                                            <option value="inherit">Inherit global</option>
+                                                            <option value="bordered">Bordered</option>
+                                                            <option value="floating">Floating shadow</option>
+                                                        </select>
+                                                    </label>
+                                                    <label className="block">
+                                                        <span className="appearance-setting-label">Hover override</span>
+                                                        <select value={sectionSettings.hover || 'inherit'} onChange={event => updateSectionCardPresentation(section, { hover: event.target.value })} className="appearance-select mt-2 w-full">
+                                                            <option value="inherit">Inherit global</option>
+                                                            <option value="none">None</option>
+                                                            <option value="zoom">Subtle zoom</option>
+                                                            <option value="lift">Lift</option>
+                                                            <option value="glow">Glow</option>
+                                                        </select>
+                                                    </label>
+                                                    <label className="block">
+                                                        <span className="appearance-setting-label">Radius override</span>
+                                                        <select
+                                                            value={sectionSettings.radius === undefined || sectionSettings.radius === null || sectionSettings.radius === 'inherit' ? 'inherit' : 'local'}
+                                                            onChange={event => updateSectionCardPresentation(section, {
+                                                                radius: event.target.value === 'inherit'
+                                                                    ? 'inherit'
+                                                                    : Number(cardPresentation.radius ?? 16),
+                                                            })}
+                                                            className="appearance-select mt-2 w-full"
+                                                        >
+                                                            <option value="inherit">Inherit global</option>
+                                                            <option value="local">Local override</option>
+                                                        </select>
+                                                        <div className="mt-2 flex items-center gap-3">
+                                                            <input
+                                                                type="range"
+                                                                min="0"
+                                                                max="64"
+                                                                step="1"
+                                                                value={sectionSettings.radius === undefined || sectionSettings.radius === null || sectionSettings.radius === 'inherit'
+                                                                    ? Number(cardPresentation.radius ?? 16)
+                                                                    : Number(sectionSettings.radius)}
+                                                                onChange={event => updateSectionCardPresentation(section, { radius: Number(event.target.value) })}
+                                                                className="appearance-range flex-1"
+                                                            />
+                                                            <span className="appearance-value-chip">
+                                                                {sectionSettings.radius === undefined || sectionSettings.radius === null || sectionSettings.radius === 'inherit'
+                                                                    ? `${Number(cardPresentation.radius ?? 16)}px G`
+                                                                    : `${Number(sectionSettings.radius)}px`}
+                                                            </span>
+                                                        </div>
+                                                    </label>
+                                                </div>
+                                            );
+                                        })}
+                                    </div>
+                                </div>
+
+                                <div className={`settings-row flex justify-between items-center ${activeTab === 'appearance_general' ? '' : 'hidden'}`}>
                                     <div>
                                         <h4 className="font-medium text-lg">UI Typography (Font)</h4>
                                         <p className="text-sm text-slate-400 mt-1">Change the main font family.</p>
@@ -287,7 +691,7 @@ const SettingsDashboard = () => {
                                     </select>
                                 </div>
                                 
-                                <div className="appearance-setting-card p-6 space-y-5">
+                                <div className={`appearance-setting-card p-6 space-y-5 ${activeTab === 'appearance_motion' ? '' : 'hidden'}`}>
                                     <div className="flex items-start justify-between gap-6">
                                         <div>
                                             <h4 className="font-medium text-lg">Animations</h4>
@@ -336,56 +740,106 @@ const SettingsDashboard = () => {
                                         </label>
 
                                         <label className="appearance-animation-control">
-                                            <span>Media viewer</span>
-                                            <small>Existing animation style used when opening media.</small>
+                                            <span>Open windows</span>
+                                            <small>Use one opening/closing motion for media, characters, and future detail pages.</small>
                                             <select
-                                                value={globalSettings.animationStyle || 'simple'}
-                                                onChange={(e) => updateGlobalSettings({ animationStyle: e.target.value })}
+                                                value={globalSettings.openSurfaceAnimation || 'morph'}
+                                                onChange={(e) => updateGlobalSettings({ openSurfaceAnimation: e.target.value })}
                                                 className="appearance-select"
                                                 disabled={!globalSettings.enableAnimations}
                                             >
-                                                <option value="fancy">Fancy (Spring & Bounce)</option>
-                                                <option value="simple">Simple (Zoom & Fade)</option>
-                                                <option value="none">None (Instant Open)</option>
+                                                <option value="morph">Card becomes window</option>
+                                                <option value="fade">Fade in / out</option>
                                             </select>
                                         </label>
 
-                                        <div className="appearance-animation-control appearance-animation-toggle-row">
-                                            <div>
-                                                <span>MY SPACE neon sweep</span>
-                                                <small>Move the shared section-color glow across the brand wordmark.</small>
+                                        <div className="appearance-animation-control appearance-animation-brand-control">
+                                            <div className="appearance-animation-brand-header">
+                                                <div>
+                                                    <span>Brand wordmark</span>
+                                                    <small>Customize the top-left title, font, color motion, and animation timing.</small>
+                                                </div>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => updateGlobalSettings({ brandNeonAnimation: !(globalSettings.brandNeonAnimation ?? true) })}
+                                                    className={`settings-toggle ${(globalSettings.brandNeonAnimation ?? true) ? 'is-on' : ''}`}
+                                                    aria-pressed={globalSettings.brandNeonAnimation ?? true}
+                                                    disabled={!globalSettings.enableAnimations}
+                                                    title="Toggle brand animation"
+                                                >
+                                                    <span />
+                                                </button>
                                             </div>
-                                            <button
-                                                type="button"
-                                                onClick={() => updateGlobalSettings({ brandNeonAnimation: !(globalSettings.brandNeonAnimation ?? true) })}
-                                                className={`settings-toggle ${(globalSettings.brandNeonAnimation ?? true) ? 'is-on' : ''}`}
-                                                aria-pressed={globalSettings.brandNeonAnimation ?? true}
-                                                disabled={!globalSettings.enableAnimations}
-                                                title="Toggle MY SPACE neon sweep"
-                                            >
-                                                <span />
-                                            </button>
+
+                                            <div className="appearance-animation-brand-grid">
+                                                <label>
+                                                    <span>Brand text</span>
+                                                    <input
+                                                        type="text"
+                                                        value={globalSettings.brandText ?? 'MY SPACE'}
+                                                        onChange={(e) => updateGlobalSettings({ brandText: e.target.value })}
+                                                        className="appearance-brand-input"
+                                                        placeholder="MY SPACE"
+                                                        dir="auto"
+                                                    />
+                                                </label>
+
+                                                <label>
+                                                    <span>Brand font</span>
+                                                    <select
+                                                        value={globalSettings.brandFontId || 'system'}
+                                                        onChange={(e) => updateGlobalSettings({ brandFontId: e.target.value })}
+                                                        className="appearance-select"
+                                                    >
+                                                        <option value="system">System default</option>
+                                                        {globalSettings.brandFontId && globalSettings.brandFontId !== 'system' && !availableBrandFonts.some(font => font.id === globalSettings.brandFontId) && (
+                                                            <option value={globalSettings.brandFontId}>Selected font (currently unavailable)</option>
+                                                        )}
+                                                        {availableBrandFonts.map(font => (
+                                                            <option key={font.id} value={font.id} title={font.source}>{font.name}</option>
+                                                        ))}
+                                                    </select>
+                                                </label>
+
+                                                <label>
+                                                    <span>Brand animation</span>
+                                                    <select
+                                                        value={globalSettings.brandAnimationMode || 'sweep'}
+                                                        onChange={(e) => updateGlobalSettings({ brandAnimationMode: e.target.value })}
+                                                        className="appearance-select"
+                                                        disabled={!globalSettings.enableAnimations || !(globalSettings.brandNeonAnimation ?? true)}
+                                                    >
+                                                        <option value="sweep">Color sweep</option>
+                                                        <option value="glow">Whole-word glow</option>
+                                                    </select>
+                                                </label>
+
+                                                <label>
+                                                    <span>Cycle duration</span>
+                                                    <small>Longer duration means slower color movement.</small>
+                                                    <div className="appearance-brand-speed-row">
+                                                        <input
+                                                            type="range"
+                                                            min="3"
+                                                            max="40"
+                                                            step="1"
+                                                            value={globalSettings.brandAnimationDuration || 14}
+                                                            onChange={(e) => updateGlobalSettings({ brandAnimationDuration: Number(e.target.value) })}
+                                                            className="appearance-range"
+                                                            disabled={!globalSettings.enableAnimations || !(globalSettings.brandNeonAnimation ?? true)}
+                                                        />
+                                                        <span className="appearance-value-chip">{globalSettings.brandAnimationDuration || 14}s</span>
+                                                    </div>
+                                                </label>
+                                            </div>
                                         </div>
                                     </div>
                                 </div>
 
-                                <div className="bg-black/20 p-6 rounded-2xl border border-white/5 flex justify-between items-center">
-                                    <div>
-                                        <h4 className="font-medium text-lg">Show Welcome Screen</h4>
-                                        <p className="text-sm text-slate-400 mt-1">If disabled, the app will instantly open the Gallery tab on launch.</p>
-                                    </div>
-                                    <button 
-                                        onClick={() => updateGlobalSettings({ showWelcomeScreen: !globalSettings.showWelcomeScreen })}
-                                        className={`w-14 h-8 rounded-full transition-colors relative ${globalSettings.showWelcomeScreen ? 'bg-indigo-600' : 'bg-slate-700'}`}
-                                    >
-                                        <span className={`absolute top-1 left-1 bg-white w-6 h-6 rounded-full transition-transform ${globalSettings.showWelcomeScreen ? 'translate-x-6' : 'translate-x-0'}`}></span>
-                                    </button>
-                                </div>
                             </div>
 
                             {/* ── Custom CSS ── */}
-                            <div className="space-y-4 mt-6">
-                                <h4 className="text-base font-semibold text-slate-300 border-b border-white/5 pb-2">⌨️ Custom CSS</h4>
+                            <div className={`space-y-4 mt-6 ${activeTab === 'advanced_css' ? '' : 'hidden'}`}>
                                 <div className="bg-black/30 p-5 rounded-2xl border border-white/5 space-y-4">
                                     <div className="flex items-center justify-between">
                                         <div>
@@ -419,7 +873,7 @@ const SettingsDashboard = () => {
                     )}
 
                     {activeTab === 'gallery' && (
-                        <div className="space-y-8 animate-fade-in">
+                        <div className="settings-page space-y-8 animate-fade-in">
                             <div className="flex justify-between items-end border-b border-white/10 pb-4">
                                 <h3 className="text-2xl font-semibold ">Gallery Settings</h3>
                                 <button onClick={resetGalleryBarSizes} className="text-sm text-red-400 hover:text-red-300 px-3 py-1 rounded bg-red-400/10">Reset Sizes</button>
@@ -476,20 +930,6 @@ const SettingsDashboard = () => {
                                                 <span className={`absolute top-1 left-1 bg-white w-4 h-4 rounded-full transition-transform ${gallerySettings.showBottomBar ? 'translate-x-6' : 'translate-x-0'}`}></span>
                                             </button>
                                         </div>
-                                    </div>
-                                </div>
-
-                                <div className="bg-black/20 p-6 rounded-2xl border border-white/5 flex justify-between items-center">
-                                    <div className="flex-1 max-w-sm">
-                                        <h4 className="font-medium text-lg">Media Border Radius</h4>
-                                        <p className="text-sm text-slate-400 mt-1">Control the roundness of the image corners.</p>
-                                    </div>
-                                    <div className="flex-1">
-                                        <div className="flex justify-between text-sm mb-2 text-slate-400">
-                                            <span>Radius (px)</span>
-                                            <span className="text-rose-400">{gallerySettings.mediaBorderRadius}px</span>
-                                        </div>
-                                        <input type="range" min="0" max="64" step="2" value={gallerySettings.mediaBorderRadius} onChange={e => updateGallerySettings({ mediaBorderRadius: Number(e.target.value) })} className="w-full h-1.5 bg-slate-700 rounded-lg appearance-none cursor-pointer accent-rose-500" />
                                     </div>
                                 </div>
 
@@ -551,9 +991,85 @@ const SettingsDashboard = () => {
                             </div>
                         </div>
                     )}
+
+                    {activeTab === 'character_details' && (
+                        <div className="settings-page space-y-6 animate-fade-in">
+                            <div className="border-b border-white/10 pb-4">
+                                <div className="text-[10px] font-black uppercase tracking-[0.18em] text-cyan-300/70">Characters</div>
+                                <h3 className="mt-1 text-2xl font-semibold">Visual Detail Groups</h3>
+                                <p className="mt-2 max-w-3xl text-sm text-slate-400">Organize cropped references into reusable groups. General is always available and becomes the fallback when another group is removed.</p>
+                            </div>
+
+                            <div className="settings-row space-y-4">
+                                <div className="flex flex-col gap-3 sm:flex-row">
+                                    <input
+                                        value={newVisualDetailGroup}
+                                        onChange={event => setNewVisualDetailGroup(event.target.value)}
+                                        onKeyDown={event => {
+                                            if (event.key === 'Enter') {
+                                                event.preventDefault();
+                                                createVisualDetailGroup();
+                                            }
+                                        }}
+                                        placeholder="New group name — Face, Hands, Tattoos…"
+                                        className="min-w-0 flex-1 rounded-[var(--ui-radius-md)] border border-[var(--ui-stroke)] bg-[var(--ui-surface-drawer)] px-3 py-2.5 text-sm outline-none focus:border-[var(--ui-accent)]"
+                                    />
+                                    <button type="button" onClick={createVisualDetailGroup} disabled={!newVisualDetailGroup.trim()} className="rounded-[var(--ui-radius-md)] border border-cyan-300/25 bg-cyan-400/15 px-4 py-2 text-sm font-black text-cyan-100 disabled:opacity-40">Add Group</button>
+                                </div>
+                                {visualDetailGroupError ? <div className="rounded-[var(--ui-radius-md)] border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">{visualDetailGroupError}</div> : null}
+                            </div>
+
+                            <div className="space-y-2">
+                                {visualDetailGroups.map(group => (
+                                    <div key={group.id} className="settings-row flex flex-col gap-3 sm:flex-row sm:items-center">
+                                        <div className="min-w-0 flex-1">
+                                            <div className="flex items-center gap-2">
+                                                <input
+                                                    value={visualDetailGroupEdits[group.id] ?? group.name}
+                                                    disabled={Boolean(group.is_system)}
+                                                    onChange={event => setVisualDetailGroupEdits(current => ({ ...current, [group.id]: event.target.value }))}
+                                                    className="w-full rounded-[var(--ui-radius-md)] border border-[var(--ui-stroke)] bg-[var(--ui-surface-drawer)] px-3 py-2 text-sm font-bold outline-none focus:border-[var(--ui-accent)] disabled:cursor-default disabled:opacity-80"
+                                                />
+                                                {group.is_system ? <span className="rounded-full border border-cyan-300/20 bg-cyan-400/10 px-2 py-1 text-[9px] font-black uppercase tracking-wider text-cyan-200">Default</span> : null}
+                                            </div>
+                                            <div className="mt-1 text-[11px] text-slate-500">{group.usage_count || 0} saved reference{Number(group.usage_count) === 1 ? '' : 's'}</div>
+                                        </div>
+                                        {!group.is_system ? (
+                                            <div className="flex items-center gap-2">
+                                                <button type="button" onClick={() => renameVisualDetailGroup(group)} disabled={!String(visualDetailGroupEdits[group.id] ?? group.name).trim() || String(visualDetailGroupEdits[group.id] ?? group.name).trim() === group.name} className="rounded-[var(--ui-radius-md)] border border-[var(--ui-hairline)] bg-[var(--ui-surface-soft)] px-3 py-2 text-xs font-bold text-[var(--ui-text-secondary)] disabled:opacity-35">Save</button>
+                                                <button type="button" onClick={() => deleteVisualDetailGroup(group)} className="rounded-[var(--ui-radius-md)] border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-xs font-bold text-rose-200 hover:bg-rose-500/15">Delete</button>
+                                            </div>
+                                        ) : null}
+                                    </div>
+                                ))}
+                            </div>
+                        </div>
+                    )}
+
                     {activeTab === 'home_dashboard' && (
-                        <div className="space-y-8 animate-fade-in">
+                        <div className="settings-page space-y-8 animate-fade-in">
                             <h3 className="text-2xl font-semibold border-b border-white/10 pb-4">Home Welcome Dashboard</h3>
+                            {homeSaveError ? (
+                                <div className="rounded-xl border border-red-400/30 bg-red-500/10 px-4 py-3 text-sm text-red-200">
+                                    {homeSaveError}
+                                </div>
+                            ) : null}
+
+                            <div className="settings-row flex justify-between items-center">
+                                <div>
+                                    <h4 className="font-medium text-lg">Show Welcome Screen</h4>
+                                    <p className="text-sm text-slate-400 mt-1">If disabled, the app opens the Gallery immediately on launch.</p>
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={() => updateGlobalSettings({ showWelcomeScreen: !globalSettings.showWelcomeScreen })}
+                                    className={`settings-toggle ${globalSettings.showWelcomeScreen ? 'is-on' : ''}`}
+                                    aria-pressed={Boolean(globalSettings.showWelcomeScreen)}
+                                    title="Toggle Home welcome screen"
+                                >
+                                    <span />
+                                </button>
+                            </div>
                             
                             {/* Welcome Text Config */}
                             <div className="bg-black/20 p-6 rounded-2xl border border-white/5 space-y-4">
@@ -600,18 +1116,42 @@ const SettingsDashboard = () => {
                                         </select>
                                     </div>
                                     
-                                    {['video', 'gif', 'album'].includes(homeConfig.background?.type) && (
+                                    {['video', 'gif'].includes(homeConfig.background?.type) && (
                                         <div>
                                             <label className="text-slate-400 text-sm mb-1 block">
-                                                {homeConfig.background?.type === 'album' ? "Absolute Folder Path" : "Absolute File Path"}
+                                                Absolute File Path
                                             </label>
                                             <input 
                                                 type="text" 
-                                                placeholder={`e.g. C:/Wallpapers${homeConfig.background?.type === 'album' ? '' : '/bg.mp4'}`}
+                                                placeholder="e.g. C:/Wallpapers/bg.mp4"
                                                 value={homeConfig.background?.filePath || ''}
                                                 onChange={(e) => saveHomeConfig({ ...homeConfig, background: { ...homeConfig.background, filePath: e.target.value } })}
                                                 className="w-full bg-neutral-900 border border-white/10 rounded-lg px-4 py-2 text-white"
                                             />
+                                        </div>
+                                    )}
+                                    {homeConfig.background?.type === 'album' && (
+                                        <div className="space-y-2">
+                                            <label className="text-slate-400 text-sm mb-1 block">My Space Album</label>
+                                            <select
+                                                value={homeConfig.background?.albumName || ''}
+                                                onChange={(e) => saveHomeConfig({
+                                                    ...homeConfig,
+                                                    background: { ...homeConfig.background, albumName: e.target.value }
+                                                })}
+                                                className="w-full bg-neutral-900 border border-white/10 rounded-lg px-4 py-2 text-white"
+                                            >
+                                                <option value="">Select an Album...</option>
+                                                {availableAlbums.map(alb => <option key={alb} value={alb}>{alb}</option>)}
+                                            </select>
+                                            {!homeConfig.background?.albumName && homeConfig.background?.filePath ? (
+                                                <p className="text-xs text-amber-300/70">
+                                                    Legacy folder slideshow remains active: {homeConfig.background.filePath}
+                                                </p>
+                                            ) : null}
+                                            {availableAlbums.length === 0 && !homeConfig.background?.filePath ? (
+                                                <p className="text-xs text-slate-500">Create an Album and add image media to it before using this background mode.</p>
+                                            ) : null}
                                         </div>
                                     )}
                                 </div>
@@ -840,7 +1380,7 @@ const SettingsDashboard = () => {
                     )}
 
                     {activeTab === 'sources_manager' && (
-                        <div className="space-y-12 animate-fade-in pb-12">
+                        <div className="settings-page space-y-12 animate-fade-in pb-12">
                             <div>
                                 <h3 className="text-3xl font-bold tracking-tight text-white mb-2">Sources Manager</h3>
                                 <p className="text-slate-400 text-sm">Govern all data pipelines including local directories, organizational albums, and metatags.</p>
@@ -1129,10 +1669,10 @@ const SettingsDashboard = () => {
                     )}
 
                     {activeTab === 'tasks' && (
-                        <div className="space-y-8 animate-fade-in">
+                        <div className="settings-page space-y-8 animate-fade-in">
                             <div className="border-b border-white/10 pb-4">
                                 <h3 className="text-2xl font-semibold mb-2">System Tasks</h3>
-                                <p className="text-slate-400">Run heavy generation tasks manually without blocking your fast Library Scans.</p>
+                                <p className="text-slate-400">Library scans queue missing thumbnail and preview warmup automatically. Use these controls to rebuild derivatives after changing generation settings.</p>
                             </div>
                             
                             <div className="space-y-6">
@@ -1208,12 +1748,12 @@ const SettingsDashboard = () => {
                                     </div>
                                 </div>
 
-                                {/* Image Thumbnail Generation Card */}
+                                {/* Media Thumbnail Generation Card */}
                                 <div className="bg-black/20 p-6 rounded-2xl border border-white/5 flex flex-col md:flex-row justify-between items-center gap-6">
                                     <div className="flex-1">
-                                        <h4 className="font-medium text-lg text-white mb-1">🖼 Generate Image Thumbnails</h4>
+                                        <h4 className="font-medium text-lg text-white mb-1">🖼 Generate Media Thumbnails</h4>
                                         <p className="text-sm text-slate-400 leading-relaxed">
-                                            Creates optimized WebP thumbnails for faster gallery rendering. Separated from scan for performance.
+                                            Creates optimized WebP thumbnails for images and videos outside the gallery request path.
                                         </p>
                                     </div>
                                     <button 
@@ -1280,8 +1820,10 @@ const SettingsDashboard = () => {
                         </div>
                     )}
 
+                    {activeTab === 'plugins' && <div className="settings-page animate-fade-in"><PluginsManager /></div>}
+
                     {activeTab === 'data_integrity' && (
-                        <div className="space-y-8 animate-fade-in">
+                        <div className="settings-page space-y-8 animate-fade-in">
                             <h3 className="text-2xl font-semibold border-b border-amber-500/20 pb-4 text-amber-500">Database Maintenance (Data Integrity)</h3>
                             
                             <div className="bg-amber-950/20 p-6 rounded-2xl border border-amber-500/20 space-y-6">

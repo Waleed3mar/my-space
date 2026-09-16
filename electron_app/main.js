@@ -1,15 +1,48 @@
 const { app, BrowserWindow, Menu, ipcMain } = require('electron');
 const path = require('path');
-const { spawn } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
+const http = require('http');
 
 // Keep a global reference of the window object, if you don't, the window will
 // be closed automatically when the JavaScript object is garbage collected.
 let mainWindow;
 let pythonProcess;
 
-ipcMain.on('window:close', (event) => {
-  const targetWindow = BrowserWindow.fromWebContents(event.sender);
-  if (targetWindow && !targetWindow.isDestroyed()) targetWindow.close();
+const BACKEND_HOST = '127.0.0.1';
+const BACKEND_PORT = 8000;
+const BACKEND_STATUS_PATH = '/api/status';
+
+const APP_ICON_PATHS = {
+  transparent: path.join(__dirname, 'assets', 'transpIco.png'),
+  black: path.join(__dirname, 'assets', 'blackicon.png'),
+};
+
+const getWindowFromEvent = (event) => BrowserWindow.fromWebContents(event.sender);
+
+ipcMain.handle('window:minimize', (event) => {
+  getWindowFromEvent(event)?.minimize();
+});
+
+ipcMain.handle('window:toggle-maximize', (event) => {
+  const target = getWindowFromEvent(event);
+  if (!target) return false;
+  if (target.isMaximized()) target.unmaximize();
+  else target.maximize();
+  return target.isMaximized();
+});
+
+ipcMain.handle('window:is-maximized', (event) => getWindowFromEvent(event)?.isMaximized() ?? false);
+
+ipcMain.handle('window:close', (event) => {
+  getWindowFromEvent(event)?.close();
+});
+
+ipcMain.handle('app:set-icon', (event, requestedVariant) => {
+  const target = getWindowFromEvent(event);
+  if (!target) return false;
+  const variant = requestedVariant === 'black' ? 'black' : 'transparent';
+  target.setIcon(APP_ICON_PATHS[variant]);
+  return true;
 });
 
 function createWindow() {
@@ -17,8 +50,12 @@ function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1200,
     height: 800,
+    title: 'My Space',
     frame: false,
-    backgroundColor: '#0a0a0a',
+    transparent: false,
+    backgroundColor: '#050505',
+    autoHideMenuBar: true,
+    icon: APP_ICON_PATHS.transparent,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       nodeIntegration: false,
@@ -34,8 +71,18 @@ function createWindow() {
   // Remove default window menu (File, Edit, View, Help)
   Menu.setApplicationMenu(null);
 
-  // Open the DevTools.
-  mainWindow.webContents.openDevTools();
+  // DevTools materially change renderer/compositor timings, so keep them opt-in.
+  // Set MY_SPACE_OPEN_DEVTOOLS=1 when debugging the desktop shell.
+  if (process.env.MY_SPACE_OPEN_DEVTOOLS === '1') {
+    mainWindow.webContents.openDevTools();
+  }
+
+  const publishMaximizedState = () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    mainWindow.webContents.send('window:maximized-state', mainWindow.isMaximized());
+  };
+  mainWindow.on('maximize', publishMaximizedState);
+  mainWindow.on('unmaximize', publishMaximizedState);
 
   mainWindow.on('closed', function () {
     mainWindow = null;
@@ -52,8 +99,16 @@ function startPythonBackend() {
   
   let pythonCmd = 'python';
   if (fs.existsSync(venvPython)) {
-      console.log('Using venv Python:', venvPython);
-      pythonCmd = venvPython;
+      const probe = spawnSync(venvPython, ['-c', 'import fastapi, uvicorn, yaml, lxml, requests'], {
+        cwd: backendPath,
+        stdio: 'ignore'
+      });
+      if (probe.status === 0) {
+        console.log('Using venv Python:', venvPython);
+        pythonCmd = venvPython;
+      } else {
+        console.warn('Backend venv is incomplete; falling back to global Python:', venvPython);
+      }
   } else {
       console.log('Using global Python');
   }
@@ -62,7 +117,12 @@ function startPythonBackend() {
 
   pythonProcess = spawn(pythonCmd, ['app.py'], {
     cwd: backendPath,
-    stdio: 'inherit'
+    stdio: 'inherit',
+    env: {
+      ...process.env,
+      MY_SPACE_NODE_EXECUTABLE: process.execPath,
+      MY_SPACE_NODE_IS_ELECTRON: '1'
+    }
   });
 
   pythonProcess.on('error', (err) => {
@@ -71,7 +131,65 @@ function startPythonBackend() {
   
   pythonProcess.on('close', (code) => {
       console.log(`Python process exited with code ${code}`);
+      pythonProcess = null;
   });
+}
+
+function isBackendReady(timeoutMs = 800) {
+  return new Promise((resolve) => {
+    const request = http.get({
+      host: BACKEND_HOST,
+      port: BACKEND_PORT,
+      path: BACKEND_STATUS_PATH,
+      timeout: timeoutMs,
+    }, (response) => {
+      let body = '';
+      response.setEncoding('utf8');
+      response.on('data', (chunk) => { body += chunk; });
+      response.on('end', () => {
+        if (response.statusCode !== 200) {
+          resolve(false);
+          return;
+        }
+        try {
+          const payload = JSON.parse(body);
+          resolve(payload?.status === 'alive' && payload?.message === 'Python Engine is Ready');
+        } catch {
+          resolve(false);
+        }
+      });
+    });
+
+    request.on('timeout', () => {
+      request.destroy();
+      resolve(false);
+    });
+    request.on('error', () => resolve(false));
+  });
+}
+
+async function waitForBackend(timeoutMs = 15000) {
+  const startedAt = Date.now();
+  while (Date.now() - startedAt < timeoutMs) {
+    if (await isBackendReady()) return true;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  return false;
+}
+
+async function ensurePythonBackend() {
+  if (await isBackendReady()) {
+    console.log('Using existing My Space backend on port 8000.');
+    return true;
+  }
+
+  if (process.env.MY_SPACE_SKIP_BACKEND === '1') {
+    console.log('Backend process management is disabled; waiting for external backend...');
+    return waitForBackend();
+  }
+
+  startPythonBackend();
+  return waitForBackend();
 }
 
 function killPythonBackend() {
@@ -82,9 +200,12 @@ function killPythonBackend() {
     }
 }
 
-app.on('ready', () => {
-    startPythonBackend();
-    createWindow();
+app.whenReady().then(async () => {
+  const backendReady = await ensurePythonBackend();
+  if (!backendReady) {
+    console.error('My Space backend did not become ready before the startup timeout.');
+  }
+  createWindow();
 });
 
 app.on('window-all-closed', function () {

@@ -55,14 +55,14 @@ Before starting Characters, the Gallery bulk-action flow and bottom status bar r
 
 ### Package 3B - Organization enhancements before Characters
 
-These agreed enhancements remain in the plan after the repair baseline and Activity Center infrastructure work:
+These agreed enhancements were completed after the repair baseline and Activity Center infrastructure work:
 
 1. Smart Collections / Smart Albums.
 2. Advanced Tag behavior.
 3. Bulk Metadata Editor.
 4. Typed Custom Fields.
 
-**Current state:** pending. Resume these in this order after any immediate Activity Center visual corrections are accepted, then proceed to Package 4.
+**Current state:** complete for the current package scope. Smart Collections are persisted dynamic filter definitions with separate saved-filter identity; Advanced Tags support aliases and validated single-parent hierarchy; the Gallery selection flow now exposes one bulk metadata editor backed by a single transactional API for Album, Rating, Favorite/Hidden state, Tag add/remove, and Custom Field set/remove; and new Custom Field values can carry `text`, `number`, `boolean`, `date`, or `url` types while legacy primitive JSON values remain readable. The centralized Data & Fields / Schema Studio remains a later Character/product enhancement rather than part of this package. Backend organization tests pass 19/19, frontend lint has no errors, and the production build passes after this pass.
 
 ## Package 4 - Characters
 
@@ -72,10 +72,18 @@ These agreed enhancements remain in the plan after the repair baseline and Activ
 - Aliases, descriptive data, and rating.
 - Character Custom Fields.
 - Statistics.
+- Search, sorting, status/gender filters, and Character Collections.
+- Quick Character View plus a separate Full Profile hub.
+- Full Profile sections for Overview, Media, Albums, Tags, Relations, Notes, and Activity.
+- Featured Media pins for up to six already-linked media assets.
+- Favorite, Hidden, and Archived Character states.
+- Metadata-provider/scraper entry points from Character creation and profile views.
 
 Characters remain a first-class domain entity, not merely an advanced Tag.
 
-**Next audit target:** the current Character-media add path still mirrors a Character name into a taxonomy Tag for legacy compatibility, while unlinking the Character does not remove that Tag. Package 4 should remove or safely migrate that coupling and keep user-created taxonomy independent.
+**Current state:** the relationship repair pass and the first Character development pass are complete. Character-media links now use `character_media` as the source of truth without mirroring Character names into taxonomy Tags. The existing card/exhibition-style Quick View is preserved, while a separate Full Profile provides the Character hub. Card image/video counters open the Character-scoped Gallery with the matching media-type filter; hidden media remains available inside that explicit Character scope even when it is hidden from the general Gallery. Featured Media, Notes, Relations, Activity, Character Collections, and Favorite/Hidden/Archived state now have persisted backend support and corresponding profile UI. Legacy Character-media links intentionally keep `linked_at` empty so Activity does not invent a historical link time during migration; new links record their real timestamp.
+
+**Later Character enhancements:** alternate list/card presentation modes beyond the preserved current design, Merge Characters, Smart Linking/automation, Character import/export, and the centralized Data & Fields / Schema Studio remain later development work rather than part of this pass.
 
 ## Package 5 - Tasks & Automation
 
@@ -89,6 +97,8 @@ Characters remain a first-class domain entity, not merely an advanced Tag.
 
 Reliability and safety are especially important here because failures can fan out into many filesystem operations.
 
+**Current state:** repair baseline complete for the current scope. Manual `Run All Rules` execution enters the shared Task Queue instead of bypassing it through FastAPI background tasks; retroactive media automation reports progress through the task WebSocket and persists file-path/name and Tag changes; `kill_current` cancels the actual asyncio runner as well as setting the cooperative kill flag; unsafe multi-task concurrency remains intentionally serial until progress/cancellation state is per active task; Tag-list conditions are case-insensitive and numeric condition failures are safe; and the Automation UI uses the dynamic LAN-aware API base plus Activity Center notifications/confirmation. The final audit also fixed automatic scan scope/Tag persistence, introduced scope-aware rule schema/editor filtering with backend validation, and repaired Mods automatic execution so rules operate on installed paths while keeping `installed_mods.install_path` synchronized and supporting folder Copy. Runtime smoke testing after a backend restart confirmed the scoped Global/Mods/Knowledge choices are served and rendered correctly. Later Automation enhancements remain deferred until the roadmap returns to feature expansion.
+
 ## Package 6 - Creative Tools & Import
 
 - Creative Suite.
@@ -98,6 +108,8 @@ Reliability and safety are especially important here because failures can fan ou
 - Importing generated images into the main library.
 - Browser Extension.
 - Sending/downloading media from external sources into My Space.
+
+**Current state:** repair baseline complete for the current scope. Perchance now uses the LAN-aware API base and imports generated media with normalized taxonomy relationships plus core file/dimension metadata; Video Eater registers normalized Tags, handles same-path re-downloads without duplicate-path failures, treats missing output as an error instead of a completed download, and correctly recognizes completed history rows in the UI; Creative Suite fetch paths reject malformed/error responses instead of allowing component-state crashes. Browser Extension bulk sync now waits for My Space persistence before marking images as processed, preserves failed/partial selections for retry, validates source-image responses, and routes background requests through its shared API constant. The repair gate passed 4 isolated Creative backend tests, extension syntax checks, frontend lint/build, fresh-backend endpoint checks, and live read-only Video Eater/Perchance smoke tests. End-to-end Chrome capture remains intentionally unperformed in this pass to avoid writing test assets into the user's live library.
 
 This package groups the workflows that bring new media and creative-session data into the library.
 
@@ -112,9 +124,11 @@ This package groups the workflows that bring new media and creative-session data
 - Custom CSS.
 - Global visual settings.
 
+**Current state:** repair baseline complete for the current scope. Home sections now respect Hidden/source-availability state, incomplete section rules no longer expose the whole library, rule-based sections derive stable titles/status text from their active rule, and Home configuration reads/writes are hardened against malformed responses and out-of-order rapid saves. Album Slideshow now uses the real My Space Album relationship while preserving legacy folder-slideshow configs; GIF/video fallback serving uses the file's real MIME type instead of treating unknown files as MP4. The visual settings surfaces for theme persistence, animations/brand motion, Custom CSS, and Home configuration were revalidated in the running UI. Verification passed Python compilation, frontend lint with 0 errors and only the pre-existing `PluginsManager.jsx` warning, a 500-module production build, an isolated fresh-backend smoke on port 8001, an `image/gif` HEAD check against an existing GIF, and live read-only Home/Settings UI smoke checks.
+
 This is where the richer Cyberpunk / Nightclub / visually dense personal-world direction can be explored after the underlying behavior is stable.
 
-**Current state:** one repair pass was completed early in commit `b4233bc` (`Repair home dashboard customization`). Keep that useful work, but do not treat it as changing the agreed package order; further package-level work waits until Packages 3-6 have been handled.
+An earlier repair pass was completed in commit `b4233bc` (`Repair home dashboard customization`). That work remains part of the current baseline and has now been followed by the package-level repair/verification pass above.
 
 ## Package 8 - Desktop & Special Systems
 
@@ -124,6 +138,14 @@ This is where the richer Cyberpunk / Nightclub / visually dense personal-world d
 - Mod installation, history, and rule integration.
 - Frontend/FastAPI desktop integration.
 - Revalidation and cleanup of legacy/unused areas such as the old root `Downloader.py` where appropriate.
+
+**Current state:** repair baseline complete for the current runtime scope. Mod Manager now uses the LAN-aware frontend API base, reads game choices from an explicit `/api/mods/config` contract, validates HTTP responses, keeps the existing Electron local-path install path, and adds a browser/LAN multipart-upload path. Both install paths validate game/source state before queueing and run through the shared task engine; synchronous extraction/install work runs off the event loop, failures propagate to task reporting, uploaded temporary archives are cleaned after the job, and installed-Mod automation still targets/persists the final installed path. `mod_engine.py` now resolves its rules file and relative game roots from the backend module directory instead of depending on process CWD.
+
+Electron startup now probes for an existing My Space backend, reuses it when present, waits for backend readiness before opening the application window, and only retains ownership of a backend process that Electron itself launched. The desktop/browser launchers no longer kill arbitrary processes that happen to own ports 8000/5173: they identify My Space services, reuse them where possible, and fail closed on foreign port conflicts. Vite remains LAN-visible through `vite.config.js` and now uses `strictPort` so the Electron shell cannot silently attach to an unexpected fallback dev port. The root `Downloader.py` was revalidated as an unreferenced legacy implementation; it remains reference material rather than being deleted during this repair pass.
+
+Verification passed Python compilation, 4 focused Desktop/Mods tests, the existing 9 Tasks/Automation tests, frontend lint with 0 errors and only the known `PluginsManager.jsx` hook warning, a successful 500-module production build, Electron main-process syntax checking, a non-destructive browser-launcher smoke against the already-running My Space services, a fresh backend smoke on port 8001 (`status`, Mod config/history, and pre-queue invalid-install rejection), module-relative rules loading from project-root CWD, and a live Mod Manager UI smoke showing the configured Skyrim target and empty history without crashing. The live port-8000 backend was then restarted onto the current code and `/api/mods/config` was verified there.
+
+Standalone distributable packaging is still a delivery concern rather than a repaired runtime defect: the current product runs as the Electron/Vite/FastAPI local application and does not yet contain a complete self-contained installer/bundled-Python release pipeline. That should be treated as a dedicated release-packaging task when a distributable build is required, instead of being implied by the development launcher.
 
 The Mod Manager should be reviewed as a product boundary: it may remain a core area or become a more isolated module inside My Space.
 

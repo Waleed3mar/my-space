@@ -1,6 +1,6 @@
 # My Space - Current State Handoff
 
-Updated: 2026-09-07
+Updated: 2026-09-14
 
 This file is the compact-safe handoff for the current My Space work. Read it together with `package-roadmap.md`, `visual-system.md`, `library-organization-architecture.md`, and `mobile-sync-architecture.md` before continuing package work.
 
@@ -32,8 +32,12 @@ Before this handoff update, the working tree contained only the user's pre-exist
 - Package 2 - Gallery & Media Viewer: core repair, viewer work, markers review, and Gallery performance work complete for the current baseline.
 - Package 3 - Library Organization & Management: repair baseline complete.
 - Cross-cutting Activity Center / Bulk Actions infrastructure: implemented and refined.
-- Package 3B - Organization enhancements: pending and intentionally before Package 4.
-- Package 4 - Characters: not started yet.
+- Package 3B - Organization enhancements: complete for the current scope, including Smart Collections, Advanced Tags, Bulk Metadata Editor, and backward-compatible Typed Custom Fields.
+- Package 4 - Characters: relationship repair and the first Character development pass are complete; later enhancement items remain intentionally deferred as recorded in `package-roadmap.md`.
+- Package 5 - Tasks & Automation: repair baseline complete for the current scope.
+- Package 6 - Creative Tools & Import: repair baseline complete for the current scope.
+- Package 7 - Home & Visual Experience: repair baseline complete for the current scope.
+- Package 8 - Desktop & Special Systems: repair baseline complete for the current runtime scope; standalone distributable packaging remains a separate release task.
 
 ## Latest completed work - Activity Center and Bulk Actions
 
@@ -96,20 +100,17 @@ After the latest Activity Center interaction/visual refinement:
 - Frontend `npm run build`: passed.
 - `git diff --check`: clean before commit `3e18196`.
 
-## Next planned work before Package 4
+## Current continuation checkpoint
 
-Package 3B remains active. The agreed order is:
+Package 3B is now closed for its agreed scope. Smart Collections and Advanced Tags were already implemented and verified; the remaining pass added one transactional `/api/media/bulk/metadata` flow for selected media plus typed Custom Field envelopes (`text`, `number`, `boolean`, `date`, and `url`) that preserve legacy primitive values. The Gallery exposes this through the existing Activity Center/select-mode visual language and the multi-selection context menu. Focused organization tests pass 19/19, frontend lint passes with only the pre-existing `PluginsManager.jsx` hook warning, and the production build passes with 493 transformed modules.
 
-1. Smart Collections / Smart Albums.
-2. Advanced Tag behavior.
-3. Bulk Metadata Editor.
-4. Typed Custom Fields.
+Package 4's known Character-to-taxonomy coupling was subsequently repaired and the first Character development pass is already complete. Package 5 - Tasks & Automation has completed its repair baseline, including the final scope-aware rule and installed-Mod-path audit described above. Package 6 - Creative Tools & Import has now completed its repair baseline as well. The pass made Perchance use the LAN-aware frontend API base, normalized Perchance/Video Eater tags into the current `tags` + `media_tags` taxonomy, records imported media size/dimensions/resolution/date metadata immediately, repaired Video Eater missing-output and same-path redownload handling, fixed completed/history matching in the Video Eater UI, hardened Creative Suite API response handling, and repaired Browser Extension bulk sync so failed uploads are not falsely marked as processed and partial failures remain selected for retry. Extension requests now consistently use the background API constant, and popup image imports reject failed source responses. Verification includes 4 isolated Creative backend tests against a temporary database/filesystem, extension syntax checks, frontend lint with 0 errors and only the pre-existing `PluginsManager.jsx` warning, a successful 500-module production build, fresh-backend read-only endpoint checks, and live Video Eater/Perchance UI smoke tests. A real Chrome capture was intentionally not performed because it would create user-library data.
 
-Immediate small Activity Center visual corrections discovered during user review may be handled first, but they do not replace or cancel Package 3B.
+Package 7 - Home & Visual Experience has now completed its repair baseline. Home sections exclude Hidden/unavailable assets, empty/incomplete rules stay empty instead of exposing the whole library, and rule-only sections get stable fallback titles/status copy. Home configuration loading validates response shape and rapid settings writes are serialized so stale requests cannot overwrite newer edits. Album Slideshow now consumes actual My Space Album membership while preserving legacy folder-path slideshow configs; generic file serving now reports real MIME types, fixing GIF background fallback outside the catalog. Theme persistence, Motion & Brand, Custom CSS, and Home settings were revalidated in the running UI. Verification passed backend Python compilation, frontend lint with 0 errors plus the known `PluginsManager.jsx` warning, a successful 500-module production build, an isolated backend smoke on port 8001 with `image/gif` verified against an existing GIF, and live read-only Home/Settings smoke checks. The user's current server on port 8000 was left running because direct process replacement was blocked by the execution environment; the code itself was verified through the isolated fresh process.
 
-After Package 3B is complete and verified, proceed to Package 4 - Characters.
+Package 8 - Desktop & Special Systems has completed its repair baseline for the current runtime scope. Mod Manager now uses `API_BASE`, has an explicit game-config API, supports both Electron local-path installs and browser/LAN upload installs, validates before queueing, runs installs through the shared task engine without blocking the event loop, surfaces failures, cleans uploaded temporary archives, and preserves the installed-path automation behavior. Mod rules/config resolution is no longer CWD-dependent. Electron now reuses a verified existing My Space backend or starts its own, waits for backend readiness before opening the window, and only owns the process it launched. `start.bat` / `start-server.bat` route through a non-destructive launcher that reuses My Space services and refuses foreign port conflicts instead of force-killing listeners; Vite is LAN-visible and strict on port 5173. The old root `Downloader.py` has no active code references and remains legacy reference material.
 
-The first known Package 4 defect is the legacy Character -> taxonomy Tag mirroring in the Character-media add path. Package 4 should remove or safely migrate this coupling while keeping user-created taxonomy independent.
+Verification for Package 8 includes Python compilation, 4 focused Desktop/Mods tests plus the existing 9 Tasks/Automation tests, frontend lint with 0 errors and only the known `PluginsManager.jsx` warning, a successful 500-module build, Electron syntax checking, launcher/runtime smoke, a fresh isolated backend smoke on port 8001, module-relative Mod rule loading from a different working directory, live backend restart onto the current code, and a live Mod Manager UI smoke. A self-contained installer/bundled-Python distribution pipeline is not present yet and is intentionally recorded as a separate release-packaging deliverable rather than being represented as completed.
 
 ## Long-term direction that remains active
 
