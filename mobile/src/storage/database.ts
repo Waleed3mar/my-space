@@ -68,6 +68,7 @@ export async function initializeDatabase() {
       replica_id TEXT PRIMARY KEY,
       asset_id TEXT NOT NULL,
       device_id TEXT NOT NULL,
+      source_id TEXT,
       uri TEXT NOT NULL,
       size_bytes INTEGER,
       fingerprint TEXT,
@@ -75,6 +76,25 @@ export async function initializeDatabase() {
       updated_at TEXT NOT NULL,
       UNIQUE(asset_id, device_id, uri),
       FOREIGN KEY(asset_id) REFERENCES media_assets(asset_id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS storage_sources (
+      source_id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      directory_uri TEXT NOT NULL UNIQUE,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL,
+      last_scanned_at TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS sync_remote_entities (
+      entity_type TEXT NOT NULL,
+      entity_id TEXT NOT NULL,
+      payload_json TEXT NOT NULL,
+      revision INTEGER,
+      deleted_at TEXT,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (entity_type, entity_id)
     );
 
     CREATE TABLE IF NOT EXISTS sync_changes (
@@ -106,6 +126,12 @@ export async function initializeDatabase() {
     CREATE INDEX IF NOT EXISTS idx_media_replicas_asset
       ON media_replicas(asset_id, availability);
   `);
+
+  const replicaColumns = await db.getAllAsync<{ name: string }>('PRAGMA table_info(media_replicas)');
+  if (!replicaColumns.some((column) => column.name === 'source_id')) {
+    await db.execAsync('ALTER TABLE media_replicas ADD COLUMN source_id TEXT;');
+  }
+  await db.execAsync('CREATE INDEX IF NOT EXISTS idx_media_replicas_source ON media_replicas(source_id, availability);');
   return db;
 }
 
@@ -153,4 +179,44 @@ export async function getPendingChangeCount() {
     'SELECT COUNT(*) AS count FROM sync_changes WHERE pushed_at IS NULL',
   );
   return Number(row?.count ?? 0);
+}
+
+export async function getPendingChanges(limit = 200) {
+  const db = await getDatabase();
+  const rows = await db.getAllAsync<{
+    change_id: string;
+    entity_type: string;
+    entity_id: string;
+    operation: SyncChange['operation'];
+    payload_json: string;
+    base_revision: number | null;
+    created_at: string;
+  }>(
+    `SELECT change_id, entity_type, entity_id, operation, payload_json, base_revision, created_at
+     FROM sync_changes
+     WHERE pushed_at IS NULL
+     ORDER BY sequence ASC
+     LIMIT ?`,
+    limit,
+  );
+  return rows.map<SyncChange>((row) => ({
+    changeId: row.change_id,
+    entityType: row.entity_type,
+    entityId: row.entity_id,
+    operation: row.operation,
+    payload: JSON.parse(row.payload_json || '{}') as Record<string, unknown>,
+    baseRevision: row.base_revision,
+    createdAt: row.created_at,
+  }));
+}
+
+export async function markChangesPushed(changeIds: string[]) {
+  if (!changeIds.length) return;
+  const db = await getDatabase();
+  const pushedAt = new Date().toISOString();
+  await db.withTransactionAsync(async () => {
+    for (const changeId of changeIds) {
+      await db.runAsync('UPDATE sync_changes SET pushed_at = ? WHERE change_id = ?', pushedAt, changeId);
+    }
+  });
 }
