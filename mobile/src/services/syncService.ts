@@ -10,6 +10,7 @@ import type {
   RemoteSyncChange,
   SyncOverview,
   SyncPeer,
+  SyncTransport,
 } from '../domain/sync';
 import {
   getDatabase,
@@ -23,6 +24,8 @@ import {
 import { ensureLocalDevice } from './deviceService';
 
 const PEER_TOKEN_PREFIX = 'myspace.peer-token.';
+export const MY_SPACE_API_PORT = 18472;
+export const USB_SYNC_ENDPOINT = `http://127.0.0.1:${MY_SPACE_API_PORT}`;
 
 function normalizeEndpoint(endpoint: string) {
   return endpoint.trim().replace(/\/+$/, '');
@@ -34,19 +37,30 @@ async function getPeerToken(deviceId: string) {
   return token;
 }
 
-async function authenticatedFetch(peer: Pick<SyncPeer, 'deviceId' | 'endpoint'>, path: string, init?: RequestInit) {
+function endpointForPeer(peer: Pick<SyncPeer, 'endpoint' | 'wifiEndpoint' | 'transport'>) {
+  if (peer.transport === 'usb') return USB_SYNC_ENDPOINT;
+  return normalizeEndpoint(peer.wifiEndpoint || peer.endpoint);
+}
+
+async function authenticatedFetch(peer: Pick<SyncPeer, 'deviceId' | 'endpoint' | 'wifiEndpoint' | 'transport'>, path: string, init?: RequestInit) {
   const localDevice = await ensureLocalDevice();
   const token = await getPeerToken(peer.deviceId);
   const headers = new Headers(init?.headers);
   headers.set('X-MySpace-Peer-Id', localDevice.deviceId);
   headers.set('X-MySpace-Peer-Token', token);
-  return fetch(`${normalizeEndpoint(peer.endpoint)}${path}`, { ...init, headers });
+  return fetch(`${endpointForPeer(peer)}${path}`, { ...init, headers });
 }
 
-export async function pairWithDesktop(endpoint: string, pairingCode: string): Promise<PairingResult> {
+export async function pairWithDesktop(
+  endpoint: string,
+  pairingCode: string,
+  transport: SyncTransport = 'wifi',
+): Promise<PairingResult> {
   const localDevice = await ensureLocalDevice();
-  const normalizedEndpoint = normalizeEndpoint(endpoint);
-  const response = await fetch(`${normalizedEndpoint}/api/sync/pair`, {
+  const wifiEndpoint = endpoint.trim() ? normalizeEndpoint(endpoint) : null;
+  const effectiveEndpoint = transport === 'usb' ? USB_SYNC_ENDPOINT : wifiEndpoint;
+  if (!effectiveEndpoint) throw new Error('Enter the PC Wi-Fi endpoint first.');
+  const response = await fetch(`${effectiveEndpoint}/api/sync/pair`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ pairingCode, device: localDevice }),
@@ -64,11 +78,13 @@ export async function pairWithDesktop(endpoint: string, pairingCode: string): Pr
   const now = new Date().toISOString();
   await db.runAsync(
     `INSERT INTO sync_peers
-      (device_id, name, endpoint, device_type, platform, capabilities_json, protocol_version, paired_at, last_seen_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      (device_id, name, endpoint, wifi_endpoint, transport, device_type, platform, capabilities_json, protocol_version, paired_at, last_seen_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(device_id) DO UPDATE SET
        name = excluded.name,
        endpoint = excluded.endpoint,
+       wifi_endpoint = COALESCE(excluded.wifi_endpoint, sync_peers.wifi_endpoint),
+       transport = excluded.transport,
        device_type = excluded.device_type,
        platform = excluded.platform,
        capabilities_json = excluded.capabilities_json,
@@ -76,7 +92,9 @@ export async function pairWithDesktop(endpoint: string, pairingCode: string): Pr
        last_seen_at = excluded.last_seen_at`,
     result.localDevice.deviceId,
     result.localDevice.name,
-    normalizedEndpoint,
+    effectiveEndpoint,
+    wifiEndpoint,
+    transport,
     result.localDevice.deviceType,
     result.localDevice.platform,
     JSON.stringify(result.localDevice.capabilities),
@@ -88,7 +106,7 @@ export async function pairWithDesktop(endpoint: string, pairingCode: string): Pr
   return result;
 }
 
-export async function helloPeer(peer: { deviceId: string; endpoint: string }) {
+export async function helloPeer(peer: Pick<SyncPeer, 'deviceId' | 'endpoint' | 'wifiEndpoint' | 'transport'>) {
   const localDevice = await ensureLocalDevice();
   const response = await authenticatedFetch(peer, '/api/sync/hello', {
     method: 'POST',
@@ -114,6 +132,8 @@ export async function listSyncPeers(): Promise<SyncPeer[]> {
     device_id: string;
     name: string;
     endpoint: string;
+    wifi_endpoint: string | null;
+    transport: SyncTransport;
     device_type: SyncPeer['deviceType'];
     platform: SyncPeer['platform'];
     capabilities_json: string;
@@ -124,12 +144,47 @@ export async function listSyncPeers(): Promise<SyncPeer[]> {
     deviceId: row.device_id,
     name: row.name,
     endpoint: row.endpoint,
+    wifiEndpoint: row.wifi_endpoint,
+    transport: row.transport === 'usb' ? 'usb' : 'wifi',
     deviceType: row.device_type,
     platform: row.platform,
     capabilities: JSON.parse(row.capabilities_json || '[]') as string[],
     protocolVersion: row.protocol_version,
     lastSeenAt: row.last_seen_at,
   }));
+}
+
+export async function setPeerTransport(
+  deviceId: string,
+  transport: SyncTransport,
+  wifiEndpoint?: string,
+) {
+  const db = await getDatabase();
+  const row = await db.getFirstAsync<{ endpoint: string; wifi_endpoint: string | null; transport: string }>(
+    'SELECT endpoint, wifi_endpoint, transport FROM sync_peers WHERE device_id = ?',
+    deviceId,
+  );
+  if (!row) throw new Error('Paired PC was not found.');
+
+  if (transport === 'usb') {
+    await db.runAsync(
+      "UPDATE sync_peers SET transport = 'usb', endpoint = ? WHERE device_id = ?",
+      USB_SYNC_ENDPOINT,
+      deviceId,
+    );
+    return;
+  }
+
+  const candidate = wifiEndpoint?.trim()
+    ? normalizeEndpoint(wifiEndpoint)
+    : row.wifi_endpoint || (row.transport === 'wifi' ? normalizeEndpoint(row.endpoint) : null);
+  if (!candidate) throw new Error('Enter the PC Wi-Fi endpoint before switching to Wi-Fi.');
+  await db.runAsync(
+    "UPDATE sync_peers SET transport = 'wifi', endpoint = ?, wifi_endpoint = ? WHERE device_id = ?",
+    candidate,
+    candidate,
+    deviceId,
+  );
 }
 
 async function applyDesktopLibrary(peer: SyncPeer, manifest: DesktopLibraryManifest) {
@@ -346,7 +401,7 @@ export async function downloadRemoteMedia(media: GalleryMedia, localDeviceId: st
   const destination = `${directory}${media.assetId.slice(0, 12)}-${safeFileName(media.displayName)}`;
   const localDevice = await ensureLocalDevice();
   const result = await FileSystem.downloadAsync(
-    `${normalizeEndpoint(peer.endpoint)}/api/sync/media/${encodeURIComponent(media.assetId)}/file`,
+    `${endpointForPeer(peer)}/api/sync/media/${encodeURIComponent(media.assetId)}/file`,
     destination,
     {
       headers: {

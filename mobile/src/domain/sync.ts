@@ -10,6 +10,7 @@ export type DeviceCapability =
   | 'background_sync';
 
 export type DeviceKind = 'desktop' | 'tablet' | 'phone' | 'unknown';
+export type SyncTransport = 'wifi' | 'usb';
 
 export interface DeviceDescriptor {
   deviceId: string;
@@ -67,6 +68,8 @@ export interface SyncPeer {
   deviceId: string;
   name: string;
   endpoint: string;
+  wifiEndpoint: string | null;
+  transport: SyncTransport;
   deviceType: DeviceKind;
   platform: 'android' | 'windows';
   capabilities: string[];

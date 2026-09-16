@@ -5,8 +5,8 @@
   "main": "electron_app/main.js",
   "scripts": {
     "start": "concurrently \"npm run start:frontend\" \"npm run start:electron\"",
-    "start:frontend": "npm run dev --prefix frontend",
-    "start:electron": "wait-on tcp:5173 && electron .",
+    "start:frontend": "npm run dev --prefix frontend -- --port 18473",
+    "start:electron": "wait-on tcp:18473 && electron .",
     "install:all": "npm install && cd frontend && npm install && cd ..",
     "python:install": "pip install -r backend/requirements.txt",
     "start:backend": "powershell -NoProfile -ExecutionPolicy Bypass -File backend/start_backend.ps1",

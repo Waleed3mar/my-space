@@ -9,7 +9,7 @@ let mainWindow;
 let pythonProcess;
 
 const BACKEND_HOST = '127.0.0.1';
-const BACKEND_PORT = 8000;
+const BACKEND_PORT = 18472;
 const BACKEND_STATUS_PATH = '/api/status';
 
 const APP_ICON_PATHS = {
@@ -65,7 +65,7 @@ function createWindow() {
 
   // Load the React app.
   // In dev, we load localhost. In prod, we'd load the file.
-  const startUrl = process.env.ELECTRON_START_URL || 'http://localhost:5173';
+  const startUrl = process.env.ELECTRON_START_URL || 'http://localhost:18473';
   mainWindow.loadURL(startUrl);
 
   // Remove default window menu (File, Edit, View, Help)
@@ -179,7 +179,7 @@ async function waitForBackend(timeoutMs = 15000) {
 
 async function ensurePythonBackend() {
   if (await isBackendReady()) {
-    console.log('Using existing My Space backend on port 8000.');
+    console.log(`Using existing My Space backend on port ${BACKEND_PORT}.`);
     return true;
   }
 

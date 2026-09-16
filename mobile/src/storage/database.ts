@@ -38,6 +38,8 @@ export async function initializeDatabase() {
       device_id TEXT PRIMARY KEY,
       name TEXT NOT NULL,
       endpoint TEXT NOT NULL,
+      wifi_endpoint TEXT,
+      transport TEXT NOT NULL DEFAULT 'wifi',
       device_type TEXT NOT NULL,
       platform TEXT NOT NULL,
       capabilities_json TEXT NOT NULL,
@@ -126,6 +128,16 @@ export async function initializeDatabase() {
     CREATE INDEX IF NOT EXISTS idx_media_replicas_asset
       ON media_replicas(asset_id, availability);
   `);
+
+  const peerColumns = await db.getAllAsync<{ name: string }>('PRAGMA table_info(sync_peers)');
+  const peerColumnNames = new Set(peerColumns.map((column) => column.name));
+  if (!peerColumnNames.has('wifi_endpoint')) {
+    await db.execAsync('ALTER TABLE sync_peers ADD COLUMN wifi_endpoint TEXT;');
+  }
+  if (!peerColumnNames.has('transport')) {
+    await db.execAsync("ALTER TABLE sync_peers ADD COLUMN transport TEXT NOT NULL DEFAULT 'wifi';");
+  }
+  await db.execAsync("UPDATE sync_peers SET wifi_endpoint = endpoint WHERE wifi_endpoint IS NULL AND transport = 'wifi';");
 
   const replicaColumns = await db.getAllAsync<{ name: string }>('PRAGMA table_info(media_replicas)');
   if (!replicaColumns.some((column) => column.name === 'source_id')) {
