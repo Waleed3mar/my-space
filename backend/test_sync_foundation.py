@@ -157,6 +157,75 @@ class SyncFoundationTests(unittest.TestCase):
         denied = self.client.get(f"/api/sync/media/{asset_sync_id}/file")
         self.assertEqual(denied.status_code, 401)
 
+        conn = sync_api.get_db_connection()
+        try:
+            conn.executemany(
+                "INSERT INTO media_assets(id, file_path, file_type, file_name) VALUES (?, ?, 'image', ?)",
+                ((i, os.path.join(self.temp_dir.name, f'{i}.jpg'), f'{i}.jpg') for i in range(2, 10002)),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        first_page = self.client.get('/api/sync/library?limit=10000', headers=headers).json()
+        self.assertEqual(len(first_page['items']), 10000)
+        self.assertEqual(first_page['nextAfterId'], 10000)
+        last_page = self.client.get(
+            '/api/sync/library?limit=10000&afterId=10000', headers=headers,
+        ).json()
+        self.assertEqual(len(last_page['items']), 1)
+        self.assertEqual(last_page['items'][0]['metadata']['desktopLocalId'], '10001')
+        self.assertIsNone(last_page['nextAfterId'])
+        self.assertNotIn(last_page['items'][0]['assetId'], {item['assetId'] for item in first_page['items']})
+        empty_page = self.client.get('/api/sync/library?afterId=10001', headers=headers).json()
+        self.assertEqual(empty_page['items'], [])
+        self.assertIsNone(empty_page['nextAfterId'])
+
+    def test_desktop_controls_pairing_and_revokes_trusted_devices(self):
+        status = self.client.get("/api/sync/desktop-status")
+        self.assertEqual(status.status_code, 200)
+        self.assertTrue(status.json()["pairingEnabled"])
+        self.assertEqual(status.json()["apiPort"], 18472)
+
+        disabled = self.client.patch(
+            "/api/sync/desktop-settings",
+            json={"pairingEnabled": False},
+        )
+        self.assertEqual(disabled.status_code, 200)
+        self.assertFalse(disabled.json()["pairingEnabled"])
+
+        device = {
+            "deviceId": "tablet-desktop-controls",
+            "name": "Controlled Tablet",
+            "deviceType": "tablet",
+            "platform": "android",
+            "capabilities": ["local_media"],
+            "protocolVersion": sync_api.SYNC_PROTOCOL_VERSION,
+        }
+        pairing_code = self.client.get("/api/sync/pairing-info").json()["pairingCode"]
+        denied = self.client.post(
+            "/api/sync/pair",
+            json={"pairingCode": pairing_code, "device": device},
+        )
+        self.assertEqual(denied.status_code, 403)
+
+        self.client.patch("/api/sync/desktop-settings", json={"pairingEnabled": True})
+        refreshed = self.client.post("/api/sync/pairing-code/refresh")
+        self.assertEqual(refreshed.status_code, 200)
+        self.assertEqual(len(refreshed.json()["pairingCode"]), 6)
+
+        paired = self.client.post(
+            "/api/sync/pair",
+            json={"pairingCode": refreshed.json()["pairingCode"], "device": device},
+        )
+        self.assertEqual(paired.status_code, 200)
+        peers = self.client.get("/api/sync/desktop-status").json()["peers"]
+        self.assertEqual([peer["deviceId"] for peer in peers], [device["deviceId"]])
+
+        revoked = self.client.delete(f"/api/sync/peers/{device['deviceId']}")
+        self.assertEqual(revoked.status_code, 200)
+        self.assertEqual(self.client.get("/api/sync/desktop-status").json()["peers"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

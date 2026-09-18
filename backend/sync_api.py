@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 import secrets
+import socket
 import time
 import uuid
 from datetime import datetime, timezone
@@ -49,6 +50,10 @@ class IncomingChange(BaseModel):
 
 class PushChangesRequest(BaseModel):
     changes: List[IncomingChange] = Field(default_factory=list)
+
+
+class DesktopSyncSettings(BaseModel):
+    pairingEnabled: bool
 
 
 def _utc_now() -> str:
@@ -144,6 +149,13 @@ def ensure_sync_schema() -> None:
                 ON media_replicas(asset_sync_id, availability);
             """
         )
+        local_columns = {
+            row["name"] for row in conn.execute("PRAGMA table_info(sync_local_device)").fetchall()
+        }
+        if "pairing_enabled" not in local_columns:
+            conn.execute(
+                "ALTER TABLE sync_local_device ADD COLUMN pairing_enabled INTEGER NOT NULL DEFAULT 1"
+            )
         conn.commit()
     finally:
         conn.close()
@@ -256,6 +268,32 @@ def _wire_device(row: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _wire_peer(row: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        **_wire_device(row),
+        "pairedAt": row.get("paired_at"),
+        "lastSeenAt": row.get("last_seen_at"),
+    }
+
+
+def _require_local_request(request: Request) -> None:
+    host = request.client.host if request.client else ""
+    if host not in {"127.0.0.1", "::1", "localhost", "testclient"}:
+        raise HTTPException(status_code=403, detail="Desktop sync settings are only available on this PC")
+
+
+def _local_ipv4_addresses() -> List[str]:
+    addresses = set()
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, family=socket.AF_INET):
+            address = info[4][0]
+            if address and not address.startswith("127.") and not address.startswith("169.254."):
+                addresses.add(address)
+    except OSError:
+        pass
+    return sorted(addresses)
+
+
 def _require_peer(request: Request) -> Dict[str, Any]:
     peer_id = request.headers.get("X-MySpace-Peer-Id")
     token = request.headers.get("X-MySpace-Peer-Token")
@@ -275,9 +313,7 @@ def _require_peer(request: Request) -> Dict[str, Any]:
 
 @router.get("/pairing-info")
 def pairing_info(request: Request):
-    host = request.client.host if request.client else ""
-    if host not in {"127.0.0.1", "::1", "localhost", "testclient"}:
-        raise HTTPException(status_code=403, detail="Pairing code is only visible on the local desktop")
+    _require_local_request(request)
     local = ensure_local_device()
     return {
         "localDevice": _wire_device(local),
@@ -286,11 +322,85 @@ def pairing_info(request: Request):
     }
 
 
+@router.get("/desktop-status")
+def desktop_status(request: Request):
+    _require_local_request(request)
+    local = ensure_local_device()
+    conn = get_db_connection()
+    try:
+        peers = [dict(row) for row in conn.execute(
+            "SELECT * FROM sync_peers ORDER BY paired_at DESC"
+        ).fetchall()]
+    finally:
+        conn.close()
+    api_port = int(os.environ.get("MY_SPACE_API_PORT", "18472"))
+    return {
+        "localDevice": _wire_device(local),
+        "pairingEnabled": bool(local.get("pairing_enabled", 1)),
+        "pairingCode": local["pairing_code"],
+        "expiresAt": int(local["pairing_code_expires_at"]),
+        "apiPort": api_port,
+        "lanEndpoints": [f"http://{address}:{api_port}" for address in _local_ipv4_addresses()],
+        "peers": [_wire_peer(peer) for peer in peers],
+        "protocolVersion": SYNC_PROTOCOL_VERSION,
+    }
+
+
+@router.patch("/desktop-settings")
+def update_desktop_settings(payload: DesktopSyncSettings, request: Request):
+    _require_local_request(request)
+    ensure_local_device()
+    conn = get_db_connection()
+    try:
+        conn.execute(
+            "UPDATE sync_local_device SET pairing_enabled = ?, updated_at = ? WHERE singleton_id = 1",
+            (1 if payload.pairingEnabled else 0, _utc_now()),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return {"pairingEnabled": payload.pairingEnabled}
+
+
+@router.post("/pairing-code/refresh")
+def refresh_pairing_code(request: Request):
+    _require_local_request(request)
+    ensure_local_device()
+    code = _new_pairing_code()
+    expires_at = int(time.time()) + PAIRING_CODE_TTL_SECONDS
+    conn = get_db_connection()
+    try:
+        conn.execute(
+            "UPDATE sync_local_device SET pairing_code = ?, pairing_code_expires_at = ?, updated_at = ? WHERE singleton_id = 1",
+            (code, expires_at, _utc_now()),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return {"pairingCode": code, "expiresAt": expires_at}
+
+
+@router.delete("/peers/{device_id}")
+def revoke_peer(device_id: str, request: Request):
+    _require_local_request(request)
+    conn = get_db_connection()
+    try:
+        cursor = conn.execute("DELETE FROM sync_peers WHERE device_id = ?", (device_id,))
+        conn.commit()
+    finally:
+        conn.close()
+    if cursor.rowcount == 0:
+        raise HTTPException(status_code=404, detail="Paired device was not found")
+    return {"message": "Device access revoked", "deviceId": device_id}
+
+
 @router.post("/pair")
 def pair_device(payload: PairRequest):
     if payload.device.protocolVersion != SYNC_PROTOCOL_VERSION:
         raise HTTPException(status_code=409, detail="Sync protocol version mismatch")
     local = ensure_local_device()
+    if not bool(local.get("pairing_enabled", 1)):
+        raise HTTPException(status_code=403, detail="New device pairing is disabled on this PC")
     if int(local["pairing_code_expires_at"]) <= int(time.time()) or not secrets.compare_digest(
         local["pairing_code"], payload.pairingCode
     ):
@@ -354,19 +464,21 @@ def hello(payload: HelloRequest, request: Request):
 
 
 @router.get("/library")
-def library_manifest(request: Request, limit: int = 5000):
+def library_manifest(request: Request, limit: int = 5000, afterId: int = 0):
     _require_peer(request)
     bounded_limit = min(max(int(limit), 1), 10000)
     local_device = ensure_local_device()
     conn = get_db_connection()
     try:
         if not _table_exists(conn, "media_assets"):
-            return {"items": [], "device": _wire_device(local_device)}
+            return {"items": [], "device": _wire_device(local_device), "nextAfterId": None}
 
         rows = conn.execute(
-            "SELECT * FROM media_assets ORDER BY id ASC LIMIT ?",
-            (bounded_limit,),
+            "SELECT * FROM media_assets WHERE id > ? ORDER BY id ASC LIMIT ?",
+            (max(afterId, 0), bounded_limit + 1),
         ).fetchall()
+        has_more = len(rows) > bounded_limit
+        rows = rows[:bounded_limit]
         tag_lookup: Dict[str, List[str]] = {}
         if _table_exists(conn, "media_tags") and _table_exists(conn, "tags"):
             try:
@@ -433,7 +545,11 @@ def library_manifest(request: Request, limit: int = 5000):
                 }
             )
         conn.commit()
-        return {"items": items, "device": _wire_device(local_device)}
+        return {
+            "items": items,
+            "device": _wire_device(local_device),
+            "nextAfterId": int(rows[-1]["id"]) if has_more else None,
+        }
     finally:
         conn.close()
 

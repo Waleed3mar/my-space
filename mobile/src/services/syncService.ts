@@ -16,8 +16,8 @@ import {
   getDatabase,
   getMeta,
   getPendingChangeCount,
-  getPendingChanges,
-  markChangesPushed,
+  getPendingChangesForPeer,
+  markChangesPushedForPeer,
   queueSyncChange,
   setMeta,
 } from '../storage/database';
@@ -329,7 +329,7 @@ async function applyRemoteChange(change: RemoteSyncChange, localDeviceId: string
 }
 
 async function pushPendingChanges(peer: SyncPeer) {
-  const changes = await getPendingChanges(500);
+  const changes = await getPendingChangesForPeer(peer.deviceId, 500);
   if (!changes.length) return 0;
   const response = await authenticatedFetch(peer, '/api/sync/changes', {
     method: 'POST',
@@ -337,7 +337,7 @@ async function pushPendingChanges(peer: SyncPeer) {
     body: JSON.stringify({ changes }),
   });
   if (!response.ok) throw new Error(`Push failed (${response.status}): ${await response.text()}`);
-  await markChangesPushed(changes.map((change) => change.changeId));
+  await markChangesPushedForPeer(peer.deviceId, changes.map((change) => change.changeId));
   return changes.length;
 }
 
@@ -359,11 +359,28 @@ async function pullChanges(peer: SyncPeer) {
 }
 
 async function bootstrapDesktopLibrary(peer: SyncPeer) {
-  const response = await authenticatedFetch(peer, '/api/sync/library?limit=10000');
-  if (!response.ok) throw new Error(`Library sync failed (${response.status}): ${await response.text()}`);
-  const manifest = (await response.json()) as DesktopLibraryManifest;
-  await applyDesktopLibrary(peer, manifest);
-  return manifest.items.length;
+  const items: DesktopLibraryManifest['items'] = [];
+  let afterId = 0;
+  while (true) {
+    const response = await authenticatedFetch(peer, `/api/sync/library?limit=1000&afterId=${afterId}`);
+    if (!response.ok) throw new Error(`Library sync failed (${response.status}): ${await response.text()}`);
+    const manifest = (await response.json()) as DesktopLibraryManifest;
+    if (manifest.device.deviceId !== peer.deviceId || !Array.isArray(manifest.items)) {
+      throw new Error('Invalid library response from the paired PC.');
+    }
+    if (!Object.hasOwn(manifest, 'nextAfterId')) {
+      throw new Error('Update and restart My Space on the PC before syncing this library.');
+    }
+    items.push(...manifest.items);
+    if (manifest.nextAfterId == null) {
+      await applyDesktopLibrary(peer, { ...manifest, items });
+      return items.length;
+    }
+    if (!Number.isSafeInteger(manifest.nextAfterId) || manifest.nextAfterId <= afterId) {
+      throw new Error('Library pagination did not advance. Try syncing again.');
+    }
+    afterId = manifest.nextAfterId;
+  }
 }
 
 export async function syncWithPeer(peer: SyncPeer) {

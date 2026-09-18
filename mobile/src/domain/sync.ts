@@ -90,4 +90,5 @@ export interface DesktopLibraryItem extends MediaAsset {
 export interface DesktopLibraryManifest {
   items: DesktopLibraryItem[];
   device: DeviceDescriptor;
+  nextAfterId?: number | null;
 }

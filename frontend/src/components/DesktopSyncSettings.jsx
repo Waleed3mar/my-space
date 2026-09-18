@@ -1,0 +1,198 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { API_BASE } from '../config';
+import { confirmActivity, notifyActivity } from '../lib/activityCenter';
+
+const readApi = async (response, fallback) => {
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.detail || fallback || `Request failed (${response.status})`);
+    return data;
+};
+
+const formatSeen = (value) => {
+    if (!value) return 'Never connected';
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
+};
+
+export default function DesktopSyncSettings() {
+    const [status, setStatus] = useState(null);
+    const [transport, setTransport] = useState(null);
+    const [loading, setLoading] = useState(true);
+    const [busyAction, setBusyAction] = useState('');
+    const [error, setError] = useState('');
+
+    const loadStatus = useCallback(async () => {
+        setError('');
+        try {
+            await Promise.all([
+                fetch(`${API_BASE}/api/sync/desktop-status`)
+                    .then(response => readApi(response, 'Could not load desktop sync status.'))
+                    .then(setStatus),
+                (window.electronAPI?.sync?.getDesktopTransport?.() ?? Promise.resolve(null))
+                    .catch(() => null)
+                    .then(setTransport),
+            ]);
+        } catch (loadError) {
+            setError(loadError.message || 'Could not load desktop sync status.');
+        } finally {
+            setLoading(false);
+        }
+    }, []);
+
+    useEffect(() => {
+        loadStatus();
+        const timer = window.setInterval(loadStatus, 15000);
+        return () => window.clearInterval(timer);
+    }, [loadStatus]);
+
+    const endpoints = useMemo(() => {
+        const values = new Set(status?.lanEndpoints || []);
+        for (const address of transport?.lanAddresses || []) {
+            values.add(`http://${address}:${status?.apiPort || transport?.apiPort || 18472}`);
+        }
+        return [...values];
+    }, [status, transport]);
+
+    const copyText = async (value, label) => {
+        try {
+            await navigator.clipboard.writeText(value);
+            notifyActivity({ level: 'success', source: 'Sync', title: `${label} copied`, message: value });
+        } catch {
+            notifyActivity({ level: 'error', source: 'Sync', title: 'Copy failed', message: value });
+        }
+    };
+
+    const togglePairing = async () => {
+        if (!status) return;
+        setBusyAction('pairing');
+        try {
+            const result = await readApi(await fetch(`${API_BASE}/api/sync/desktop-settings`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ pairingEnabled: !status.pairingEnabled }),
+            }), 'Could not update pairing access.');
+            setStatus(current => ({ ...current, pairingEnabled: result.pairingEnabled }));
+        } catch (actionError) {
+            notifyActivity({ level: 'error', source: 'Sync', title: 'Pairing setting failed', message: actionError.message });
+        } finally {
+            setBusyAction('');
+        }
+    };
+
+    const refreshCode = async () => {
+        setBusyAction('code');
+        try {
+            const result = await readApi(await fetch(`${API_BASE}/api/sync/pairing-code/refresh`, { method: 'POST' }), 'Could not create a new pairing code.');
+            setStatus(current => ({ ...current, ...result }));
+        } catch (actionError) {
+            notifyActivity({ level: 'error', source: 'Sync', title: 'Pairing code failed', message: actionError.message });
+        } finally {
+            setBusyAction('');
+        }
+    };
+
+    const retryUsb = async () => {
+        if (!window.electronAPI?.sync?.retryUsbTunnel) return;
+        setBusyAction('usb');
+        try {
+            const result = await window.electronAPI.sync.retryUsbTunnel();
+            setTransport(current => ({ ...(current || {}), usbTunnelReady: Boolean(result?.ready) }));
+            notifyActivity({
+                level: result?.ready ? 'success' : 'warning',
+                source: 'Sync',
+                title: result?.ready ? 'USB sync is ready' : 'USB sync is unavailable',
+                message: result?.ready ? 'ADB reverse is active on tablet port 18472.' : 'Connect an Android device with USB debugging enabled, then retry.',
+            });
+        } catch (actionError) {
+            setTransport(current => ({ ...(current || {}), usbTunnelReady: false }));
+            notifyActivity({ level: 'error', source: 'Sync', title: 'USB sync is unavailable', message: actionError.message });
+        } finally {
+            setBusyAction('');
+        }
+    };
+
+    const revokePeer = async (peer) => {
+        const confirmed = await confirmActivity(`Remove sync access for ${peer.name}? The device can pair again later with a new code.`, {
+            title: 'Revoke paired device?',
+            confirmLabel: 'Revoke access',
+            tone: 'danger',
+        });
+        if (!confirmed) return;
+        try {
+            await readApi(await fetch(`${API_BASE}/api/sync/peers/${encodeURIComponent(peer.deviceId)}`, { method: 'DELETE' }), 'Could not revoke this device.');
+            setStatus(current => ({ ...current, peers: current.peers.filter(item => item.deviceId !== peer.deviceId) }));
+            notifyActivity({ level: 'success', source: 'Sync', title: 'Device access revoked', message: peer.name });
+        } catch (actionError) {
+            notifyActivity({ level: 'error', source: 'Sync', title: 'Device revoke failed', message: actionError.message });
+        }
+    };
+
+    if (loading) return <div className="settings-sync-loading" role="status">Loading desktop sync…</div>;
+
+    return (
+        <div className="settings-page settings-sync-page space-y-8 animate-fade-in">
+            <header className="settings-page-header">
+                <span>System</span>
+                <h3>Desktop Sync</h3>
+                <p>Pair trusted Android devices over USB or Wi-Fi, inspect the active endpoints, and control which devices can access this library.</p>
+            </header>
+
+            {error && <div className="settings-sync-alert is-error">{error}</div>}
+
+            <section className="settings-sync-grid">
+                <article className="settings-sync-card">
+                    <div className="settings-sync-card__head">
+                        <div><span className="settings-sync-kicker">PAIRING</span><h4>New devices</h4></div>
+                        <button type="button" className={`settings-sync-switch ${status?.pairingEnabled ? 'is-on' : ''}`} onClick={togglePairing} disabled={busyAction === 'pairing'} aria-pressed={Boolean(status?.pairingEnabled)}>
+                            <span />{status?.pairingEnabled ? 'Allowed' : 'Closed'}
+                        </button>
+                    </div>
+                    <p>Keep pairing open only while adding a device. Existing paired devices continue to sync when this is closed.</p>
+                    <div className="settings-sync-code-row">
+                        <button type="button" className="settings-sync-code" onClick={() => copyText(status?.pairingCode || '', 'Pairing code')} title="Copy pairing code">{status?.pairingCode || '------'}</button>
+                        <button type="button" className="settings-sync-action" onClick={refreshCode} disabled={busyAction === 'code'}>New code</button>
+                    </div>
+                </article>
+
+                <article className="settings-sync-card">
+                    <div className="settings-sync-card__head">
+                        <div><span className="settings-sync-kicker">USB</span><h4>Cable transport</h4></div>
+                        <span className={`settings-sync-status ${transport?.usbTunnelReady ? 'is-ready' : 'is-muted'}`}>{transport?.usbTunnelReady ? 'Ready' : 'Not detected'}</span>
+                    </div>
+                    <p>Uses ADB reverse so the tablet can reach this PC at <code>127.0.0.1:18472</code>.</p>
+                    {window.electronAPI?.sync ? (
+                        <button type="button" className="settings-sync-action" onClick={retryUsb} disabled={busyAction === 'usb'}>Retry USB tunnel</button>
+                    ) : <span className="settings-sync-note">USB tunnel controls are available in the desktop app.</span>}
+                </article>
+
+                <article className="settings-sync-card settings-sync-card--wide">
+                    <div className="settings-sync-card__head">
+                        <div><span className="settings-sync-kicker">WI-FI LAN</span><h4>Network endpoints</h4></div>
+                        <span className="settings-sync-status is-ready">Port {status?.apiPort || 18472}</span>
+                    </div>
+                    <p>Use one of these addresses on the tablet while both devices are connected to the same local network.</p>
+                    <div className="settings-sync-endpoints">
+                        {endpoints.length ? endpoints.map(endpoint => (
+                            <button key={endpoint} type="button" onClick={() => copyText(endpoint, 'Wi-Fi endpoint')}><code>{endpoint}</code><span>Copy</span></button>
+                        )) : <span className="settings-sync-note">No LAN IPv4 address was detected. Check the active Windows network adapter.</span>}
+                    </div>
+                </article>
+            </section>
+
+            <section className="settings-sync-devices">
+                <div className="settings-sync-section-head"><div><span className="settings-sync-kicker">TRUSTED DEVICES</span><h4>Paired tablets</h4></div><button type="button" className="settings-sync-action" onClick={loadStatus}>Refresh</button></div>
+                {status?.peers?.length ? status.peers.map(peer => (
+                    <div className="settings-sync-device" key={peer.deviceId}>
+                        <span className="settings-sync-device__dot" />
+                        <div><strong>{peer.name}</strong><small>{peer.platform} · Last seen {formatSeen(peer.lastSeenAt)}</small></div>
+                        <button type="button" onClick={() => revokePeer(peer)}>Revoke</button>
+                    </div>
+                )) : <div className="settings-sync-empty">No devices are paired with this PC yet.</div>}
+            </section>
+
+            <div className="settings-sync-alert">
+                Sync currently exchanges the media catalog, metadata changes, and on-demand files. Media stays local on each device until it is requested or downloaded there.
+            </div>
+        </div>
+    );
+}

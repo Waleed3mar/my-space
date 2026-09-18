@@ -111,6 +111,13 @@ export async function initializeDatabase() {
       pushed_at TEXT
     );
 
+    CREATE TABLE IF NOT EXISTS sync_peer_pushes (
+      change_id TEXT NOT NULL,
+      device_id TEXT NOT NULL,
+      pushed_at TEXT NOT NULL,
+      PRIMARY KEY (change_id, device_id)
+    );
+
     CREATE TABLE IF NOT EXISTS transfer_jobs (
       job_id TEXT PRIMARY KEY,
       asset_id TEXT NOT NULL,
@@ -187,8 +194,22 @@ export async function queueSyncChange(change: Omit<SyncChange, 'changeId' | 'cre
 
 export async function getPendingChangeCount() {
   const db = await getDatabase();
+  const peerRow = await db.getFirstAsync<{ count: number }>('SELECT COUNT(*) AS count FROM sync_peers');
+  if (!Number(peerRow?.count ?? 0)) {
+    const row = await db.getFirstAsync<{ count: number }>(
+      'SELECT COUNT(*) AS count FROM sync_changes WHERE pushed_at IS NULL',
+    );
+    return Number(row?.count ?? 0);
+  }
   const row = await db.getFirstAsync<{ count: number }>(
-    'SELECT COUNT(*) AS count FROM sync_changes WHERE pushed_at IS NULL',
+    `SELECT COUNT(*) AS count FROM sync_changes
+     WHERE EXISTS (
+       SELECT 1 FROM sync_peers
+       WHERE NOT EXISTS (
+         SELECT 1 FROM sync_peer_pushes
+         WHERE change_id = sync_changes.change_id AND device_id = sync_peers.device_id
+       )
+     )`,
   );
   return Number(row?.count ?? 0);
 }
@@ -230,5 +251,68 @@ export async function markChangesPushed(changeIds: string[]) {
     for (const changeId of changeIds) {
       await db.runAsync('UPDATE sync_changes SET pushed_at = ? WHERE change_id = ?', pushedAt, changeId);
     }
+  });
+}
+
+export async function getPendingChangesForPeer(deviceId: string, limit = 500) {
+  const db = await getDatabase();
+  const rows = await db.getAllAsync<{
+    change_id: string;
+    entity_type: string;
+    entity_id: string;
+    operation: SyncChange['operation'];
+    payload_json: string;
+    base_revision: number | null;
+    created_at: string;
+  }>(
+    `SELECT change_id, entity_type, entity_id, operation, payload_json, base_revision, created_at
+     FROM sync_changes
+     WHERE NOT EXISTS (
+       SELECT 1 FROM sync_peer_pushes
+       WHERE change_id = sync_changes.change_id AND device_id = ?
+     )
+     ORDER BY sequence ASC
+     LIMIT ?`,
+    deviceId,
+    limit,
+  );
+  return rows.map<SyncChange>((row) => ({
+    changeId: row.change_id,
+    entityType: row.entity_type,
+    entityId: row.entity_id,
+    operation: row.operation,
+    payload: JSON.parse(row.payload_json || '{}') as Record<string, unknown>,
+    baseRevision: row.base_revision,
+    createdAt: row.created_at,
+  }));
+}
+
+export async function markChangesPushedForPeer(deviceId: string, changeIds: string[]) {
+  if (!changeIds.length) return;
+  const db = await getDatabase();
+  const pushedAt = new Date().toISOString();
+  await db.withTransactionAsync(async () => {
+    for (const changeId of changeIds) {
+      await db.runAsync(
+        `INSERT INTO sync_peer_pushes(change_id, device_id, pushed_at) VALUES (?, ?, ?)
+         ON CONFLICT(change_id, device_id) DO NOTHING`,
+        changeId,
+        deviceId,
+        pushedAt,
+      );
+    }
+    await db.runAsync(
+      `UPDATE sync_changes SET pushed_at = ?
+       WHERE pushed_at IS NULL
+       AND EXISTS (SELECT 1 FROM sync_peers)
+       AND NOT EXISTS (
+         SELECT 1 FROM sync_peers
+         WHERE NOT EXISTS (
+           SELECT 1 FROM sync_peer_pushes
+           WHERE change_id = sync_changes.change_id AND device_id = sync_peers.device_id
+         )
+       )`,
+      pushedAt,
+    );
   });
 }

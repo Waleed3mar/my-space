@@ -1,7 +1,8 @@
-const { app, BrowserWindow, Menu, ipcMain } = require('electron');
+const { app, BrowserWindow, Menu, ipcMain, dialog } = require('electron');
 const path = require('path');
-const { spawn, spawnSync } = require('child_process');
+const { spawn, spawnSync, execFile } = require('child_process');
 const http = require('http');
+const os = require('os');
 
 // Keep a global reference of the window object, if you don't, the window will
 // be closed automatically when the JavaScript object is garbage collected.
@@ -9,8 +10,10 @@ let mainWindow;
 let pythonProcess;
 
 const BACKEND_HOST = '127.0.0.1';
-const BACKEND_PORT = 18472;
+const BACKEND_PORT = Number(process.env.MY_SPACE_API_PORT || 18472);
+const FRONTEND_PORT = Number(process.env.MY_SPACE_FRONTEND_PORT || 18473);
 const BACKEND_STATUS_PATH = '/api/status';
+const USB_LOCAL_PORT = 18472;
 
 const APP_ICON_PATHS = {
   transparent: path.join(__dirname, 'assets', 'transpIco.png'),
@@ -45,6 +48,34 @@ ipcMain.handle('app:set-icon', (event, requestedVariant) => {
   return true;
 });
 
+ipcMain.handle('app:select-folder', async (event) => {
+  const target = getWindowFromEvent(event);
+  const result = await dialog.showOpenDialog(target || mainWindow, {
+    title: 'Choose a My Space media folder',
+    properties: ['openDirectory', 'createDirectory'],
+  });
+  return result.canceled ? '' : (result.filePaths[0] || '');
+});
+
+function getLanAddresses() {
+  return Object.values(os.networkInterfaces())
+    .flat()
+    .filter((entry) => entry && entry.family === 'IPv4' && !entry.internal && !entry.address.startsWith('169.254.'))
+    .map((entry) => entry.address)
+    .filter((value, index, values) => values.indexOf(value) === index);
+}
+
+ipcMain.handle('sync:get-desktop-transport', async () => ({
+  apiPort: BACKEND_PORT,
+  frontendPort: FRONTEND_PORT,
+  usbTunnelReady: await isUsbSyncTunnelReady(),
+  lanAddresses: getLanAddresses(),
+}));
+
+ipcMain.handle('sync:retry-usb-tunnel', async () => ({
+  ready: await setupUsbSyncTunnel(),
+}));
+
 function createWindow() {
   // Create the browser window.
   mainWindow = new BrowserWindow({
@@ -65,7 +96,7 @@ function createWindow() {
 
   // Load the React app.
   // In dev, we load localhost. In prod, we'd load the file.
-  const startUrl = process.env.ELECTRON_START_URL || 'http://localhost:18473';
+  const startUrl = process.env.ELECTRON_START_URL || `http://localhost:${FRONTEND_PORT}`;
   mainWindow.loadURL(startUrl);
 
   // Remove default window menu (File, Edit, View, Help)
@@ -192,6 +223,34 @@ async function ensurePythonBackend() {
   return waitForBackend();
 }
 
+function runUsbAdb(args) {
+  return new Promise((resolve) => {
+    execFile('adb', ['-d', ...args], {
+      windowsHide: true,
+      encoding: 'utf8',
+      timeout: 2000,
+      killSignal: 'SIGKILL',
+      maxBuffer: 64 * 1024,
+    }, (error, stdout) => resolve(error ? null : stdout));
+  });
+}
+
+async function isUsbSyncTunnelReady() {
+  const output = await runUsbAdb(['reverse', '--list']);
+  return output !== null && output.split(/\r?\n/).some((line) => {
+    const [, local, remote] = line.trim().split(/\s+/);
+    return local === `tcp:${USB_LOCAL_PORT}` && remote === `tcp:${BACKEND_PORT}`;
+  });
+}
+
+async function setupUsbSyncTunnel() {
+  const output = await runUsbAdb(['reverse', `tcp:${USB_LOCAL_PORT}`, `tcp:${BACKEND_PORT}`]);
+  const ready = output !== null && await isUsbSyncTunnelReady();
+  if (ready) console.log(`USB sync tunnel ready: ${USB_LOCAL_PORT} -> ${BACKEND_PORT}.`);
+  else console.warn('USB sync tunnel unavailable. Connect a USB device with debugging enabled and retry.');
+  return ready;
+}
+
 function killPythonBackend() {
     if (pythonProcess) {
         console.log('Killing Python backend...');
@@ -202,6 +261,7 @@ function killPythonBackend() {
 
 app.whenReady().then(async () => {
   const backendReady = await ensurePythonBackend();
+  void setupUsbSyncTunnel();
   if (!backendReady) {
     console.error('My Space backend did not become ready before the startup timeout.');
   }
