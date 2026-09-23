@@ -50,6 +50,7 @@
 .home-media-picker__filters{flex:0 0 auto;max-height:235px;overflow:auto;padding:10px 14px;border-bottom:1px solid var(--ui-hairline);display:grid;gap:10px;background:color-mix(in srgb,var(--ui-surface-soft) 38%,transparent)}
 .home-media-picker__filter-section{display:grid;gap:6px;min-width:0}.home-media-picker__filter-heading{display:flex;align-items:center;gap:7px;min-width:0}.home-media-picker__filter-heading strong{font-size:10px;color:var(--ui-text-secondary)}.home-media-picker__filter-heading small{font-size:8px;color:var(--ui-text-muted)}.home-media-picker__filter-heading button{margin-left:auto;padding:3px 7px;font-size:8px;border-radius:7px;background:transparent}
 .home-media-picker__filter-rail{display:flex;align-items:center;gap:6px;flex-wrap:wrap}.home-media-picker__filter-rail em{font-size:9px;color:var(--ui-text-muted)}.home-media-picker__filter-chip{display:inline-flex!important;align-items:center!important;justify-content:flex-start!important;gap:5px!important;max-width:190px!important;padding:5px 8px!important;border-radius:999px!important;font-size:9px!important;white-space:nowrap;overflow:hidden}.home-media-picker__filter-chip span{overflow:hidden;text-overflow:ellipsis}.home-media-picker__filter-chip small{flex:0 0 auto;color:var(--ui-text-muted);font-size:8px}.home-media-picker__filter-chip.is-active{color:var(--ui-text)!important;border-color:color-mix(in srgb,var(--section-home) 62%,var(--ui-stroke))!important;background:color-mix(in srgb,var(--section-home) 18%,var(--ui-surface-raised))!important}.home-media-picker__filter-chip.has-thumb{padding-left:4px!important;border-radius:9px!important}.home-media-picker__filter-chip.has-thumb img{width:26px;height:26px;flex:0 0 26px;object-fit:cover;border-radius:6px}
+.home-media-picker__grid{min-height:0;grid-auto-rows:140px;overscroll-behavior:contain}.home-media-picker__grid>button{display:block;width:100%;min-width:0;min-height:0;height:100%;aspect-ratio:auto;align-self:stretch;isolation:isolate;contain:paint}.home-media-picker__grid>button>img{position:absolute;inset:0;display:block;width:100%;height:100%;max-width:none;object-fit:cover;pointer-events:none}.home-media-picker__more{grid-column:1/-1;min-height:0;padding:10px 12px;text-align:center;color:var(--ui-text-muted);font-size:9px}
 
 /* The page-background picker is rendered inside the narrow inspector. Anchor
    that instance to the viewport-height inspector rail so its footer can never
@@ -68,7 +69,7 @@
 .home-canvas-inspector .home-media-picker__filters{flex:0 1 190px;min-height:96px;max-height:190px;overflow-x:hidden;padding:8px 10px}
 .home-canvas-inspector .home-media-picker__filter-rail{min-width:0}
 .home-canvas-inspector .home-media-picker__filter-chip{max-width:100%!important;min-width:0!important}
-.home-canvas-inspector .home-media-picker__grid{min-height:0;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;padding:10px;overflow-x:hidden}
+.home-canvas-inspector .home-media-picker__grid{min-height:0;grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-rows:120px;gap:8px;padding:10px;overflow-x:hidden}
 .home-canvas-inspector .home-media-picker__grid>button{min-width:0}
 .home-canvas-inspector .home-media-picker__footer{flex-wrap:wrap}
 .home-canvas-inspector .home-media-picker__footer>div{margin-left:auto}

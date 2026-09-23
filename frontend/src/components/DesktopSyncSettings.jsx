@@ -14,6 +14,11 @@ const formatSeen = (value) => {
     return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
 };
 
+const isRecentlySeen = (value, maxAgeMs = 45000) => {
+    const timestamp = Date.parse(value || '');
+    return Number.isFinite(timestamp) && Date.now() - timestamp <= maxAgeMs;
+};
+
 export default function DesktopSyncSettings() {
     const [status, setStatus] = useState(null);
     const [transport, setTransport] = useState(null);
@@ -24,11 +29,22 @@ export default function DesktopSyncSettings() {
     const loadStatus = useCallback(async () => {
         setError('');
         try {
+            const transportPromise = window.electronAPI?.sync?.getDesktopTransport
+                ? window.electronAPI.sync.getDesktopTransport()
+                : fetch(`${API_BASE}/api/sync/usb-status`, { cache: 'no-store' })
+                    .then(response => readApi(response, 'Could not inspect USB sync status.'))
+                    .then(value => ({
+                        apiPort: value.port,
+                        usbTunnelReady: Boolean(value.ready),
+                        adbAvailable: Boolean(value.adbAvailable),
+                        usbDeviceConnected: Boolean(value.deviceConnected),
+                        usbError: value.error || '',
+                    }));
             await Promise.all([
                 fetch(`${API_BASE}/api/sync/desktop-status`)
                     .then(response => readApi(response, 'Could not load desktop sync status.'))
                     .then(setStatus),
-                (window.electronAPI?.sync?.getDesktopTransport?.() ?? Promise.resolve(null))
+                transportPromise
                     .catch(() => null)
                     .then(setTransport),
             ]);
@@ -92,16 +108,29 @@ export default function DesktopSyncSettings() {
     };
 
     const retryUsb = async () => {
-        if (!window.electronAPI?.sync?.retryUsbTunnel) return;
         setBusyAction('usb');
         try {
-            const result = await window.electronAPI.sync.retryUsbTunnel();
-            setTransport(current => ({ ...(current || {}), usbTunnelReady: Boolean(result?.ready) }));
+            const result = window.electronAPI?.sync?.retryUsbTunnel
+                ? await window.electronAPI.sync.retryUsbTunnel()
+                : await readApi(
+                    await fetch(`${API_BASE}/api/sync/usb-retry`, { method: 'POST' }),
+                    'Could not retry the USB sync tunnel.',
+                );
+            const ready = Boolean(result?.ready);
+            setTransport(current => ({
+                ...(current || {}),
+                usbTunnelReady: ready,
+                adbAvailable: result?.adbAvailable ?? current?.adbAvailable,
+                usbDeviceConnected: result?.deviceConnected ?? current?.usbDeviceConnected,
+                usbError: result?.error || '',
+            }));
             notifyActivity({
-                level: result?.ready ? 'success' : 'warning',
+                level: ready ? 'success' : 'warning',
                 source: 'Sync',
-                title: result?.ready ? 'USB sync is ready' : 'USB sync is unavailable',
-                message: result?.ready ? 'ADB reverse is active on tablet port 18472.' : 'Connect an Android device with USB debugging enabled, then retry.',
+                title: ready ? 'USB sync is ready' : 'USB sync is unavailable',
+                message: ready
+                    ? 'ADB reverse is active on tablet port 18472.'
+                    : (result?.error || 'Connect an Android device with USB debugging enabled, then retry.'),
             });
         } catch (actionError) {
             setTransport(current => ({ ...(current || {}), usbTunnelReady: false }));
@@ -160,9 +189,8 @@ export default function DesktopSyncSettings() {
                         <span className={`settings-sync-status ${transport?.usbTunnelReady ? 'is-ready' : 'is-muted'}`}>{transport?.usbTunnelReady ? 'Ready' : 'Not detected'}</span>
                     </div>
                     <p>Uses ADB reverse so the tablet can reach this PC at <code>127.0.0.1:18472</code>.</p>
-                    {window.electronAPI?.sync ? (
-                        <button type="button" className="settings-sync-action" onClick={retryUsb} disabled={busyAction === 'usb'}>Retry USB tunnel</button>
-                    ) : <span className="settings-sync-note">USB tunnel controls are available in the desktop app.</span>}
+                    <button type="button" className="settings-sync-action" onClick={retryUsb} disabled={busyAction === 'usb'}>Retry USB tunnel</button>
+                    {!transport?.usbTunnelReady && transport?.usbError ? <span className="settings-sync-note">{transport.usbError}</span> : null}
                 </article>
 
                 <article className="settings-sync-card settings-sync-card--wide">
@@ -183,8 +211,8 @@ export default function DesktopSyncSettings() {
                 <div className="settings-sync-section-head"><div><span className="settings-sync-kicker">TRUSTED DEVICES</span><h4>Paired tablets</h4></div><button type="button" className="settings-sync-action" onClick={loadStatus}>Refresh</button></div>
                 {status?.peers?.length ? status.peers.map(peer => (
                     <div className="settings-sync-device" key={peer.deviceId}>
-                        <span className="settings-sync-device__dot" />
-                        <div><strong>{peer.name}</strong><small>{peer.platform} · Last seen {formatSeen(peer.lastSeenAt)}</small></div>
+                        <span className={`settings-sync-device__dot ${isRecentlySeen(peer.lastSeenAt) ? 'is-online' : ''}`} />
+                        <div><strong>{peer.name}</strong><small>{peer.platform} · {isRecentlySeen(peer.lastSeenAt) ? 'Connected now' : `Last seen ${formatSeen(peer.lastSeenAt)}`}</small></div>
                         <button type="button" onClick={() => revokePeer(peer)}>Revoke</button>
                     </div>
                 )) : <div className="settings-sync-empty">No devices are paired with this PC yet.</div>}

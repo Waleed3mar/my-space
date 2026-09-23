@@ -5,7 +5,7 @@ import shutil
 import time
 
 # Configuration
-API_URL = "http://127.0.0.1:8000/api/mods/install"
+API_URL = "http://127.0.0.1:18472/api/mods/install"
 TEST_ENV = "./test_env"
 GAME_DIR = os.path.join(TEST_ENV, "Skyrim")
 DATA_DIR = os.path.join(GAME_DIR, "Data/Meshes/Actors")

@@ -178,6 +178,23 @@ export const SettingsProvider = ({ children }) => {
     }, [sectionViewSettings]);
 
     useEffect(() => {
+        const timer = window.setTimeout(() => {
+            fetch(`${API_BASE}/api/settings/presentation_config`, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    value: JSON.stringify({
+                        globalSettings,
+                        gallerySettings,
+                        sectionViewSettings,
+                    }),
+                }),
+            }).catch(() => {});
+        }, 120);
+        return () => window.clearTimeout(timer);
+    }, [gallerySettings, globalSettings, sectionViewSettings]);
+
+    useEffect(() => {
         localStorage.setItem('globalSettings', JSON.stringify(globalSettings));
         
         // ── Apply theme via data-theme attribute ──

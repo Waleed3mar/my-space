@@ -1,5 +1,17 @@
 export type MediaKind = 'image' | 'video' | 'gif' | 'other';
 
+export interface MediaMetadata extends Record<string, unknown> {
+  width?: number;
+  height?: number;
+  pixelWidth?: number;
+  pixelHeight?: number;
+  previewUri?: string | null;
+  source?: string;
+  sourceId?: string;
+  extension?: string;
+  modifiedAt?: number | null;
+}
+
 export interface StorageSource {
   sourceId: string;
   name: string;
@@ -19,7 +31,7 @@ export interface GalleryMedia {
   availability: 'local' | 'remote' | 'missing' | 'pending';
   replicaDeviceId: string;
   sourceName: string | null;
-  metadata: Record<string, unknown>;
+  metadata: MediaMetadata;
   updatedAt: string;
 }
 

@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { API_BASE } from '../config';
 
@@ -7,16 +7,30 @@ const XIcon = () => <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" s
 
 export function MediaSelectorModal({ mediaList = [], isOpen, onClose, onSelect, title = "Select Image" }) {
     const [search, setSearch] = useState('');
+    const searchRef = useRef(null);
 
-    const images = useMemo(() => {
+    const matchingImages = useMemo(() => {
         let list = mediaList.filter(m => m.file_type === 'image');
         if (search.trim()) {
             const q = search.toLowerCase();
             list = list.filter(m => m.file_name?.toLowerCase().includes(q) || m.file_path?.toLowerCase().includes(q));
         }
-        // Return latest 50
-        return list.sort((a,b) => b.id - a.id).slice(0, 50);
+        return list.sort((a,b) => b.id - a.id);
     }, [mediaList, search]);
+    const images = matchingImages.slice(0, 50);
+
+    useEffect(() => {
+        if (!isOpen) return undefined;
+        const handleKeyDown = (event) => {
+            if (event.key === 'Escape') onClose?.();
+        };
+        window.addEventListener('keydown', handleKeyDown);
+        const frame = window.requestAnimationFrame(() => searchRef.current?.focus());
+        return () => {
+            window.removeEventListener('keydown', handleKeyDown);
+            window.cancelAnimationFrame(frame);
+        };
+    }, [isOpen, onClose]);
 
     if (!isOpen) return null;
 
@@ -31,14 +45,17 @@ export function MediaSelectorModal({ mediaList = [], isOpen, onClose, onSelect, 
                     animate={{ opacity: 1, scale: 1 }}
                     exit={{ opacity: 0, scale: 0.95 }}
                     className="bg-slate-900 border border-slate-700/50 shadow-2xl rounded-2xl w-full max-w-4xl h-[80vh] flex flex-col overflow-hidden relative"
+                    role="dialog"
+                    aria-modal="true"
+                    aria-labelledby="media-selector-title"
                 >
                     {/* Header */}
                     <div className="flex items-center justify-between p-4 border-b border-slate-800 bg-slate-950">
                         <div className="flex items-center gap-3">
                             <ImageIcon className="w-6 h-6 text-pink-400" />
-                            <h2 className="text-xl font-black text-white tracking-widest uppercase">{title}</h2>
+                            <h2 id="media-selector-title" className="text-xl font-black text-white tracking-widest uppercase">{title}</h2>
                         </div>
-                        <button onClick={onClose} className="p-2 bg-slate-800 hover:bg-rose-500 rounded-lg text-slate-300 hover:text-white transition-all">
+                        <button onClick={onClose} aria-label="Close media selector" className="p-2 bg-slate-800 hover:bg-rose-500 rounded-lg text-slate-300 hover:text-white transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pink-400">
                             <XIcon />
                         </button>
                     </div>
@@ -46,12 +63,19 @@ export function MediaSelectorModal({ mediaList = [], isOpen, onClose, onSelect, 
                     {/* Search bar */}
                     <div className="p-4 bg-slate-900 border-b border-slate-800">
                         <input 
+                            ref={searchRef}
                             type="text" 
                             placeholder="Search images by name or path..." 
+                            aria-label="Search images"
                             value={search}
                             onChange={e => setSearch(e.target.value)}
-                            className="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-pink-500 transition-colors shadow-inner"
+                            className="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-pink-500 focus:ring-2 focus:ring-pink-500/20 transition-colors shadow-inner"
                         />
+                        {matchingImages.length > 50 && (
+                            <p className="mt-2 text-[11px] text-slate-500">
+                                Showing the latest 50 of {matchingImages.length} matching images. Refine the search to narrow the list.
+                            </p>
+                        )}
                     </div>
 
                     {/* Grid */}
@@ -67,7 +91,7 @@ export function MediaSelectorModal({ mediaList = [], isOpen, onClose, onSelect, 
                                     <button 
                                         key={img.id}
                                         onClick={() => onSelect(img.id)}
-                                        className="relative aspect-square rounded-xl overflow-hidden group bg-slate-800 border-2 border-transparent hover:border-pink-500 focus:outline-none transition-all shadow-md focus:scale-95"
+                                        className="relative aspect-square rounded-xl overflow-hidden group bg-slate-800 border-2 border-transparent hover:border-pink-500 focus:outline-none focus-visible:border-pink-400 focus-visible:ring-2 focus-visible:ring-pink-400/40 transition-all shadow-md focus:scale-95"
                                     >
                                         <img 
                                             src={`${API_BASE}/api/thumbnail/${img.id}`} 

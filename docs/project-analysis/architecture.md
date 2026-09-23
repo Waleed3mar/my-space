@@ -11,9 +11,9 @@
 
 ## Startup and process model
 
-Root `npm start` runs Vite and Electron concurrently. Electron waits for Vite on port `5173`, then starts `backend/app.py` using `backend/venv` when available. Critically, Electron launches Python with `cwd=backend`.
+Root `npm start` runs Vite and Electron concurrently. Electron waits for Vite on port `18473`, then starts `backend/app.py` using `backend/venv` when available. Critically, Electron launches Python with `cwd=backend`.
 
-The frontend runs on port `5173` and the backend on `8000`. Vite binds to `0.0.0.0`. `frontend/src/config.js` derives the backend host from `window.location.hostname`, so LAN access is part of the intended design.
+The frontend runs on port `18473` and the backend/sync API on `18472`. Vite and FastAPI bind to `0.0.0.0`. `frontend/src/config.js` derives the backend host from `window.location.hostname` and accepts `VITE_API_BASE`/`VITE_API_PORT` overrides, so Electron, local browser mode, and LAN clients share the same endpoint contract.
 
 Electron currently opens DevTools automatically and loads the Vite development server. There is no production packaging/runtime flow established in this repository yet.
 

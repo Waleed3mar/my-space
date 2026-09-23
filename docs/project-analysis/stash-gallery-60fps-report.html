@@ -1,0 +1,332 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>My Space — Gallery 60 FPS Research</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #071018;
+      --bg2: #0b1420;
+      --panel: rgba(17, 30, 45, .82);
+      --panel2: rgba(23, 39, 58, .72);
+      --text: #e8f2ff;
+      --muted: #9eb1c7;
+      --line: rgba(155, 188, 220, .14);
+      --cyan: #4ee9d7;
+      --blue: #6ea8ff;
+      --violet: #9f8cff;
+      --amber: #ffc66d;
+      --red: #ff7c91;
+      --green: #7ff7ad;
+      --shadow: 0 22px 70px rgba(0,0,0,.28);
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      background:
+        radial-gradient(1100px 500px at 90% -10%, rgba(78,233,215,.11), transparent 60%),
+        radial-gradient(850px 500px at 10% 0%, rgba(110,168,255,.11), transparent 60%),
+        linear-gradient(180deg, var(--bg), #050b11 75%);
+      color: var(--text);
+      font-family: "Segoe UI", Tahoma, Arial, sans-serif;
+      line-height: 1.65;
+      min-height: 100vh;
+    }
+    a { color: inherit; text-decoration: none; }
+    code { direction: ltr; unicode-bidi: embed; font-family: Consolas, monospace; color: #c7f9f2; }
+    .wrap { width: min(1480px, calc(100% - 30px)); margin: 0 auto; }
+    .hero {
+      padding: 54px 0 30px;
+      display: grid;
+      grid-template-columns: minmax(0,1.35fr) minmax(330px,.65fr);
+      gap: 24px;
+      align-items: stretch;
+    }
+    .glass {
+      background: linear-gradient(145deg, rgba(17,30,45,.88), rgba(10,18,29,.74));
+      border: 1px solid var(--line);
+      border-radius: 24px;
+      box-shadow: var(--shadow);
+      backdrop-filter: blur(18px);
+    }
+    .hero-main { padding: 34px 36px; position: relative; overflow: hidden; }
+    .hero-main:before {
+      content: ""; position: absolute; inset: auto -120px -180px auto; width: 420px; height: 420px;
+      border-radius: 50%; background: rgba(78,233,215,.08); filter: blur(8px);
+    }
+    .eyebrow { color: var(--cyan); font-size: 13px; font-weight: 800; letter-spacing: .09em; }
+    h1 { font-size: clamp(34px, 5vw, 66px); line-height: 1.08; margin: 12px 0 16px; letter-spacing: -.035em; }
+    h1 span { color: var(--cyan); }
+    .lead { color: #c3d3e6; font-size: 18px; max-width: 900px; margin: 0; }
+    .hero-side { padding: 24px; display: grid; gap: 13px; align-content: center; }
+    .score { display: grid; grid-template-columns: 78px 1fr; gap: 14px; align-items: center; padding: 13px; border: 1px solid var(--line); border-radius: 16px; background: rgba(255,255,255,.025); }
+    .score b { font-size: 25px; color: var(--green); direction: ltr; }
+    .score small { display:block; color: var(--muted); }
+    .toolbar { position: sticky; top: 10px; z-index: 50; margin: 0 auto 24px; padding: 10px; display: flex; gap: 7px; flex-wrap: wrap; width: min(1320px, calc(100% - 30px)); }
+    .toolbar a { padding: 8px 12px; border: 1px solid var(--line); border-radius: 999px; color: #b8c8da; background: rgba(5,11,17,.64); font-size: 13px; }
+    .toolbar a:hover { border-color: rgba(78,233,215,.55); color: white; }
+    .section { margin: 30px 0 38px; scroll-margin-top: 90px; }
+    .section-head { display: flex; align-items: end; justify-content: space-between; gap: 20px; margin-bottom: 16px; }
+    .section h2 { margin: 0; font-size: 28px; letter-spacing: -.02em; }
+    .section-head p { color: var(--muted); margin: 0; max-width: 700px; }
+    .grid { display: grid; gap: 14px; }
+    .g4 { grid-template-columns: repeat(4, minmax(0,1fr)); }
+    .g3 { grid-template-columns: repeat(3, minmax(0,1fr)); }
+    .g2 { grid-template-columns: repeat(2, minmax(0,1fr)); }
+    .card { background: var(--panel); border: 1px solid var(--line); border-radius: 18px; padding: 19px; box-shadow: 0 12px 40px rgba(0,0,0,.13); }
+    .card h3 { margin: 0 0 8px; font-size: 17px; }
+    .card p { margin: 0; color: var(--muted); }
+    .metric { min-height: 140px; }
+    .metric .num { direction:ltr; text-align:right; font-size: 36px; font-weight: 850; letter-spacing: -.04em; margin: 3px 0; }
+    .metric .tag { font-size: 12px; color: var(--muted); }
+    .good .num { color: var(--green); } .warn .num { color: var(--amber); } .bad .num { color: var(--red); }
+    .callout { padding: 22px 24px; border-radius: 18px; border: 1px solid rgba(78,233,215,.25); background: linear-gradient(110deg, rgba(78,233,215,.07), rgba(110,168,255,.05)); }
+    .callout strong { color: var(--cyan); }
+    .bars { padding: 24px; }
+    .barrow { display:grid; grid-template-columns: 150px 1fr 74px; gap: 12px; align-items:center; margin: 13px 0; }
+    .barrow label { color:#cbd8e7; font-size:13px; direction:ltr; text-align:left; }
+    .track { height: 12px; border-radius:999px; background:#0a1119; border:1px solid var(--line); overflow:hidden; }
+    .fill { height:100%; border-radius:inherit; background:linear-gradient(90deg,var(--red),var(--amber),var(--green)); }
+    .fps { direction:ltr; font-family:Consolas,monospace; color:#dbe9f8; font-size:13px; }
+    .note { color:var(--muted); font-size:12px; margin-top:14px; }
+    .compare { overflow:auto; border-radius:18px; border:1px solid var(--line); }
+    table { width:100%; border-collapse:collapse; min-width:830px; background:rgba(9,17,26,.62); }
+    th,td { padding:13px 14px; text-align:right; border-bottom:1px solid var(--line); vertical-align:top; }
+    th { color:#d9e7f6; background:rgba(255,255,255,.035); font-size:12px; position:sticky; top:0; }
+    td { color:#aebfd2; font-size:13px; }
+    td strong { color:white; }
+    .pill { display:inline-flex; align-items:center; gap:6px; border-radius:999px; padding:3px 9px; font-size:11px; font-weight:700; border:1px solid var(--line); }
+    .p0 { color:#ffd6de; background:rgba(255,124,145,.11); border-color:rgba(255,124,145,.28); }
+    .p1 { color:#ffe1a8; background:rgba(255,198,109,.1); border-color:rgba(255,198,109,.25); }
+    .p2 { color:#c9dbff; background:rgba(110,168,255,.1); border-color:rgba(110,168,255,.25); }
+    .flow { display:grid; grid-template-columns: 1fr 64px 1fr 64px 1fr; align-items:stretch; gap:8px; }
+    .flow-box { padding:19px; border-radius:16px; border:1px solid var(--line); background:var(--panel2); min-height:128px; }
+    .flow-box b { display:block; margin-bottom:7px; color:white; }
+    .flow-box span { color:var(--muted); font-size:13px; }
+    .arrow { display:grid; place-items:center; color:var(--cyan); font-size:30px; direction:ltr; }
+    .badflow { border-color:rgba(255,124,145,.25); }
+    .goodflow { border-color:rgba(127,247,173,.25); }
+    .timeline { position:relative; padding-right:25px; }
+    .timeline:before { content:""; position:absolute; right:7px; top:9px; bottom:9px; width:2px; background:linear-gradient(var(--cyan),var(--blue),var(--violet)); opacity:.6; }
+    .phase { position:relative; margin:0 0 14px; padding:18px 20px; border:1px solid var(--line); border-radius:17px; background:var(--panel); }
+    .phase:before { content:""; position:absolute; right:-24px; top:24px; width:12px; height:12px; border-radius:50%; background:var(--cyan); box-shadow:0 0 0 6px rgba(78,233,215,.09); }
+    .phase h3 { margin:0 0 6px; }
+    .phase p { margin:0; color:var(--muted); }
+    .phase ul { margin:10px 0 0; color:#b6c7d9; padding-right:20px; }
+    details { border:1px solid var(--line); border-radius:16px; background:rgba(17,30,45,.62); margin:10px 0; overflow:hidden; }
+    summary { cursor:pointer; padding:15px 18px; font-weight:750; color:#dceafb; list-style:none; display:flex; justify-content:space-between; gap:10px; }
+    summary:after { content:"＋"; color:var(--cyan); }
+    details[open] summary:after { content:"−"; }
+    details .inside { padding:0 18px 18px; color:var(--muted); }
+    details li { margin:6px 0; }
+    .budget { display:grid; grid-template-columns: repeat(4,1fr); gap:8px; margin-top:10px; }
+    .budget > div { padding:14px; border-radius:13px; background:rgba(255,255,255,.035); border:1px solid var(--line); text-align:center; }
+    .budget b { display:block; direction:ltr; font-size:21px; color:var(--cyan); }
+    .footer { margin:50px 0 80px; padding:25px; color:var(--muted); text-align:center; }
+    .mono { direction:ltr; text-align:left; font-family:Consolas,monospace; background:#050b11; border:1px solid var(--line); border-radius:14px; padding:14px; overflow:auto; color:#bdece5; font-size:12px; white-space:pre; }
+    .togglebar { display:flex; gap:8px; flex-wrap:wrap; margin:0 0 14px; }
+    .togglebar button { border:1px solid var(--line); background:#0c1722; color:#b9cadb; padding:8px 12px; border-radius:10px; cursor:pointer; }
+    .togglebar button.active { color:#071018; background:var(--cyan); border-color:var(--cyan); font-weight:800; }
+    [data-panel] { display:none; } [data-panel].active { display:block; }
+    @media (max-width: 1050px) { .hero { grid-template-columns:1fr; } .g4{grid-template-columns:repeat(2,1fr)} .g3{grid-template-columns:1fr 1fr} .flow{grid-template-columns:1fr}.arrow{transform:rotate(90deg)} }
+    @media (max-width: 680px) { .wrap{width:min(100% - 18px,1480px)} .hero{padding-top:20px}.hero-main{padding:24px}.g4,.g3,.g2{grid-template-columns:1fr}.barrow{grid-template-columns:110px 1fr 62px}.budget{grid-template-columns:1fr 1fr}.section-head{display:block}.section-head p{margin-top:7px}.toolbar{top:4px} }
+    @media print { .toolbar,.togglebar{display:none!important}.glass,.card,.phase,details{box-shadow:none;backdrop-filter:none} body{background:white;color:#111}.lead,.card p,.section-head p,.note,td,.phase p,details .inside{color:#444} h1,h2,h3,th{color:#111} }
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <section class="hero">
+      <div class="glass hero-main">
+        <div class="eyebrow">MY SPACE · GALLERY PERFORMANCE RESEARCH · 09 SEP 2026</div>
+        <h1>إزاي نوصل لتجربة <span>60 FPS</span><br>ثابتة في الجاليري؟</h1>
+        <p class="lead">النتيجة الأساسية: إحنا مش محتاجين نرمي الجاليري ونبدأ من الصفر. الـ virtualization موجود فعلًا. أكبر مكسب هييجي من إننا نخلي التصفح يعتمد 100% على media derivatives خفيفة ومتكاشّة صح، ونمنع أي شغل تقيل أو original video يدخل مسار السكرول.</p>
+      </div>
+      <aside class="glass hero-side">
+        <div class="score"><b>43</b><div><strong>عنصر في القياس الحالي</strong><small>27 صورة + 16 فيديو</small></div></div>
+        <div class="score"><b>4/16</b><div><strong>تغطية WebM الحالية</strong><small>عدد ملفات preview الموجودة وقت الفحص</small></div></div>
+        <div class="score"><b>40</b><div><strong>Stash page default</strong><small>بيحد الحمل الطبيعي قبل ما يبدأ الرسم</small></div></div>
+        <div class="score"><b>16.67ms</b><div><strong>ميزانية الفريم</strong><small>على شاشة 60 Hz</small></div></div>
+      </aside>
+    </section>
+  </main>
+
+  <nav class="glass toolbar">
+    <a href="#verdict">الخلاصة</a><a href="#measure">القياسات</a><a href="#stash">Stash</a><a href="#ours">My Space</a><a href="#projectwide">المشروع كله</a><a href="#priority">الأولويات</a><a href="#plan">الخطة</a><a href="#acceptance">شروط النجاح</a>
+  </nav>
+
+  <main class="wrap">
+    <section id="verdict" class="section">
+      <div class="section-head"><div><div class="eyebrow">VERDICT</div><h2>الخلاصة اللي تهمنا قبل أي تعديل</h2></div><p>المشكلة الأساسية هي الـ spikes، مش متوسط السرعة بس. النظام ساعات يقرب من 60 FPS وساعات يقع بعنف بسبب شغل بيدخل في وقت غلط.</p></div>
+      <div class="grid g4">
+        <article class="card metric bad"><div class="tag">أسوأ session واضح</div><div class="num">25.97 FPS</div><h3>Grid · 43 عنصر</h3><p>الـ p95 وصل تقريبًا 125ms أثناء السكرول.</p></article>
+        <article class="card metric warn"><div class="tag">Masonry · 43 عنصر</div><div class="num">42.84 FPS</div><h3>الجاليري مش ثابت</h3><p>وجود virtualizer لوحده مش كفاية لما يحصل decode/paint spike.</p></article>
+        <article class="card metric good"><div class="tag">List · 13 DOM cards تقريبًا</div><div class="num">55.06 FPS</div><h3>تقليل الشغل النشط مفيد</h3><p>وده دليل عملي إن bounding للـ active work بيقربنا من الهدف.</p></article>
+        <article class="card metric good"><div class="tag">Videos List</div><div class="num">59.29 FPS</div><h3>الـ 60 ممكنة</h3><p>القاعدة الهندسية موجودة؛ المطلوب نخليها repeatable.</p></article>
+      </div>
+      <div class="callout" style="margin-top:14px"><strong>أهم استنتاج:</strong> عندنا بالفعل `VirtuosoGrid` و`Virtuoso` و`MasonryVirtualizer` و`React.memo`. فلو بدأنا بتغيير مكتبة الـ virtualization، غالبًا هنحل الجزء الغلط. الأول لازم نقفل original-video fallback، نكمل الـ derivative cache، ونغير الـ browser caching.</div>
+    </section>
+
+    <section id="measure" class="section">
+      <div class="section-head"><div><div class="eyebrow">MEASURED BASELINE</div><h2>الأرقام اللي اتسجلت فعلًا</h2></div><p>القيم دي median للعينات اللي كان فيها `scrolling=true` من ملف القياس الموجود في المشروع، مش أرقام متخيلة.</p></div>
+      <div class="card bars">
+        <div class="barrow"><label>all-grid · off</label><div class="track"><div class="fill" style="width:43.3%"></div></div><div class="fps">25.97</div></div>
+        <div class="barrow"><label>images-grid · off</label><div class="track"><div class="fill" style="width:65.3%"></div></div><div class="fps">39.20</div></div>
+        <div class="barrow"><label>images-masonry · off</label><div class="track"><div class="fill" style="width:65.5%"></div></div><div class="fps">39.32</div></div>
+        <div class="barrow"><label>all-masonry · off</label><div class="track"><div class="fill" style="width:71.4%"></div></div><div class="fps">42.84</div></div>
+        <div class="barrow"><label>all-grid · on (later)</label><div class="track"><div class="fill" style="width:86.1%"></div></div><div class="fps">51.64</div></div>
+        <div class="barrow"><label>images-masonry · on</label><div class="track"><div class="fill" style="width:91.3%"></div></div><div class="fps">54.78</div></div>
+        <div class="barrow"><label>all-list · off</label><div class="track"><div class="fill" style="width:91.8%"></div></div><div class="fps">55.06</div></div>
+        <div class="barrow"><label>videos-list · off</label><div class="track"><div class="fill" style="width:98.8%"></div></div><div class="fps">59.29</div></div>
+        <div class="note">ملاحظة: اختلاف الـ runs لنفس النوع معناه إن عندنا variance عالي. الهدف مش “لقطة وصلت 60”، الهدف إن الـ p10 والـ p95 يفضلوا كويسين طول السكرول.</div>
+      </div>
+    </section>
+
+    <section id="stash" class="section">
+      <div class="section-head"><div><div class="eyebrow">WHAT STASH DOES RIGHT</div><h2>ليه Stash بيحس إنه خفيف؟</h2></div><p>مفيش trick واحدة سحرية. السلاسة جاية من مجموعة حدود صغيرة تمنع الشغل التقيل إنه يوصل أصلًا للفريم.</p></div>
+      <div class="grid g3">
+        <article class="card"><h3>① صفحة افتراضية = 40 عنصر</h3><p>الـ browser مش شايل المكتبة كلها في الـ normal list. ده بيحد DOM والـ React data مع بعض.</p></article>
+        <article class="card"><h3>② صور بأبعاد معروفة</h3><p>الـ wall بياخد width/height قبل التحميل، فيعرف يعمل layout من غير قياسات متكررة أو layout shifts.</p></article>
+        <article class="card"><h3>③ Preview فيديو 640px</h3><p>الكارت بيتعامل مع ملف مولّد للتصفح، مش original video. الـ preview متقسم لمقاطع ممثلة للفيديو.</p></article>
+        <article class="card"><h3>④ `preload="none"`</h3><p>وجود `<video>` في DOM مش معناه إن المتصفح يبدأ يسحب ويفك الفيديو فورًا.</p></article>
+        <article class="card"><h3>⑤ IntersectionObserver</h3><p>الـ preview اللي خرج من الشاشة بيتعمله pause، والظاهر بس هو اللي يتشغل.</p></article>
+        <article class="card"><h3>⑥ Scrubber بـ Sprite + VTT</h3><p>تحريك الماوس بيغير crop من sprite sheet بدل seek/decode للفيديو الأصلي.</p></article>
+        <article class="card"><h3>⑦ Hover throttle = 50ms</h3><p>مش كل pixel حركة ماوس يعمل state/render جديد. التحديث تقريبًا 20 مرة في الثانية كفاية للـ scrub.</p></article>
+        <article class="card"><h3>⑧ Immutable cache</h3><p>URL متنسخ بـ content/version token، وبعدها cache لمدة سنة. تعديل tag أو rating مايفسدش الصورة.</p></article>
+        <article class="card"><h3>⑨ Generation خارج السكرول</h3><p>thumbnails / previews / sprites جزء من pipeline الـ scan/generate وممكن يتجهزوا مسبقًا.</p></article>
+      </div>
+      <div class="flow" style="margin-top:16px">
+        <div class="flow-box goodflow"><b>Stash database</b><span>بيانات + أبعاد + paths للـ derivatives</span></div><div class="arrow">←</div>
+        <div class="flow-box goodflow"><b>40-card page</b><span>thumbnail / screenshot فقط، وpreview صغير عند الحاجة</span></div><div class="arrow">←</div>
+        <div class="flow-box goodflow"><b>Browser frame</b><span>lazy image + bounded work + pause خارج الشاشة</span></div>
+      </div>
+    </section>
+
+    <section id="ours" class="section">
+      <div class="section-head"><div><div class="eyebrow">MY SPACE TODAY</div><h2>إيه الموجود عندنا فعلًا؟</h2></div><p>في شغل أداء محترم موجود بالفعل، فالأفضل نبني عليه بدل ما نلغي ونبدأ تاني.</p></div>
+      <div class="togglebar"><button class="active" data-show="strength">نقط القوة</button><button data-show="risk">مصادر الـ spikes</button><button data-show="scale">مشاكل الحجم الكبير</button></div>
+      <div data-panel="strength" class="active">
+        <div class="grid g3">
+          <article class="card"><h3>Virtualization موجود</h3><p>الـ Grid عنده `VirtuosoGrid`، والـ List عنده `Virtuoso`، والـ Masonry عنده custom viewport culling.</p></article>
+          <article class="card"><h3>React.memo موجود</h3><p>الكارت نفسه `MemoizedAssetCard` ومعاه comparator مخصص لتقليل rerenders.</p></article>
+          <article class="card"><h3>Lazy image موجود</h3><p>الصور بتستخدم `loading="lazy"` و`decoding="async"`.</p></article>
+          <article class="card"><h3>الأبعاد كاملة حاليًا</h3><p>الفحص لقا 0 media ناقص width/height، وده ممتاز للـ masonry layout.</p></article>
+          <article class="card"><h3>WebP + WebM pipeline موجود</h3><p>عندنا thumbnails وhover previews مولدة بالفعل، وbackground tasks للتوليد.</p></article>
+          <article class="card"><h3>Performance meter موجود</h3><p>البرنامج بيسجل FPS / frame time / jank / DOM cards، ودي قاعدة ممتازة للـ acceptance.</p></article>
+        </div>
+      </div>
+      <div data-panel="risk">
+        <div class="grid g2">
+          <article class="card badflow"><h3>Preview ناقص → Original video</h3><p>بعد hover، لو `/api/preview/{id}` فشل الكارت بيروح لـ `/api/media/{id}/video`. ده لازم يتمنع في الجاليري.</p></article>
+          <article class="card badflow"><h3>Cache header = `no-cache`</h3><p>حتى الملف المولد والثابت بيتعمله revalidation. Stash بيكسب هنا بـ immutable URL versioning.</p></article>
+          <article class="card badflow"><h3>Cold thumbnail يتولد داخل الطلب</h3><p>OpenCV/Pillow/FFmpeg ممكن يدخلوا request triggered من الجاليري. ده مصدر stall غير deterministic.</p></article>
+          <article class="card badflow"><h3>الكارت بصريًا تقيل</h3><p>shadows + blur + filters + transforms + Framer Motion overlays. لازم نخلي الـ scroll state أرخص من الـ idle/hover state.</p></article>
+        </div>
+      </div>
+      <div data-panel="scale">
+        <div class="grid g2">
+          <article class="card"><h3>`/api/media` بيرجع كل حاجة</h3><p>مفيش LIMIT أو cursor. ومع كل media فيه correlated subqueries للـ tags والـ characters.</p></article>
+          <article class="card"><h3>الـ frontend بيعمل stringify كامل</h3><p>بعد JSON parse، `App.jsx` بيعمل `JSON.stringify(data)` على الكاتالوج كله علشان يقارن التغيير.</p></article>
+          <article class="card"><h3>Filtering كله client-side</h3><p>الـ virtualizer بيحد DOM، لكنه مش بيحد حجم البيانات في الذاكرة أو تكلفة filter/sort/group.</p></article>
+          <article class="card"><h3>`lazyLoadLimit` مش شغال فعليًا</h3><p>الـ setting ظاهر في Settings لكن مش مستخدم في Gallery runtime لتحديد metadata أو DOM أو media requests.</p></article>
+        </div>
+      </div>
+    </section>
+
+    <section id="projectwide" class="section">
+      <div class="section-head"><div><div class="eyebrow">PROJECT-WIDE FRAME BUDGET</div><h2>حاجات بره الجاليري بتاكل من نفس الفريم</h2></div><p>دي نقطة مهمة جدًا في تفسير الـ variance: `MediaGrid` مش لوحده على الـ main thread والـ GPU.</p></div>
+      <div class="grid g2">
+        <article class="card"><h3>Particle Background شغال كل frame</h3><p>الوضع الحالي عنده 80 particle و`requestAnimationFrame` مستمر، ومعاه لحد حوالي 3,160 pair-distance check في الفريم غير رسم الـ canvas والخطوط.</p></article>
+        <article class="card"><h3>Video Background = decoder مستمر</h3><p>الـ dynamic video background بيشغل full media source بـ autoplay + loop، فممكن ينافس hover preview والجاليري على decoder/GPU في نفس اللحظة.</p></article>
+        <article class="card"><h3>Album Slideshow بيطلب `/api/media` تاني</h3><p>الـ slideshow بيعمل fetch مستقل للكاتالوج كله وبعدين يفلتره، رغم إن `App.jsx` عنده نفس بيانات الميديا بالفعل.</p></article>
+        <article class="card"><h3>Electron window شفاف بالكامل</h3><p>الـ hardware acceleration مش مقفول وده كويس، لكن `transparent: true` مع blur/translucency محتاج A/B benchmark مقابل window opaque علشان نعرف تكلفة الـ compositor على جهازك.</p></article>
+        <article class="card"><h3>DevTools مفتوح دايمًا حاليًا</h3><p>`main.js` بيفتح DevTools تلقائيًا. أي benchmark قبول نهائي لازم يتعمل من غير DevTools لأنه ممكن يغير overhead والسلوك الزمني.</p></article>
+        <article class="card"><h3>Background generation ممكن يضغط CPU/Disk</h3><p>الـ queue الرئيسي افتراضيًا task واحدة، لكن جوه المهمة video previews بتشتغل batch 3 وthumbnails batch 5. لازم نقيس السكرول أثناء generation كـ scenario مستقل.</p></article>
+      </div>
+      <div class="callout" style="margin-top:14px"><strong>القرار:</strong> أي benchmark رسمي للجاليري لازم يسجل نوع الخلفية وهل في generation task شغالة وهل DevTools مفتوح. غير كده ممكن نفس الكود يطلع رقمين مختلفين جدًا من run للتاني.</div>
+    </section>
+
+    <section id="priority" class="section">
+      <div class="section-head"><div><div class="eyebrow">PRIORITY MATRIX</div><h2>نعمل إيه الأول؟</h2></div><p>الترتيب متعمد: نشيل مصادر عدم الاستقرار الأول، وبعدها نعمل frontend tuning وإحنا شايفين profiler نظيف.</p></div>
+      <div class="compare"><table>
+        <thead><tr><th>الأولوية</th><th>المشكلة</th><th>التأثير المتوقع</th><th>درجة الثقة</th><th>القرار</th></tr></thead>
+        <tbody>
+          <tr><td><span class="pill p0">P0</span></td><td><strong>Fallback للـ original video</strong></td><td>عالي جدًا</td><td>عالية</td><td>يتشال من Gallery نهائيًا</td></tr>
+          <tr><td><span class="pill p0">P0</span></td><td><strong>`no-cache` للـ derivatives</strong></td><td>عالي</td><td>عالية</td><td>Versioned immutable URLs</td></tr>
+          <tr><td><span class="pill p0">P0</span></td><td><strong>Cold generation في request path</strong></td><td>عالي</td><td>عالية</td><td>Background-first + concurrency cap</td></tr>
+          <tr><td><span class="pill p0">P0</span></td><td><strong>Benchmark مش deterministic كفاية</strong></td><td>عالي جدًا</td><td>عالية</td><td>ثبات matrix + cold/warm labels + long tasks</td></tr>
+          <tr><td><span class="pill p1">P1</span></td><td><strong>Paint cost للكارت</strong></td><td>عالي</td><td>عالية</td><td>Scroll-safe visual mode</td></tr>
+          <tr><td><span class="pill p1">P1</span></td><td><strong>Grid variance عالي</strong></td><td>عالي</td><td>عالية</td><td>Profile بعد إصلاح الـ media pipeline</td></tr>
+          <tr><td><span class="pill p1">P1</span></td><td><strong>Whole-catalog API</strong></td><td>عالي مع نمو المكتبة</td><td>عالية</td><td>Cursor/page loading</td></tr>
+          <tr><td><span class="pill p1">P1</span></td><td><strong>Project-wide background work</strong></td><td>متوسط إلى عالي</td><td>عالية</td><td>نسجل background/task state في كل benchmark</td></tr>
+          <tr><td><span class="pill p2">P2</span></td><td><strong>List بيعمل mount لكارت invisible</strong></td><td>متوسط</td><td>عالية</td><td>فصل event logic عن visual card</td></tr>
+        </tbody>
+      </table></div>
+    </section>
+
+    <section id="plan" class="section">
+      <div class="section-head"><div><div class="eyebrow">EXECUTION PLAN</div><h2>الخطة التنفيذية المقترحة</h2></div><p>كل مرحلة ليها سبب واضح وقابلة للقياس لوحدها.</p></div>
+      <div class="timeline">
+        <article class="phase"><h3>Phase 0 — نثبت طريقة القياس</h3><p>نوسع الـ performance meter بدل ما نرميه.</p><ul><li>نسجل cold/warm cache، theme، DPR، viewport.</li><li>نسجل mounted images/videos وplaying previews.</li><li>نسجل preview misses وthumbnail cold generations.</li><li>نضيف long-task buckets: 20/25/33/50/100ms.</li></ul></article>
+        <article class="phase"><h3>Phase 1 — Gallery يستخدم derivatives فقط</h3><p>دي أعلى مرحلة عائدًا.</p><ul><li>نلغي full-video fallback من الكارت.</li><li>لو preview ناقص نخلي thumbnail ثابت ونطلب generation في الخلفية.</li><li>نضيف `preview_ready` و`thumbnail_ready` في card metadata.</li><li>نخلي scan/import يجهز derivatives تلقائيًا.</li></ul></article>
+        <article class="phase"><h3>Phase 2 — Immutable caching</h3><p>نستفيد من فكرة Stash بشكل مباشر.</p><ul><li>نضيف version/fingerprint للـ derivative URL.</li><li>الـ versioned URL ياخد `max-age=31536000, immutable`.</li><li>tag/rating/character edits ما تغيرش version طالما source bytes ثابتة.</li></ul></article>
+        <article class="phase"><h3>Phase 3 — Scroll-safe visual mode</h3><p>نحافظ على الشكل الغني لكن نخليه أرخص وقت الحركة.</p><ul><li>وقت السكرول: مفيش blur/shadow ضخم أو بدء preview جديد.</li><li>بعد ما السكرول يقف: ترجع hover effects كاملة.</li><li>نفضل transform/opacity على المؤثرات اللي بتعمل paint كبير.</li></ul></article>
+        <article class="phase"><h3>Phase 4 — نراجع الـ virtualizers بالدليل</h3><p>بعد إزالة الـ spikes نعرف مين فعلًا بياكل الفريم.</p><ul><li>نحتفظ بـ VirtuosoGrid مبدئيًا.</li><li>نقيس Masonry على 100 / 1k / 10k metadata item.</li><li>نشيل الـ invisible full card من List.</li><li>نضبط overscan حسب السرعة والـ viewport.</li></ul></article>
+        <article class="phase"><h3>Phase 5 — Cursor API للمكتبات الكبيرة</h3><p>الـ virtualizer يحد DOM، والـ API لازم يحد data.</p><ul><li>نرجع compact card records بس.</li><li>SQL يعمل filter/sort قبل paging.</li><li>نجيب page/cursor جديدة قرب نهاية المحتوى المحمل.</li><li>نوقف `JSON.stringify` للكاتالوج كله.</li></ul></article>
+        <article class="phase"><h3>Phase 6 — Sprite scrubber اختياري</h3><p>بعد ما الأساس يوصل للهدف.</p><ul><li>sprite sheet + metadata/VTT.</li><li>تحميل عند أول hover مقصود.</li><li>throttle ~50ms.</li><li>مفيش seek للفيديو الأصلي داخل الكارت.</li></ul></article>
+      </div>
+    </section>
+
+    <section id="acceptance" class="section">
+      <div class="section-head"><div><div class="eyebrow">ACCEPTANCE GATES</div><h2>إمتى نقول إننا وصلنا 60 FPS فعلًا؟</h2></div><p>مش هنعتمد على متوسط جميل لمدة ثانيتين. لازم الأداء يفضل ثابت في run متكرر.</p></div>
+      <div class="grid g2">
+        <article class="card"><h3>الـ steady scroll المطلوب</h3><div class="budget"><div><b>≥58 FPS</b><span>median</span></div><div><b>≥55 FPS</b><span>p10</span></div><div><b>≤20–25ms</b><span>p95 frame</span></div><div><b>&lt;1%</b><span>&gt;33ms frames</span></div></div></article>
+        <article class="card"><h3>قواعد لازم تفضل صفر</h3><div class="budget"><div><b>0</b><span>original-video requests من Gallery</span></div><div><b>0</b><span>unbounded DOM growth</span></div><div><b>0</b><span>repeated &gt;100ms stalls</span></div><div><b>0</b><span>cold encode في steady scroll</span></div></div></article>
+      </div>
+
+      <div class="section" style="margin-bottom:0">
+        <details open><summary>Matrix القياس المقترح</summary><div class="inside"><ul><li>حجم البيانات: 43 الحقيقي، ثم 250، ثم 1,000، ثم 10,000 metadata item.</li><li>الحالة: cold browser/cold derivative، warm derivative/cold browser، warm/warm.</li><li>الأنماط: Grid / Masonry / List.</li><li>الميديا: images-only / videos-only / mixed.</li><li>الشكل: animations on/off، dark theme، Apple Glass، privacy blur.</li><li>سيناريو الفيديو: hover ثابت، ثم hover وبعدها scroll خارج الشاشة فورًا.</li></ul></div></details>
+        <details><summary>ليه 58–60 أحسن معيار من “60.0 ثابت”؟</summary><div class="inside">على شاشة 60Hz الـ `requestAnimationFrame` نفسه بيتذبذب حوالين 16.67ms بسبب compositor scheduling. اللي يهم المستخدم إننا ما نفوتش frames بشكل متكرر. علشان كده بنراقب median + p10 + p95 + نسبة long frames بدل رقم واحد.</div></details>
+        <details><summary>إيه اللي ماننسخهوش من Stash؟</summary><div class="inside"><ul><li>مانحولش My Space لصفحات 40 عنصر في الـ UX؛ نستخدم cursor loading وراء continuous scrolling.</li><li>مانرفعش كل thumbnails لـ640px تلقائيًا؛ الأفضل tiers و`srcset` حسب card size وDPR.</li><li>مانغيرش مكتبة الـ virtualization قبل profiler واضح.</li><li>مانبدأش sprite system قبل ما preview coverage والـ immutable cache يخلصوا.</li></ul></div></details>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="section-head"><div><div class="eyebrow">TARGET ARCHITECTURE</div><h2>الشكل النهائي اللي عايزين نوصل له</h2></div></div>
+      <div class="mono">SQLite: filtered + sorted + cursor page
+             |
+             v
+compact card metadata + versioned derivative URLs
+             |
+             v
+bounded client page cache
+             |
+             v
+Grid / Masonry / List virtualizer
+             |
+             +---- visible card ----> immutable thumbnail
+             |
+             +---- intentional hover + preview_ready ----> small WebM
+                                                   |
+                                            off-screen => pause/unmount
+
+ORIGINAL IMAGE / VIDEO  ------------------------> Viewer only
+
+Scan / Import --------> Background derivative queue --------> cache</div>
+    </section>
+
+    <footer class="glass footer">النسخة دي معمولة للقراءة العملية. النسخة التقنية الكاملة للـ agents موجودة جنبها باسم <code>stash-gallery-60fps-research.md</code>.</footer>
+  </main>
+
+  <script>
+    const buttons = [...document.querySelectorAll('[data-show]')];
+    const panels = [...document.querySelectorAll('[data-panel]')];
+    buttons.forEach(btn => btn.addEventListener('click', () => {
+      buttons.forEach(b => b.classList.toggle('active', b === btn));
+      panels.forEach(p => p.classList.toggle('active', p.dataset.panel === btn.dataset.show));
+    }));
+  </script>
+</body>
+</html>

@@ -17,6 +17,7 @@ import { getMediaPreviewSources, handleMediaPreviewError } from '../utils/mediaP
 
 const META = {
     tags: { title: 'Tags', singular: 'Tag', endpoint: 'tags', accent: 'var(--section-tags)' },
+    albums: { title: 'Albums', singular: 'Album', endpoint: 'albums', accent: 'var(--section-albums)' },
     studios: { title: 'Studios', singular: 'Studio', endpoint: 'studios', accent: 'var(--section-studios)' },
 };
 
@@ -27,7 +28,7 @@ async function requireJson(response, fallback) {
 }
 
 const readDetailId = (kind) => {
-    const match = window.location.hash.match(/^#metadata\/(tags|studios)\/(\d+)$/i);
+    const match = window.location.hash.match(/^#metadata\/(tags|albums|studios)\/(\d+)$/i);
     if (!match || match[1].toLowerCase() !== kind) return null;
     return Number(match[2]);
 };
@@ -64,6 +65,9 @@ const mediaForEntity = (kind, item, mediaList) => {
     return (Array.isArray(mediaList) ? mediaList : []).filter(media => {
         if (kind === 'studios') {
             return String(media?.studio || media?.studio_name || '').trim().toLocaleLowerCase() === normalized;
+        }
+        if (kind === 'albums') {
+            return String(media?.album || media?.album_name || '').trim().toLocaleLowerCase() === normalized;
         }
         return parseListValue(media?.tags ?? media?.tag_names)
             .some(tag => String(tag).trim().toLocaleLowerCase() === normalized);
@@ -222,6 +226,13 @@ export default function MetadataCatalogWorkspace({ kind = 'tags', onOpenEntity, 
     };
 
     const duplicateItem = async (item) => {
+        if (kind === 'albums') {
+            await createItem({
+                name: nextDuplicateName(items, item.name),
+                is_active: item.is_active !== false && item.is_active !== 0,
+            });
+            return;
+        }
         const payload = {
             name: nextDuplicateName(items, item.name),
             aliases: Array.isArray(item.aliases) ? [...item.aliases] : [],
@@ -322,12 +333,12 @@ export default function MetadataCatalogWorkspace({ kind = 'tags', onOpenEntity, 
         setEntityHash(kind, null);
     };
 
-    const columns = [
+    const standardColumns = [
         {
             id: 'name', label: 'Name', width: 300, minWidth: 160, grow: true, sortKey: 'name',
             render: item => (
                 <div className="metadata-catalog-name-cell">
-                    {(kind === 'tags' ? item.avatar_id : item.image_id) ? (
+                    {(kind === 'tags' ? item.avatar_id : kind === 'studios' ? item.image_id : null) ? (
                         <img src={`${API_BASE}/api/thumbnail/${kind === 'tags' ? item.avatar_id : item.image_id}`} alt="" />
                     ) : <span className="metadata-catalog-name-cell__fallback">{String(item.name || '?').slice(0, 1).toUpperCase()}</span>}
                     <div><strong className="entity-list-primary-text">{item.name}</strong>{item.parent_name && <small>↳ {item.parent_name}</small>}</div>
@@ -350,6 +361,14 @@ export default function MetadataCatalogWorkspace({ kind = 'tags', onOpenEntity, 
             ),
         },
     ];
+
+    const albumColumns = [
+        standardColumns[0],
+        standardColumns[1],
+        standardColumns[4],
+        standardColumns[5],
+    ];
+    const columns = kind === 'albums' ? albumColumns : standardColumns;
 
     if (detailId) {
         if (!selectedItem && loading) {
@@ -478,7 +497,7 @@ export default function MetadataCatalogWorkspace({ kind = 'tags', onOpenEntity, 
                 </div>
             </SectionCommandBar>
 
-            {error && !showCreate && <div className="metadata-catalog__error">{error}</div>}
+            {error && !showCreate && <div className="metadata-catalog__error" role="alert">{error}</div>}
 
             <div className={`metadata-catalog__content is-${viewMode}`}>
                 {viewMode === 'list' ? (
@@ -498,7 +517,7 @@ export default function MetadataCatalogWorkspace({ kind = 'tags', onOpenEntity, 
                 ) : visibleItems.length ? (
                     <div className="metadata-catalog-grid">
                         {visibleItems.map(item => {
-                            const imageId = kind === 'tags' ? item.avatar_id : item.image_id;
+                            const imageId = kind === 'tags' ? item.avatar_id : kind === 'studios' ? item.image_id : null;
                             return (
                                 <article key={item.id} className="metadata-catalog-card" tabIndex="0" onClick={event => openMediaModal(item, event)} onAuxClick={event => openDetail(item, event)} onContextMenu={event => openContextMenu(event, item)}>
                                     <div className="metadata-catalog-card__visual">
@@ -508,8 +527,8 @@ export default function MetadataCatalogWorkspace({ kind = 'tags', onOpenEntity, 
                                     <div className="metadata-catalog-card__body">
                                         <div className="metadata-catalog-card__title"><strong>{item.name}</strong><span className={item.is_active ? 'is-active' : ''}>{item.is_active ? 'Active' : 'Hidden'}</span></div>
                                         {item.parent_name && <small>Parent: {item.parent_name}</small>}
-                                        <p>{item.description || 'No description yet.'}</p>
-                                        {item.aliases?.length > 0 && <div className="metadata-catalog-card__aliases">{item.aliases.slice(0, 4).map(alias => <span key={alias}>{alias}</span>)}</div>}
+                                        <p>{kind === 'albums' ? `${Number(item.media_count) || 0} linked media in this album.` : (item.description || 'No description yet.')}</p>
+                                        {kind !== 'albums' && item.aliases?.length > 0 && <div className="metadata-catalog-card__aliases">{item.aliases.slice(0, 4).map(alias => <span key={alias}>{alias}</span>)}</div>}
                                         <div className="metadata-catalog-card__footer">
                                             <span>{Number(item.media_count) || 0} media</span>
                                             <div><button type="button" title="Open details in new tab" onClick={event => { event.stopPropagation(); window.open(entityUrl(kind, item.id), '_blank', 'noopener,noreferrer'); }}>↗</button><button type="button" onClick={event => { event.stopPropagation(); openMediaModal(item); }}>View media</button></div>

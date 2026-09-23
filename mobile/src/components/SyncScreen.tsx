@@ -1,8 +1,24 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
+
+import * as FileSystem from 'expo-file-system/legacy';
 
 import type { DeviceDescriptor, SyncOverview, SyncPeer, SyncTransport } from '../domain/sync';
-import { listSyncPeers, pairWithDesktop, setPeerTransport, syncAllPeers } from '../services/syncService';
+import {
+  type DownloadLocation,
+  type LastSyncReceipt,
+  type PeerConnectionProbe,
+  getDownloadLocation,
+  getLastSyncReceipt,
+  listSyncPeers,
+  pairWithDesktop,
+  probePeerConnection,
+  setDownloadLocationInternal,
+  setDownloadLocationSaf,
+  setPeerTransport,
+  syncAllPeers,
+} from '../services/syncService';
+import { getResponsiveLayout, radius, section, ui, withAlpha } from '../ui/theme';
 
 export function SyncScreen({
   device,
@@ -13,7 +29,10 @@ export function SyncScreen({
   overview: SyncOverview;
   onRefresh: () => Promise<void>;
 }) {
-  const [endpoint, setEndpoint] = useState('http://192.168.1.2:18472');
+  const { width, height } = useWindowDimensions();
+  const layout = getResponsiveLayout(width, height);
+  const compact = width < 560;
+  const [endpoint, setEndpoint] = useState('');
   const [pairingCode, setPairingCode] = useState('');
   const [transport, setTransport] = useState<SyncTransport>('usb');
   const [busy, setBusy] = useState(false);
@@ -25,18 +44,102 @@ export function SyncScreen({
   const [wifiValue, setWifiValue] = useState('');
   const [transportBusy, setTransportBusy] = useState('');
   const [transportMessage, setTransportMessage] = useState('');
+  const [downloadLocation, setDownloadLocation] = useState<DownloadLocation>({ type: 'internal' });
+  const [downloadBusy, setDownloadBusy] = useState(false);
+  const [downloadMessage, setDownloadMessage] = useState('');
+  const [connectionStatus, setConnectionStatus] = useState<Record<string, PeerConnectionProbe & { checking?: boolean }>>({});
+  const [lastSyncReceipt, setLastSyncReceipt] = useState<LastSyncReceipt | null>(null);
   const compactDeviceId = useMemo(
     () => `${device.deviceId.slice(0, 8)}…${device.deviceId.slice(-4)}`,
     [device.deviceId],
   );
 
   const refreshPeers = useCallback(async () => {
-    setPeers(await listSyncPeers());
+    const nextPeers = await listSyncPeers();
+    setPeers(nextPeers);
+    return nextPeers;
+  }, []);
+
+  const refreshDownloadLocation = useCallback(async () => {
+    setDownloadLocation(await getDownloadLocation());
+  }, []);
+
+  const refreshLastSyncReceipt = useCallback(async () => {
+    setLastSyncReceipt(await getLastSyncReceipt());
+  }, []);
+
+  const checkConnections = useCallback(async (items: SyncPeer[]) => {
+    if (!items.length) {
+      setConnectionStatus({});
+      return;
+    }
+    setConnectionStatus((current) => {
+      const next = { ...current };
+      for (const peer of items) {
+        next[peer.deviceId] = {
+          ...(current[peer.deviceId] ?? { online: false, checkedAt: '' }),
+          checking: true,
+        };
+      }
+      return next;
+    });
+    const checks = await Promise.all(items.map(async (peer) => [peer.deviceId, await probePeerConnection(peer)] as const));
+    setConnectionStatus((current) => {
+      const next = { ...current };
+      for (const [deviceId, status] of checks) next[deviceId] = { ...status, checking: false };
+      return next;
+    });
   }, []);
 
   useEffect(() => {
-    refreshPeers().catch(() => undefined);
-  }, [refreshPeers]);
+    refreshPeers()
+      .then((nextPeers) => checkConnections(nextPeers))
+      .catch(() => undefined);
+    refreshDownloadLocation().catch(() => undefined);
+    refreshLastSyncReceipt().catch(() => undefined);
+  }, [refreshPeers, refreshDownloadLocation, refreshLastSyncReceipt, checkConnections]);
+
+  useEffect(() => {
+    if (!peers.length) return undefined;
+    const timer = setInterval(() => {
+      checkConnections(peers).catch(() => undefined);
+    }, 10000);
+    return () => clearInterval(timer);
+  }, [peers, checkConnections]);
+
+  async function handleDownloadInternal() {
+    if (downloadBusy) return;
+    setDownloadBusy(true);
+    setDownloadMessage('');
+    try {
+      await setDownloadLocationInternal();
+      await refreshDownloadLocation();
+      setDownloadMessage('Internal storage selected for new downloads.');
+    } catch (error) {
+      setDownloadMessage(error instanceof Error ? error.message : String(error));
+    } finally {
+      setDownloadBusy(false);
+    }
+  }
+
+  async function handleDownloadPickFolder() {
+    if (downloadBusy) return;
+    setDownloadBusy(true);
+    setDownloadMessage('');
+    try {
+      const picked = await FileSystem.StorageAccessFramework.requestDirectoryPermissionsAsync();
+      if (!picked.granted) return;
+      const selection = describeSafDirectory(picked.directoryUri);
+      const label = selection.label;
+      await setDownloadLocationSaf(picked.directoryUri, label);
+      await refreshDownloadLocation();
+      setDownloadMessage(`Selected: ${selection.path}`);
+    } catch (error) {
+      setDownloadMessage(error instanceof Error ? error.message : String(error));
+    } finally {
+      setDownloadBusy(false);
+    }
+  }
 
   async function handlePair() {
     if (pairingCode.length !== 6 || (transport === 'wifi' && !endpoint.trim())) return;
@@ -47,7 +150,8 @@ export function SyncScreen({
       setPairingCode('');
       setMessage(`Paired with ${result.localDevice.name}`);
       await onRefresh();
-      await refreshPeers();
+      const nextPeers = await refreshPeers();
+      await checkConnections(nextPeers);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : String(error));
     } finally {
@@ -66,7 +170,8 @@ export function SyncScreen({
     setTransportMessage('');
     try {
       await setPeerTransport(peer.deviceId, next);
-      await refreshPeers();
+      const nextPeers = await refreshPeers();
+      await checkConnections(nextPeers);
     } catch (error) {
       setTransportMessage(error instanceof Error ? error.message : String(error));
     } finally {
@@ -81,7 +186,8 @@ export function SyncScreen({
     try {
       await setPeerTransport(peer.deviceId, 'wifi', wifiValue);
       setWifiEditFor(null);
-      await refreshPeers();
+      const nextPeers = await refreshPeers();
+      await checkConnections(nextPeers);
     } catch (error) {
       setTransportMessage(error instanceof Error ? error.message : String(error));
     } finally {
@@ -97,9 +203,16 @@ export function SyncScreen({
       const results = await syncAllPeers();
       const libraryItems = results.reduce((sum, result) => sum + result.libraryItems, 0);
       const pushed = results.reduce((sum, result) => sum + result.pushed, 0);
+      const blocked = results.reduce((sum, result) => sum + result.blocked.length, 0);
       const pulled = results.reduce((sum, result) => sum + result.pulled, 0);
-      setSyncMessage(`${libraryItems} library items · ${pushed} pushed · ${pulled} pulled`);
-      await Promise.all([onRefresh(), refreshPeers()]);
+      const firstBlocked = results.flatMap((result) => result.blocked)[0];
+      setSyncMessage(
+        blocked
+          ? `${libraryItems} library items · ${pushed} pushed · ${pulled} pulled · ${blocked} blocked · ${firstBlocked?.reason || 'review the blocked local change'}`
+          : `${libraryItems} library items · ${pushed} pushed · ${pulled} pulled`,
+      );
+      const [, nextPeers] = await Promise.all([onRefresh(), refreshPeers(), refreshLastSyncReceipt()]);
+      await checkConnections(nextPeers);
     } catch (error) {
       setSyncMessage(error instanceof Error ? error.message : String(error));
     } finally {
@@ -107,18 +220,65 @@ export function SyncScreen({
     }
   }
 
+  const onlinePeers = peers.filter((peer) => connectionStatus[peer.deviceId]?.online);
+  const anyChecking = peers.some((peer) => connectionStatus[peer.deviceId]?.checking);
+  const liveState: 'online' | 'checking' | 'offline' | 'unpaired' = !peers.length
+    ? 'unpaired'
+    : onlinePeers.length
+      ? 'online'
+      : anyChecking
+        ? 'checking'
+        : 'offline';
+  const livePeer = onlinePeers[0] ?? peers[0];
+
   return (
-    <ScrollView contentContainerStyle={styles.page}>
+    <ScrollView contentContainerStyle={[styles.page, { paddingHorizontal: layout.contentPadding }]}>
       <View>
         <Text style={styles.kicker}>DEVICE & SYNC</Text>
         <Text style={styles.title}>Connect your library</Text>
-        <Text style={styles.subtitle}>This tablet stays fully local-first. Pairing adds trusted PC sync without making the PC a required server.</Text>
+        <Text style={styles.subtitle}>This device stays fully local-first. Pairing adds trusted PC sync without making the PC a required server.</Text>
       </View>
 
       <View style={styles.grid}>
         <InfoCard label="Device" value={device.name} detail={`${device.deviceType} · ${compactDeviceId}`} />
         <InfoCard label="Paired PCs" value={String(overview.peerCount)} detail="Trusted desktop peers" />
         <InfoCard label="Pending changes" value={String(overview.pendingChangeCount)} detail="Offline queue" />
+        <InfoCard label="Blocked changes" value={String(overview.blockedChangeCount)} detail="Conflict or rejected" />
+      </View>
+
+      <View style={[
+        styles.connectionBanner,
+        compact && styles.wrapRow,
+        liveState === 'online' && styles.connectionBannerOnline,
+        liveState === 'offline' && styles.connectionBannerOffline,
+      ]}>
+        <View style={[styles.connectionDot, liveState === 'online' ? styles.connectionDotOnline : liveState === 'checking' ? styles.connectionDotChecking : styles.connectionDotOffline]} />
+        <View style={styles.connectionText}>
+          <Text style={styles.connectionKicker}>LIVE CONNECTION</Text>
+          <Text style={styles.connectionTitle}>
+            {liveState === 'online'
+              ? 'Connected to computer'
+              : liveState === 'checking'
+                ? 'Checking computer connection…'
+                : liveState === 'offline'
+                  ? 'Computer is not reachable'
+                  : 'No computer paired yet'}
+          </Text>
+          <Text style={styles.connectionDetail}>
+            {liveState === 'online' && livePeer
+              ? `${livePeer.name} · ${transportLabel(livePeer.transport)} · verified ${formatClock(connectionStatus[livePeer.deviceId]?.checkedAt)}`
+              : liveState === 'offline' && livePeer
+                ? `${livePeer.name} · ${transportLabel(livePeer.transport)} · last check ${formatClock(connectionStatus[livePeer.deviceId]?.checkedAt)}`
+                : liveState === 'checking'
+                  ? 'Testing the authenticated sync route now.'
+                  : 'Pair the Windows app below to enable live sync.'}
+          </Text>
+        </View>
+        {peers.length ? (
+          <Pressable disabled={anyChecking} onPress={() => checkConnections(peers)} style={[styles.checkButton, anyChecking && styles.disabled]}>
+            {anyChecking ? <ActivityIndicator size="small" color={ui.backgroundDeep} /> : <Text style={styles.checkButtonText}>Check now</Text>}
+          </Pressable>
+        ) : null}
       </View>
 
       <View style={styles.panel}>
@@ -126,32 +286,45 @@ export function SyncScreen({
           <View style={styles.syncHeaderText}>
             <Text style={styles.panelKicker}>SYNC NOW</Text>
             <Text style={styles.panelTitle}>Refresh metadata and PC media</Text>
-            <Text style={styles.body}>Remote files appear in Gallery immediately. Download only the files you want stored offline on this tablet.</Text>
+            <Text style={styles.body}>Remote files appear in Gallery immediately. Download only the files you want stored offline on this device.</Text>
           </View>
           <Pressable disabled={syncBusy || !peers.length} onPress={handleSync} style={[styles.button, (syncBusy || !peers.length) && styles.disabled]}>
-            {syncBusy ? <ActivityIndicator color="#080808" /> : <Text style={styles.buttonText}>Sync now</Text>}
+            {syncBusy ? <ActivityIndicator color={ui.backgroundDeep} /> : <Text style={styles.buttonText}>Sync now</Text>}
           </Pressable>
         </View>
         {peers.length ? (
           <View style={styles.peerList}>
             {peers.map((peer) => (
               <View key={peer.deviceId} style={styles.peerRow}>
-                <View style={styles.peerDot} />
+                <View style={[
+                  styles.peerDot,
+                  connectionStatus[peer.deviceId]?.online
+                    ? styles.connectionDotOnline
+                    : connectionStatus[peer.deviceId]?.checking
+                      ? styles.connectionDotChecking
+                      : styles.connectionDotOffline,
+                ]} />
                 <View style={styles.peerText}>
                   <Text style={styles.peerName}>{peer.name}</Text>
-                  <Text style={styles.peerEndpoint} numberOfLines={1}>{peer.endpoint}</Text>
-                  <View style={styles.peerTransportRow}>
+                  <Text style={styles.peerEndpoint} numberOfLines={1}>
+                    {connectionStatus[peer.deviceId]?.checking
+                      ? 'Checking connection…'
+                      : connectionStatus[peer.deviceId]?.online
+                        ? `Connected now · ${transportLabel(peer.transport)}`
+                        : `Not reachable · ${transportLabel(peer.transport)}`}
+                  </Text>
+                  <View style={[styles.peerTransportRow, compact && styles.wrapRow]}>
                     <Pressable disabled={transportBusy === peer.deviceId} onPress={() => handleTransport(peer, 'usb')} style={[styles.miniTransport, peer.transport === 'usb' && styles.miniTransportActive]}>
                       <Text style={[styles.miniTransportText, peer.transport === 'usb' && styles.miniTransportTextActive]}>USB</Text>
                     </Pressable>
                     <Pressable disabled={transportBusy === peer.deviceId} onPress={() => handleTransport(peer, 'wifi')} style={[styles.miniTransport, peer.transport === 'wifi' && styles.miniTransportActive]}>
                       <Text style={[styles.miniTransportText, peer.transport === 'wifi' && styles.miniTransportTextActive]}>Wi-Fi</Text>
                     </Pressable>
-                    {transportBusy === peer.deviceId ? <ActivityIndicator size="small" color="#ffb000" /> : null}
+                    {transportBusy === peer.deviceId ? <ActivityIndicator size="small" color={section.sync} /> : null}
                   </View>
                   {wifiEditFor === peer.deviceId ? (
-                    <View style={styles.wifiEditRow}>
-                      <TextInput value={wifiValue} onChangeText={setWifiValue} autoCapitalize="none" autoCorrect={false} placeholder="http://192.168.1.12:18472" placeholderTextColor="#666" style={[styles.input, styles.wifiInput]} />
+                    <View style={[styles.wifiEditRow, compact && styles.wrapRow]}>
+                      <TextInput value={wifiValue} onChangeText={setWifiValue} autoCapitalize="none" autoCorrect={false} placeholder="http://192.168.1.12:18472" placeholderTextColor={ui.textMuted} style={[styles.input, styles.wifiInput]} />
                       <Pressable disabled={!wifiValue.trim()} onPress={() => handleWifiSave(peer)} style={[styles.miniTransport, styles.miniTransportActive]}>
                         <Text style={[styles.miniTransportText, styles.miniTransportTextActive]}>Save</Text>
                       </Pressable>
@@ -170,46 +343,110 @@ export function SyncScreen({
           <Text style={styles.body}>Pair a Windows PC first.</Text>
         )}
         {syncMessage ? <Text style={styles.message}>{syncMessage}</Text> : null}
+        <View style={styles.syncReceipt}>
+          <View style={[styles.receiptDot, lastSyncReceipt ? styles.connectionDotOnline : styles.receiptDotMuted]} />
+          <View style={styles.receiptText}>
+            <Text style={styles.receiptTitle}>{lastSyncReceipt ? 'Last successful sync' : 'No completed sync yet'}</Text>
+            <Text style={styles.receiptDetail}>
+              {lastSyncReceipt
+                ? `${formatDateTime(lastSyncReceipt.completedAt)} · ${lastSyncReceipt.libraryItems} library items · ${lastSyncReceipt.pushed} pushed · ${lastSyncReceipt.pulled} pulled · ${lastSyncReceipt.blocked} blocked`
+                : 'Run Sync now after the computer is connected.'}
+            </Text>
+          </View>
+        </View>
       </View>
 
-      <View style={styles.panel}>
-        <Text style={styles.panelKicker}>PAIR WINDOWS PC</Text>
-        <Text style={styles.panelTitle}>Enter the LAN endpoint and six-digit code</Text>
-        <Text style={styles.body}>The code is generated by the My Space backend on the desktop and expires automatically.</Text>
-        <View style={styles.transportRow}>
-          <Pressable onPress={() => setTransport('usb')} style={[styles.transportButton, transport === 'usb' && styles.transportActive]}><Text style={styles.buttonText}>USB cable</Text></Pressable>
-          <Pressable onPress={() => setTransport('wifi')} style={[styles.transportButton, transport === 'wifi' && styles.transportActive]}><Text style={styles.buttonText}>Wi-Fi LAN</Text></Pressable>
-        </View>
-        {transport === 'usb' ? (
-          <View style={styles.usbEndpointHint}>
-            <Text style={styles.usbEndpointText}>USB cable uses the local USB tunnel endpoint automatically.</Text>
+      <View style={[styles.secondaryGrid, layout.isWide && styles.secondaryGridWide]}>
+        <View style={[styles.panel, layout.isWide && styles.secondaryPanel]}>
+          <Text style={styles.panelKicker}>DOWNLOADS</Text>
+          <Text style={styles.panelTitle}>Where downloaded files are kept</Text>
+          <Text style={styles.body}>Choose where new offline copies from the PC are stored.</Text>
+          <View style={[
+            styles.downloadSelection,
+            compact && styles.wrapRow,
+            downloadLocation.type === 'saf' && !downloadLocation.available && styles.downloadSelectionUnavailable,
+          ]}>
+            <View style={[
+              styles.connectionDot,
+              downloadLocation.type === 'saf' && !downloadLocation.available
+                ? styles.connectionDotOffline
+                : styles.connectionDotOnline,
+            ]} />
+            <View style={styles.downloadSelectionText}>
+              <Text style={styles.downloadSelectionTitle}>
+                {downloadLocation.type === 'saf'
+                  ? (downloadLocation.available ? 'SD card folder selected' : 'SD card folder unavailable')
+                  : 'Internal storage selected'}
+              </Text>
+              <Text style={styles.downloadPath} selectable numberOfLines={2}>
+                {downloadLocation.type === 'saf' ? describeSafDirectory(downloadLocation.uri).path : 'App internal storage'}
+              </Text>
+            </View>
+            <View style={[
+              styles.selectedBadge,
+              downloadLocation.type === 'saf' && !downloadLocation.available && styles.selectedBadgeUnavailable,
+            ]}>
+              <Text style={[
+                styles.selectedBadgeText,
+                downloadLocation.type === 'saf' && !downloadLocation.available && styles.selectedBadgeTextUnavailable,
+              ]}>
+                {downloadLocation.type === 'saf' && !downloadLocation.available ? 'RESELECT' : 'SELECTED'}
+              </Text>
+            </View>
           </View>
-        ) : (
-          <TextInput
-          value={endpoint}
-          onChangeText={setEndpoint}
-          autoCapitalize="none"
-          autoCorrect={false}
-          placeholder='http://192.168.1.2:18472'
-          placeholderTextColor="#666"
-          style={styles.input}
-          />
-        )}
-        <View style={styles.pairRow}>
-          <TextInput
-            value={pairingCode}
-            onChangeText={setPairingCode}
-            keyboardType="number-pad"
-            maxLength={6}
-            placeholder="000000"
-            placeholderTextColor="#666"
-            style={[styles.input, styles.codeInput]}
-          />
-          <Pressable disabled={busy || pairingCode.length !== 6} onPress={handlePair} style={[styles.button, (busy || pairingCode.length !== 6) && styles.disabled]}>
-            {busy ? <ActivityIndicator color="#080808" /> : <Text style={styles.buttonText}>Pair PC</Text>}
-          </Pressable>
+          <View style={[styles.transportRow, compact && styles.wrapRow]}>
+            <Pressable disabled={downloadBusy} onPress={handleDownloadInternal} style={[styles.miniTransport, styles.miniTransportTall, downloadLocation.type === 'internal' && styles.miniTransportActive]}>
+              <Text style={[styles.miniTransportText, downloadLocation.type === 'internal' && styles.miniTransportTextActive]}>Internal</Text>
+            </Pressable>
+            <Pressable disabled={downloadBusy} onPress={handleDownloadPickFolder} style={[styles.miniTransport, styles.miniTransportTall, downloadLocation.type === 'saf' && downloadLocation.available && styles.miniTransportActive]}>
+              {downloadBusy ? <ActivityIndicator size="small" color={ui.backgroundDeep} /> : <Text style={[styles.miniTransportText, downloadLocation.type === 'saf' && downloadLocation.available && styles.miniTransportTextActive]}>{downloadLocation.type === 'saf' ? (downloadLocation.available ? 'Change SD folder…' : 'Choose SD folder…') : 'SD card folder…'}</Text>}
+            </Pressable>
+          </View>
+          {downloadLocation.type === 'saf' && !downloadLocation.available ? (
+            <Text style={styles.downloadWarning}>The saved folder was moved, renamed, deleted, or its Android permission expired. Choose an existing folder before downloading.</Text>
+          ) : null}
+          {downloadMessage ? <Text style={styles.message}>{downloadMessage}</Text> : null}
         </View>
-        {message ? <Text style={styles.message}>{message}</Text> : null}
+
+        <View style={[styles.panel, layout.isWide && styles.secondaryPanel]}>
+          <Text style={styles.panelKicker}>PAIR WINDOWS PC</Text>
+          <Text style={styles.panelTitle}>Enter the LAN endpoint and six-digit code</Text>
+          <Text style={styles.body}>The code is generated by the My Space backend on the desktop and expires automatically.</Text>
+          <View style={[styles.transportRow, compact && styles.wrapRow]}>
+            <Pressable onPress={() => setTransport('usb')} style={[styles.transportButton, transport === 'usb' && styles.transportActive]}><Text style={styles.buttonText}>USB cable</Text></Pressable>
+            <Pressable onPress={() => setTransport('wifi')} style={[styles.transportButton, transport === 'wifi' && styles.transportActive]}><Text style={styles.buttonText}>Wi-Fi LAN</Text></Pressable>
+          </View>
+          {transport === 'usb' ? (
+            <View style={styles.usbEndpointHint}>
+              <Text style={styles.usbEndpointText}>USB cable uses the local USB tunnel endpoint automatically.</Text>
+            </View>
+          ) : (
+            <TextInput
+              value={endpoint}
+              onChangeText={setEndpoint}
+              autoCapitalize="none"
+              autoCorrect={false}
+              placeholder='http://192.168.1.2:18472'
+              placeholderTextColor={ui.textMuted}
+              style={styles.input}
+            />
+          )}
+          <View style={[styles.pairRow, compact && styles.wrapRow]}>
+            <TextInput
+              value={pairingCode}
+              onChangeText={setPairingCode}
+              keyboardType="number-pad"
+              maxLength={6}
+              placeholder="000000"
+              placeholderTextColor={ui.textMuted}
+              style={[styles.input, styles.codeInput]}
+            />
+            <Pressable disabled={busy || pairingCode.length !== 6} onPress={handlePair} style={[styles.button, (busy || pairingCode.length !== 6) && styles.disabled]}>
+              {busy ? <ActivityIndicator color={ui.backgroundDeep} /> : <Text style={styles.buttonText}>Pair PC</Text>}
+            </Pressable>
+          </View>
+          {message ? <Text style={styles.message}>{message}</Text> : null}
+        </View>
       </View>
 
       <View style={styles.panel}>
@@ -234,49 +471,123 @@ function InfoCard({ label, value, detail }: { label: string; value: string; deta
   );
 }
 
+function transportLabel(transport: SyncTransport) {
+  return transport === 'usb' ? 'USB cable' : 'Wi-Fi LAN';
+}
+
+function formatClock(value?: string | null) {
+  if (!value) return 'just now';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+function formatDateTime(value: string) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+}
+
+function describeSafDirectory(uri: string) {
+  let decoded = uri;
+  try {
+    decoded = decodeURIComponent(uri);
+  } catch {
+    // Keep the provider URI readable even if it contains malformed escaping.
+  }
+  const treePart = decoded.includes('/tree/') ? decoded.split('/tree/')[1]?.split('/')[0] ?? '' : '';
+  const [volumeId, ...relativeParts] = treePart.split(':');
+  const relativePath = relativeParts.join(':').replace(/^\/+/, '');
+  const root = volumeId === 'primary'
+    ? '/storage/emulated/0'
+    : volumeId
+      ? `/storage/${volumeId}`
+      : 'Selected storage';
+  const path = relativePath ? `${root}/${relativePath}` : root;
+  const segments = relativePath.split('/').filter(Boolean);
+  return {
+    path,
+    label: segments.at(-1) || (volumeId && volumeId !== 'primary' ? volumeId : 'Selected folder'),
+  };
+}
+
 const styles = StyleSheet.create({
-  page: { padding: 22, gap: 16, alignSelf: 'center', width: '100%', maxWidth: 1080 },
-  kicker: { color: '#ff4c9a', fontWeight: '900', letterSpacing: 2.4, fontSize: 10 },
-  title: { color: '#f5f5f5', fontSize: 30, fontWeight: '900', marginTop: 5 },
-  subtitle: { color: '#777', marginTop: 6, maxWidth: 650, lineHeight: 19, fontSize: 12 },
+  page: { paddingTop: 18, paddingBottom: 38, gap: 14, alignSelf: 'center', width: '100%', maxWidth: 1180, backgroundColor: ui.background },
+  kicker: { color: section.sync, fontWeight: '900', letterSpacing: 2.1, fontSize: 9 },
+  title: { color: ui.text, fontSize: 27, fontWeight: '900', marginTop: 4 },
+  subtitle: { color: ui.textSecondary, marginTop: 5, maxWidth: 680, lineHeight: 18, fontSize: 11 },
   grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
-  infoCard: { flexGrow: 1, flexBasis: 220, minWidth: 200, backgroundColor: '#111', borderWidth: 1, borderColor: '#252525', borderRadius: 16, padding: 15 },
-  infoLabel: { color: '#777', fontSize: 9, fontWeight: '900', letterSpacing: 1.1, textTransform: 'uppercase' },
-  infoValue: { color: '#eee', fontSize: 20, fontWeight: '900', marginTop: 7 },
-  infoDetail: { color: '#666', fontSize: 10, marginTop: 4 },
-  panel: { backgroundColor: '#101010', borderWidth: 1, borderColor: '#252525', borderRadius: 18, padding: 17, gap: 10 },
-  panelKicker: { color: '#ffb000', fontWeight: '900', fontSize: 9, letterSpacing: 1.5 },
-  panelTitle: { color: '#ededed', fontSize: 17, fontWeight: '900' },
-  body: { color: '#777', lineHeight: 18, fontSize: 11 },
-  input: { height: 46, backgroundColor: '#171717', color: '#eee', borderWidth: 1, borderColor: '#303030', borderRadius: 12, paddingHorizontal: 12 },
-  usbEndpointHint: { height: 46, backgroundColor: '#171717', borderWidth: 1, borderColor: '#303030', borderRadius: 12, justifyContent: 'center', paddingHorizontal: 12 },
-  usbEndpointText: { color: '#777', fontSize: 11 },
+  infoCard: { flexGrow: 1, flexBasis: 220, minWidth: 180, backgroundColor: ui.raised, borderWidth: 1, borderColor: ui.hairline, borderRadius: radius.md, padding: 14 },
+  infoLabel: { color: ui.textMuted, fontSize: 8, fontWeight: '900', letterSpacing: 1.1, textTransform: 'uppercase' },
+  infoValue: { color: ui.text, fontSize: 19, fontWeight: '900', marginTop: 6 },
+  infoDetail: { color: ui.textSecondary, fontSize: 9, marginTop: 4 },
+  connectionBanner: { minHeight: 78, paddingHorizontal: 15, paddingVertical: 12, borderRadius: radius.md, backgroundColor: ui.raised, borderWidth: 1, borderColor: ui.stroke, flexDirection: 'row', alignItems: 'center', gap: 12 },
+  connectionBannerOnline: { backgroundColor: withAlpha(ui.success, 0.08), borderColor: withAlpha(ui.success, 0.42) },
+  connectionBannerOffline: { backgroundColor: withAlpha(ui.error, 0.07), borderColor: withAlpha(ui.error, 0.42) },
+  connectionDot: { width: 9, height: 9, borderRadius: 99, flexShrink: 0 },
+  connectionDotOnline: { backgroundColor: ui.success },
+  connectionDotChecking: { backgroundColor: ui.warning },
+  connectionDotOffline: { backgroundColor: ui.error },
+  connectionText: { flex: 1, minWidth: 0 },
+  connectionKicker: { color: ui.textMuted, fontSize: 8, fontWeight: '900', letterSpacing: 1.4 },
+  connectionTitle: { color: ui.text, fontSize: 14, fontWeight: '900', marginTop: 3 },
+  connectionDetail: { color: ui.textSecondary, fontSize: 10, marginTop: 3 },
+  checkButton: { minWidth: 88, height: 36, paddingHorizontal: 12, borderRadius: radius.sm, backgroundColor: section.sync, alignItems: 'center', justifyContent: 'center' },
+  checkButtonText: { color: ui.backgroundDeep, fontSize: 10, fontWeight: '900' },
+  panel: { backgroundColor: ui.bar, borderWidth: 1, borderColor: ui.hairline, borderRadius: radius.md, padding: 16, gap: 10 },
+  secondaryGrid: { gap: 14 },
+  secondaryGridWide: { flexDirection: 'row', alignItems: 'stretch' },
+  secondaryPanel: { flex: 1, minWidth: 0 },
+  panelKicker: { color: section.sync, fontWeight: '900', fontSize: 9, letterSpacing: 1.5 },
+  panelTitle: { color: ui.text, fontSize: 16, fontWeight: '900' },
+  body: { color: ui.textSecondary, lineHeight: 17, fontSize: 10 },
+  input: { height: 44, backgroundColor: ui.input, color: ui.text, borderWidth: 1, borderColor: ui.stroke, borderRadius: radius.md, paddingHorizontal: 12 },
+  usbEndpointHint: { minHeight: 44, backgroundColor: ui.soft, borderWidth: 1, borderColor: ui.stroke, borderRadius: radius.md, justifyContent: 'center', paddingHorizontal: 12, paddingVertical: 8 },
+  usbEndpointText: { color: ui.textSecondary, fontSize: 10 },
   pairRow: { flexDirection: 'row', gap: 9, alignItems: 'center' },
   transportRow: { flexDirection: 'row', gap: 8 },
-  transportButton: { minWidth: 90, height: 36, backgroundColor: '#222', borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
-  transportActive: { backgroundColor: '#ffb000' },
-  codeInput: { width: 126, textAlign: 'center', letterSpacing: 3 },
-  button: { minWidth: 112, height: 46, backgroundColor: '#ffb000', borderRadius: 12, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 15 },
-  buttonText: { color: '#080808', fontWeight: '900' },
+  wrapRow: { flexWrap: 'wrap' },
+  transportButton: { minWidth: 90, height: 36, backgroundColor: ui.soft, borderWidth: 1, borderColor: ui.hairline, borderRadius: radius.sm, alignItems: 'center', justifyContent: 'center' },
+  transportActive: { backgroundColor: section.sync, borderColor: section.sync },
+  codeInput: { width: 126, minWidth: 126, flex: 0, textAlign: 'center', letterSpacing: 3 },
+  button: { minWidth: 112, height: 44, backgroundColor: section.sync, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 15 },
+  buttonText: { color: ui.backgroundDeep, fontWeight: '900' },
   disabled: { opacity: 0.35 },
-  message: { color: '#80d6ff', fontSize: 11 },
+  message: { color: ui.info, fontSize: 10 },
   syncHeaderRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 12, alignItems: 'center', justifyContent: 'space-between' },
   syncHeaderText: { flexGrow: 1, flexBasis: 260 },
   peerList: { gap: 7 },
-  peerRow: { minHeight: 46, paddingHorizontal: 11, paddingVertical: 8, borderRadius: 12, backgroundColor: '#151515', borderWidth: 1, borderColor: '#292929', flexDirection: 'row', alignItems: 'center', gap: 9 },
-  peerDot: { width: 7, height: 7, borderRadius: 99, backgroundColor: '#45d483' },
+  peerRow: { minHeight: 46, paddingHorizontal: 11, paddingVertical: 8, borderRadius: radius.md, backgroundColor: ui.soft, borderWidth: 1, borderColor: ui.hairline, flexDirection: 'row', alignItems: 'center', gap: 9 },
+  peerDot: { width: 7, height: 7, borderRadius: 99 },
   peerText: { flex: 1 },
-  peerName: { color: '#dcdcdc', fontSize: 11, fontWeight: '900' },
-  peerEndpoint: { color: '#666', fontSize: 9, marginTop: 2 },
-  peerPlatform: { color: '#8c8c8c', fontSize: 9, fontWeight: '800', textTransform: 'uppercase' },
+  peerName: { color: ui.text, fontSize: 11, fontWeight: '900' },
+  peerEndpoint: { color: ui.textMuted, fontSize: 9, marginTop: 2 },
+  peerPlatform: { color: ui.textSecondary, fontSize: 9, fontWeight: '800', textTransform: 'uppercase' },
   peerTransportRow: { flexDirection: 'row', gap: 6, marginTop: 7, alignItems: 'center' },
-  miniTransport: { minWidth: 64, height: 30, paddingHorizontal: 10, backgroundColor: '#222', borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
-  miniTransportActive: { backgroundColor: '#ffb000' },
-  miniTransportText: { color: '#eee', fontWeight: '900', fontSize: 10 },
-  miniTransportTextActive: { color: '#080808' },
+  miniTransport: { minWidth: 64, height: 30, paddingHorizontal: 10, backgroundColor: ui.soft, borderWidth: 1, borderColor: ui.hairline, borderRadius: radius.xs, alignItems: 'center', justifyContent: 'center' },
+  miniTransportTall: { minHeight: 38, paddingVertical: 8 },
+  miniTransportActive: { backgroundColor: section.sync, borderColor: section.sync },
+  miniTransportText: { color: ui.textSecondary, fontWeight: '900', fontSize: 10 },
+  miniTransportTextActive: { color: ui.backgroundDeep },
   wifiEditRow: { flexDirection: 'row', gap: 6, marginTop: 7, alignItems: 'center' },
   wifiInput: { flex: 1, height: 38 },
+  syncReceipt: { minHeight: 54, paddingHorizontal: 11, paddingVertical: 9, borderRadius: radius.md, backgroundColor: ui.backgroundDeep, borderWidth: 1, borderColor: ui.hairline, flexDirection: 'row', alignItems: 'center', gap: 9 },
+  receiptDot: { width: 7, height: 7, borderRadius: 99 },
+  receiptDotMuted: { backgroundColor: ui.textMuted },
+  receiptText: { flex: 1 },
+  receiptTitle: { color: ui.text, fontSize: 10, fontWeight: '900' },
+  receiptDetail: { color: ui.textMuted, fontSize: 9, marginTop: 3 },
+  downloadSelection: { minHeight: 66, paddingHorizontal: 12, paddingVertical: 10, borderRadius: radius.md, backgroundColor: withAlpha(ui.success, 0.08), borderWidth: 1, borderColor: withAlpha(ui.success, 0.38), flexDirection: 'row', alignItems: 'center', gap: 10 },
+  downloadSelectionUnavailable: { backgroundColor: withAlpha(ui.error, 0.08), borderColor: withAlpha(ui.error, 0.42) },
+  downloadSelectionText: { flex: 1, minWidth: 0 },
+  downloadSelectionTitle: { color: ui.text, fontSize: 11, fontWeight: '900' },
+  downloadPath: { color: ui.success, fontSize: 9, marginTop: 4 },
+  selectedBadge: { paddingHorizontal: 8, paddingVertical: 5, borderRadius: radius.md, backgroundColor: withAlpha(ui.success, 0.16) },
+  selectedBadgeText: { color: ui.success, fontSize: 8, fontWeight: '900', letterSpacing: 0.8 },
+  selectedBadgeUnavailable: { backgroundColor: withAlpha(ui.error, 0.16) },
+  selectedBadgeTextUnavailable: { color: ui.error },
+  downloadWarning: { color: ui.error, fontSize: 10, lineHeight: 16 },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 7 },
-  chip: { paddingHorizontal: 10, paddingVertical: 7, borderRadius: 999, backgroundColor: '#181818', borderWidth: 1, borderColor: '#2d2d2d' },
-  chipText: { color: '#aaa', fontSize: 10 },
+  chip: { paddingHorizontal: 10, paddingVertical: 7, borderRadius: radius.md, backgroundColor: ui.soft, borderWidth: 1, borderColor: ui.hairline },
+  chipText: { color: ui.textSecondary, fontSize: 10 },
 });

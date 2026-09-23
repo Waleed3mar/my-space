@@ -283,7 +283,8 @@ class ScannerAutomationTests(unittest.TestCase):
                 path TEXT UNIQUE NOT NULL,
                 is_active INTEGER DEFAULT 1,
                 images_enabled INTEGER DEFAULT 1,
-                videos_enabled INTEGER DEFAULT 1
+                videos_enabled INTEGER DEFAULT 1,
+                include_subfolders INTEGER NOT NULL DEFAULT 1
             );
             CREATE TABLE media_assets (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,

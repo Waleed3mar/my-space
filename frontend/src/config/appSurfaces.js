@@ -10,6 +10,7 @@ export const APP_SURFACES = [
     { id: 'automation', label: 'Automation', color: 'var(--section-automation)' },
     { id: 'characters', label: 'Characters', color: 'var(--section-characters)' },
     { id: 'tags', label: 'Tags', color: 'var(--section-tags)' },
+    { id: 'albums', label: 'Albums', color: 'var(--section-albums)' },
     { id: 'studios', label: 'Studios', color: 'var(--section-studios)' },
     { id: 'settings', label: 'Settings', color: 'var(--section-settings)' },
 ];
@@ -30,7 +31,7 @@ export const HOME_SHORTCUT_ACTIONS = [
     { id: 'add-media', label: 'Add / Scan Media', destination: 'gallery' },
     { id: 'add-character', label: 'Add Character', destination: 'characters' },
     { id: 'add-tag', label: 'Add Tag', destination: 'gallery' },
-    { id: 'add-album', label: 'Add Album', destination: 'gallery' },
+    { id: 'add-album', label: 'Add Album', destination: 'albums' },
     { id: 'refresh-media', label: 'Refresh Media', destination: 'gallery' },
     { id: 'open-sources', label: 'Open Media Sources', destination: 'settings' },
 ];

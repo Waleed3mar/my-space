@@ -1,6 +1,6 @@
 # My Space - Current State Handoff
 
-Updated: 2026-09-14
+Updated: 2026-09-22
 
 This file is the compact-safe handoff for the current My Space work. Read it together with `package-roadmap.md`, `visual-system.md`, `library-organization-architecture.md`, and `mobile-sync-architecture.md` before continuing package work.
 
@@ -38,6 +38,7 @@ Before this handoff update, the working tree contained only the user's pre-exist
 - Package 6 - Creative Tools & Import: repair baseline complete for the current scope.
 - Package 7 - Home & Visual Experience: repair baseline complete for the current scope.
 - Package 8 - Desktop & Special Systems: repair baseline complete for the current runtime scope; standalone distributable packaging remains a separate release task.
+- Active Android / Sync track: first local-first client and Windows sync foundation are implemented; stabilization is the current continuation point before generalized replication work.
 
 ## Latest completed work - Activity Center and Bulk Actions
 
@@ -108,13 +109,25 @@ Package 4's known Character-to-taxonomy coupling was subsequently repaired and t
 
 Package 7 - Home & Visual Experience has now completed its repair baseline. Home sections exclude Hidden/unavailable assets, empty/incomplete rules stay empty instead of exposing the whole library, and rule-only sections get stable fallback titles/status copy. Home configuration loading validates response shape and rapid settings writes are serialized so stale requests cannot overwrite newer edits. Album Slideshow now consumes actual My Space Album membership while preserving legacy folder-path slideshow configs; generic file serving now reports real MIME types, fixing GIF background fallback outside the catalog. Theme persistence, Motion & Brand, Custom CSS, and Home settings were revalidated in the running UI. Verification passed backend Python compilation, frontend lint with 0 errors plus the known `PluginsManager.jsx` warning, a successful 500-module production build, an isolated backend smoke on port 8001 with `image/gif` verified against an existing GIF, and live read-only Home/Settings smoke checks. The user's current server on port 8000 was left running because direct process replacement was blocked by the execution environment; the code itself was verified through the isolated fresh process.
 
-Package 8 - Desktop & Special Systems has completed its repair baseline for the current runtime scope. Mod Manager now uses `API_BASE`, has an explicit game-config API, supports both Electron local-path installs and browser/LAN upload installs, validates before queueing, runs installs through the shared task engine without blocking the event loop, surfaces failures, cleans uploaded temporary archives, and preserves the installed-path automation behavior. Mod rules/config resolution is no longer CWD-dependent. Electron now reuses a verified existing My Space backend or starts its own, waits for backend readiness before opening the window, and only owns the process it launched. `start.bat` / `start-server.bat` route through a non-destructive launcher that reuses My Space services and refuses foreign port conflicts instead of force-killing listeners; Vite is LAN-visible and strict on port 5173. The old root `Downloader.py` has no active code references and remains legacy reference material.
+Package 8 - Desktop & Special Systems has completed its repair baseline for the current runtime scope. Mod Manager now uses `API_BASE`, has an explicit game-config API, supports both Electron local-path installs and browser/LAN upload installs, validates before queueing, runs installs through the shared task engine without blocking the event loop, surfaces failures, cleans uploaded temporary archives, and preserves the installed-path automation behavior. Mod rules/config resolution is no longer CWD-dependent. Electron now reuses a verified existing My Space backend or starts its own, waits for backend readiness before opening the window, and only owns the process it launched. `start.bat` / `start-server.bat` route through a non-destructive launcher that reuses My Space services and refuses foreign port conflicts instead of force-killing listeners. The runtime port contract is frontend `18473` and backend/sync API `18472`; Vite remains LAN-visible and strict on its configured port. The old root `Downloader.py` has no active code references and remains legacy reference material.
 
 Verification for Package 8 includes Python compilation, 4 focused Desktop/Mods tests plus the existing 9 Tasks/Automation tests, frontend lint with 0 errors and only the known `PluginsManager.jsx` warning, a successful 500-module build, Electron syntax checking, launcher/runtime smoke, a fresh isolated backend smoke on port 8001, module-relative Mod rule loading from a different working directory, live backend restart onto the current code, and a live Mod Manager UI smoke. A self-contained installer/bundled-Python distribution pipeline is not present yet and is intentionally recorded as a separate release-packaging deliverable rather than being represented as completed.
 
+### Android / Sync implementation checkpoint — 2026-09-22
+
+The repository has moved materially beyond the earlier architecture-only mobile note. Commits through 423d0ab established an Expo/React Native Android client, local media Gallery/Viewer, Windows sync, USB/Wi-Fi transport groundwork, paginated library bootstrap, per-peer push receipts, and live transport status. The current dirty tree extends that foundation with LAN API protection and real desktop-side application of Android-originated metadata changes.
+
+Current desktop apply supports media_asset shadow state, media_replica, tag, album, character, media_tag, media_album, and character_media. Existing desktop mutation paths participate through sync-boundary reconciliation, so direct CRUD, bulk changes, imports, and helper-driven taxonomy changes are observed without adding fragile publish hooks to every endpoint.
+
+The 2026-09-22 stabilization pass adds strict duplicate-envelope validation for changeId, explicit cross-entity sync-ID collision rejection, mixed-outcome isolation tests, pagination coverage across rejected/conflict rows, and Android blocked-outcome persistence. A conflict/rejection no longer aborts the whole sync cycle or gets resent forever: it becomes visible blocked state while pull/bootstrap can continue. Android also drains more than one 500-change batch in one sync run. Browser pairing now keeps its bearer token only in HttpOnly cookies rather than also exposing it in JSON; Android/native peers still receive the token body because they store it in SecureStore and authenticate with headers. The Chrome extension now has a stable manifest identity and the backend/CORS allowlist trusts only that extension ID by default rather than any syntactically valid Chrome-extension origin.
+
+Verification after this pass includes 26 focused Sync/LAN tests passing, a broader 74-test backend regression passing after the final extension-origin tightening, Android TypeScript typecheck passing, Android Expo export bundling successfully, frontend lint passing with 0 errors and the known `PluginsManager.jsx` warning, and a 511-module production build passing. `adb devices` reported no attached Android device during the final live check, so the last validation layer is automated/build-level rather than a fresh physical-tablet smoke.
+
+Android now includes a basic local-first Data screen with create/rename producers for Tags, Albums, and Characters. The remaining boundaries are full-field/delete/relationship editing, a user-facing resolution/rebase workflow for blocked conflicts, and generalized File Transfer / Replication as the next large sync phase after this stabilization checkpoint.
+
 ## Long-term direction that remains active
 
-The tablet/mobile plan remains a cross-cutting architectural constraint, not the current implementation phase:
+The tablet/mobile plan remains a cross-cutting architectural constraint and is now also an active implementation track:
 
 - Tablet is a real local-first client, not merely a remote viewer.
 - Logical `MediaAsset` is separate from physical device replicas/locations.

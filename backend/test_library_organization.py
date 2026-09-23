@@ -109,6 +109,35 @@ class LibraryOrganizationTests(unittest.TestCase):
         conn.execute("PRAGMA foreign_keys=ON;")
         return conn
 
+    def test_media_pagination_is_optional_and_preserves_legacy_response(self):
+        conn = self.connection_factory()
+        for media_id in range(1, 6):
+            conn.execute(
+                "INSERT INTO media_assets (id, file_path, file_type, file_name, created_at) VALUES (?, ?, 'image', ?, ?)",
+                (media_id, f"missing-{media_id}.jpg", f"media-{media_id}.jpg", f"2026-09-{media_id:02d}T00:00:00"),
+            )
+        conn.commit()
+        conn.close()
+
+        legacy = backend_app.get_media(sort_by="date_added", order="asc", group_by="none")
+        self.assertIsInstance(legacy, list)
+        self.assertEqual(len(legacy), 5)
+
+        first = backend_app.get_media(sort_by="date_added", order="asc", group_by="none", limit=2, offset=0)
+        self.assertEqual(first["total"], 5)
+        self.assertEqual(first["offset"], 0)
+        self.assertEqual(first["limit"], 2)
+        self.assertTrue(first["has_more"])
+        self.assertEqual([item["id"] for item in first["items"]], [1, 2])
+
+        last = backend_app.get_media(sort_by="date_added", order="asc", group_by="none", limit=2, offset=4)
+        self.assertFalse(last["has_more"])
+        self.assertEqual([item["id"] for item in last["items"]], [5])
+
+        with self.assertRaises(HTTPException) as grouped_page:
+            backend_app.get_media(group_by="album", limit=2)
+        self.assertEqual(grouped_page.exception.status_code, 400)
+
     def test_partial_tag_update_preserves_advanced_metadata(self):
         conn = self.connection_factory()
         conn.execute("INSERT INTO tags (id, name) VALUES (10, 'Parent')")
@@ -299,6 +328,24 @@ class LibraryOrganizationTests(unittest.TestCase):
         album = conn.execute("SELECT name FROM albums WHERE id = 52").fetchone()
         conn.close()
         self.assertEqual(album["name"], "Two")
+
+    def test_album_registry_reports_media_count(self):
+        created = backend_app.manage_create_album(
+            backend_app.SourceUpdateSchema(name="Album One", is_active=True)
+        )
+        album_id = created["id"]
+
+        conn = self.connection_factory()
+        conn.execute(
+            "INSERT INTO media_assets (id, file_path, file_type, file_name, album_id) VALUES (1, 'album-one.jpg', 'image', 'album-one.jpg', ?)",
+            (album_id,),
+        )
+        conn.commit()
+        conn.close()
+
+        albums = backend_app.manage_get_albums()
+        self.assertEqual(albums[0]["name"], "Album One")
+        self.assertEqual(albums[0]["media_count"], 1)
 
     def test_studio_registry_crud_and_media_count(self):
         created = backend_app.manage_create_studio(

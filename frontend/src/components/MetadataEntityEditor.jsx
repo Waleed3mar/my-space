@@ -17,7 +17,7 @@ const initialDraft = (kind, item) => ({
     description: item?.description || '',
     url: kind === 'studios' ? (item?.url || '') : '',
     parentId: item?.parent_id ? String(item.parent_id) : '',
-    imageId: kind === 'studios' ? (item?.image_id ?? null) : (item?.avatar_id ?? null),
+    imageId: kind === 'albums' ? null : kind === 'studios' ? (item?.image_id ?? null) : (item?.avatar_id ?? null),
     favorite: Boolean(item?.favorite),
     active: item?.is_active !== false && item?.is_active !== 0,
 });
@@ -43,7 +43,8 @@ export default function MetadataEntityEditor({
     onDelete,
     onOpenMedia,
 }) {
-    const singular = kind === 'studios' ? 'Studio' : 'Tag';
+    const singular = kind === 'studios' ? 'Studio' : kind === 'albums' ? 'Album' : 'Tag';
+    const isAlbum = kind === 'albums';
     const { globalSettings } = useSettings();
     const enableAnimations = globalSettings?.enableAnimations ?? true;
     const [draft, setDraft] = useState(() => initialDraft(kind, item));
@@ -62,6 +63,10 @@ export default function MetadataEntityEditor({
         event.preventDefault();
         const name = draft.name.trim();
         if (!name || busy) return;
+        if (isAlbum) {
+            await onSave?.({ name, is_active: draft.active });
+            return;
+        }
         const payload = {
             name,
             aliases: splitAliases(draft.aliases),
@@ -101,21 +106,27 @@ export default function MetadataEntityEditor({
 
             <div className="metadata-entity-editor__layout">
                 <aside className="metadata-entity-editor__visual">
-                    <button type="button" className="metadata-entity-editor__image" onClick={() => setShowMediaSelector(true)}>
-                        {imageId ? (
-                            <img src={`${API_BASE}/api/thumbnail/${imageId}`} alt="" />
-                        ) : (
-                            <span><ImageIcon /><b>Choose image</b></span>
-                        )}
-                    </button>
-                    {imageId && (
-                        <button type="button" className="metadata-entity-editor__clear-image" onClick={() => setDraft(current => ({ ...current, imageId: null }))}>Remove image</button>
+                    {!isAlbum && (
+                        <>
+                            <button type="button" className="metadata-entity-editor__image" onClick={() => setShowMediaSelector(true)}>
+                                {imageId ? (
+                                    <img src={`${API_BASE}/api/thumbnail/${imageId}`} alt="" />
+                                ) : (
+                                    <span><ImageIcon /><b>Choose image</b></span>
+                                )}
+                            </button>
+                            {imageId && (
+                                <button type="button" className="metadata-entity-editor__clear-image" onClick={() => setDraft(current => ({ ...current, imageId: null }))}>Remove image</button>
+                            )}
+                        </>
                     )}
                     <div className="metadata-entity-editor__status-card">
-                        <label>
-                            <input type="checkbox" checked={draft.favorite} onChange={event => setDraft(current => ({ ...current, favorite: event.target.checked }))} />
-                            <span>Favorite</span>
-                        </label>
+                        {!isAlbum && (
+                            <label>
+                                <input type="checkbox" checked={draft.favorite} onChange={event => setDraft(current => ({ ...current, favorite: event.target.checked }))} />
+                                <span>Favorite</span>
+                            </label>
+                        )}
                         <label>
                             <input type="checkbox" checked={draft.active} onChange={event => setDraft(current => ({ ...current, active: event.target.checked }))} />
                             <span>Active</span>
@@ -130,18 +141,22 @@ export default function MetadataEntityEditor({
                         <input autoFocus value={draft.name} onChange={event => setDraft(current => ({ ...current, name: event.target.value }))} placeholder={`${singular} name`} />
                     </label>
 
-                    <label className="metadata-entity-editor__field">
-                        <span>Aliases</span>
-                        <input value={draft.aliases} onChange={event => setDraft(current => ({ ...current, aliases: event.target.value }))} placeholder="Alias one, Alias two" />
-                    </label>
+                    {!isAlbum && (
+                        <>
+                            <label className="metadata-entity-editor__field">
+                                <span>Aliases</span>
+                                <input value={draft.aliases} onChange={event => setDraft(current => ({ ...current, aliases: event.target.value }))} placeholder="Alias one, Alias two" />
+                            </label>
 
-                    <label className="metadata-entity-editor__field">
-                        <span>Parent {singular}</span>
-                        <select value={draft.parentId} onChange={event => setDraft(current => ({ ...current, parentId: event.target.value }))}>
-                            <option value="">None</option>
-                            {parentOptions.map(parent => <option key={parent.id} value={parent.id}>{parent.name}</option>)}
-                        </select>
-                    </label>
+                            <label className="metadata-entity-editor__field">
+                                <span>Parent {singular}</span>
+                                <select value={draft.parentId} onChange={event => setDraft(current => ({ ...current, parentId: event.target.value }))}>
+                                    <option value="">None</option>
+                                    {parentOptions.map(parent => <option key={parent.id} value={parent.id}>{parent.name}</option>)}
+                                </select>
+                            </label>
+                        </>
+                    )}
 
                     {kind === 'studios' && (
                         <label className="metadata-entity-editor__field">
@@ -150,25 +165,29 @@ export default function MetadataEntityEditor({
                         </label>
                     )}
 
-                    <label className="metadata-entity-editor__field is-wide">
-                        <span>Description</span>
-                        <textarea rows="8" value={draft.description} onChange={event => setDraft(current => ({ ...current, description: event.target.value }))} placeholder={`Notes, description and details for this ${singular.toLowerCase()}…`} />
-                    </label>
+                    {!isAlbum && (
+                        <label className="metadata-entity-editor__field is-wide">
+                            <span>Description</span>
+                            <textarea rows="8" value={draft.description} onChange={event => setDraft(current => ({ ...current, description: event.target.value }))} placeholder={`Notes, description and details for this ${singular.toLowerCase()}…`} />
+                        </label>
+                    )}
 
                     {error && <div className="metadata-entity-editor__error">{error}</div>}
                 </div>
             </div>
 
-            <MediaSelectorModal
-                mediaList={mediaList}
-                isOpen={showMediaSelector}
-                onClose={() => setShowMediaSelector(false)}
-                onSelect={(id) => {
-                    setDraft(current => ({ ...current, imageId: id }));
-                    setShowMediaSelector(false);
-                }}
-                title={`Choose ${singular} image`}
-            />
+            {!isAlbum && (
+                <MediaSelectorModal
+                    mediaList={mediaList}
+                    isOpen={showMediaSelector}
+                    onClose={() => setShowMediaSelector(false)}
+                    onSelect={(id) => {
+                        setDraft(current => ({ ...current, imageId: id }));
+                        setShowMediaSelector(false);
+                    }}
+                    title={`Choose ${singular} image`}
+                />
+            )}
         </form>
     );
 

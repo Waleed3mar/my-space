@@ -14,4 +14,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     },
   },
   setAppIcon: (variant) => ipcRenderer.invoke('app:set-icon', variant),
+  selectFolder: () => ipcRenderer.invoke('app:select-folder'),
+  sync: {
+    getDesktopTransport: () => ipcRenderer.invoke('sync:get-desktop-transport'),
+    retryUsbTunnel: () => ipcRenderer.invoke('sync:retry-usb-tunnel'),
+  },
 });

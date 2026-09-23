@@ -6,6 +6,10 @@ param(
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent $PSScriptRoot
 Set-Location $projectRoot
+$frontendPort = 18473
+$backendPort = 18472
+$env:MY_SPACE_FRONTEND_PORT = [string]$frontendPort
+$env:MY_SPACE_API_PORT = [string]$backendPort
 
 function Test-TcpPort {
     param([int]$Port)
@@ -27,12 +31,12 @@ function Test-TcpPort {
 }
 
 function Get-FrontendState {
-    if (-not (Test-TcpPort 5173)) {
+    if (-not (Test-TcpPort $frontendPort)) {
         return 'free'
     }
 
     try {
-        $response = Invoke-WebRequest -UseBasicParsing -Uri 'http://127.0.0.1:5173/' -TimeoutSec 2
+        $response = Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:${frontendPort}/" -TimeoutSec 2
         if ($response.StatusCode -eq 200 -and $response.Content -match '<title>My Space</title>') {
             return 'my-space'
         }
@@ -44,12 +48,12 @@ function Get-FrontendState {
 }
 
 function Get-BackendState {
-    if (-not (Test-TcpPort 8000)) {
+    if (-not (Test-TcpPort $backendPort)) {
         return 'free'
     }
 
     try {
-        $response = Invoke-RestMethod -Uri 'http://127.0.0.1:8000/api/status' -TimeoutSec 2
+        $response = Invoke-RestMethod -Uri "http://127.0.0.1:${backendPort}/api/status" -TimeoutSec 2
         if ($response.status -eq 'alive' -and $response.message -eq 'Python Engine is Ready') {
             return 'my-space'
         }
@@ -61,7 +65,7 @@ function Get-BackendState {
 }
 
 function Show-Addresses {
-    Write-Host '  This PC: http://localhost:5173'
+    Write-Host "  This PC: http://localhost:${frontendPort}"
     try {
         $route = Get-NetRoute -DestinationPrefix '0.0.0.0/0' |
             Sort-Object RouteMetric, InterfaceMetric |
@@ -71,24 +75,25 @@ function Show-Addresses {
                 Where-Object { $_.IPAddress -notlike '169.254.*' } |
                 Select-Object -First 1 -ExpandProperty IPAddress
             if ($address) {
-                Write-Host "  LAN:     http://${address}:5173"
+                Write-Host "  LAN app: http://${address}:${frontendPort}"
+                Write-Host "  Sync API: http://${address}:${backendPort}"
             }
         }
     }
     catch {
-        Write-Host '  LAN:     use this PC IPv4 address on port 5173'
+        Write-Host "  LAN:     use this PC IPv4 address on ports ${frontendPort} (app) and ${backendPort} (sync)"
     }
 }
 
 $frontendState = Get-FrontendState
 if ($frontendState -eq 'conflict') {
-    Write-Error 'Port 5173 is already used by another application. My Space will not stop that process.'
+    Write-Error "Port ${frontendPort} is already used by another application. My Space will not stop that process."
     exit 1
 }
 
 if ($Mode -eq 'Desktop') {
     if ($frontendState -eq 'my-space') {
-        Write-Host '[desktop] Reusing the existing My Space frontend on port 5173.'
+        Write-Host "[desktop] Reusing the existing My Space frontend on port ${frontendPort}."
         & npm run start:electron
         exit $LASTEXITCODE
     }
@@ -100,7 +105,7 @@ if ($Mode -eq 'Desktop') {
 
 $backendState = Get-BackendState
 if ($backendState -eq 'conflict') {
-    Write-Error 'Port 8000 is already used by another application. My Space will not stop that process.'
+    Write-Error "Port ${backendPort} is already used by another application. My Space will not stop that process."
     exit 1
 }
 

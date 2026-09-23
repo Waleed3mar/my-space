@@ -1,7 +1,7 @@
 import requests
 import json
 
-BASE_URL = "http://localhost:8000"
+BASE_URL = "http://localhost:18472"
 
 def test_save_session():
     url = f"{BASE_URL}/api/tools/perchance/save"

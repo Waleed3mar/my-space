@@ -5,6 +5,7 @@ import { useSettings } from '../context/SettingsContext';
 import { ACTIVITY_EVENT, ACTIVITY_OPEN_EVENT, confirmActivity } from '../lib/activityCenter';
 
 const MAX_NOTIFICATIONS = 50;
+const DEVICE_LINK_FRESH_MS = 45_000;
 const NOTICE_PRIORITY = {
     info: 1,
     success: 2,
@@ -63,6 +64,7 @@ export function GlobalStatusBar({ inFlow = false }) {
     const [logs, setLogs] = useState([]);
     const [activeTask, setActiveTask] = useState(null);
     const [isConnected, setIsConnected] = useState(false);
+    const [isDeviceConnected, setIsDeviceConnected] = useState(false);
     const [queueData, setQueueData] = useState({ queue: [], active: 0, current_task: null, is_paused: false });
 
     const [activeDrawer, setActiveDrawer] = useState(null);
@@ -134,6 +136,55 @@ export function GlobalStatusBar({ inFlow = false }) {
             // Connection state is represented by the WebSocket indicator.
         }
     }, []);
+
+    const fetchDeviceConnection = useCallback(async () => {
+        let usbTunnelReady = false;
+        let recentlySeenPeer = false;
+
+        try {
+            const transport = await (window.electronAPI?.sync?.getDesktopTransport?.() ?? Promise.resolve(null));
+            usbTunnelReady = Boolean(transport?.usbTunnelReady);
+        } catch {
+            usbTunnelReady = false;
+        }
+
+        if (!usbTunnelReady) {
+            try {
+                const response = await fetch(`${API_BASE}/api/sync/usb-status`, { cache: 'no-store' });
+                if (response.ok) {
+                    const status = await response.json();
+                    usbTunnelReady = Boolean(status?.ready);
+                }
+            } catch {
+                usbTunnelReady = false;
+            }
+        }
+
+        try {
+            const response = await fetch(`${API_BASE}/api/sync/desktop-status`, { cache: 'no-store' });
+            if (response.ok) {
+                const status = await response.json();
+                const now = Date.now();
+                recentlySeenPeer = (status?.peers || []).some((peer) => {
+                    const lastSeen = Date.parse(peer?.lastSeenAt || '');
+                    return Number.isFinite(lastSeen) && now - lastSeen <= DEVICE_LINK_FRESH_MS;
+                });
+            }
+        } catch {
+            recentlySeenPeer = false;
+        }
+
+        setIsDeviceConnected(usbTunnelReady || recentlySeenPeer);
+    }, []);
+
+    useEffect(() => {
+        const initialTimer = window.setTimeout(fetchDeviceConnection, 0);
+        const timer = window.setInterval(fetchDeviceConnection, 5000);
+        return () => {
+            window.clearTimeout(initialTimer);
+            window.clearInterval(timer);
+        };
+    }, [fetchDeviceConnection]);
 
     useEffect(() => {
         const onKey = (e) => {
@@ -481,15 +532,8 @@ export function GlobalStatusBar({ inFlow = false }) {
                         '--activity-bar-radius': `${activityBarRadius}px`
                     }}
                     onClick={() => toggleDrawer('summary')}
-                    role="button"
-                    tabIndex={0}
-                    onKeyDown={(event) => {
-                        if (event.key === 'Enter' || event.key === ' ') {
-                            event.preventDefault();
-                            toggleDrawer('summary');
-                        }
-                    }}
-                    aria-label="Open Activity Center summary"
+                    role="group"
+                    aria-label="Activity Center"
                 >
                     <div
                         id="status-bar-portal-target"
@@ -544,29 +588,24 @@ export function GlobalStatusBar({ inFlow = false }) {
                     </AnimatePresence>
 
                     <div className="activity-bar__controls" onClick={(event) => event.stopPropagation()}>
-                        <span className={`activity-summary-chevron ${activeDrawer === 'summary' ? 'is-open' : ''}`} title="Click the bar for summary"><ChevronUpIcon /></span>
+                        <button
+                            type="button"
+                            className={`activity-summary-chevron ${activeDrawer === 'summary' ? 'is-open' : ''}`}
+                            onClick={(event) => openFromButton(event, 'summary')}
+                            title="Summary"
+                            aria-label="Activity Center summary"
+                            aria-expanded={activeDrawer === 'summary'}
+                        >
+                            <ChevronUpIcon />
+                        </button>
                         <button
                             className={`activity-bar-control ${activeDrawer === 'info' ? 'is-active' : ''}`}
                             onClick={(event) => openFromButton(event, 'info')}
                             title="Information"
                             aria-label="Information"
+                            aria-expanded={activeDrawer === 'info'}
                         >
                             <InfoIcon />
-                        </button>
-
-                        <button
-                            className={`activity-operation-control ${queueData.current_task ? 'is-running' : ''} ${activeDrawer === 'operations' ? 'is-active' : ''}`}
-                            onClick={(event) => openFromButton(event, 'operations')}
-                            title="Operations"
-                        >
-                            <span className="activity-operation-control__state">
-                                {queueData.current_task ? <span className="activity-spinner" /> : <span className="activity-idle-dot" />}
-                            </span>
-                            <span className="activity-operation-control__copy">
-                                <strong>{queueData.current_task ? 'ACTIVE' : 'IDLE'}</strong>
-                                <em>{queueData.current_task ? (currentProgress != null ? `${currentProgress}%` : 'working') : (queueData.queue.length ? `${queueData.queue.length} queued` : 'ready')}</em>
-                            </span>
-                            {operationCount > 1 && <span className="activity-operation-control__count">{operationCount}</span>}
                         </button>
 
                         <button
@@ -574,10 +613,21 @@ export function GlobalStatusBar({ inFlow = false }) {
                             onClick={(event) => openFromButton(event, 'notifications')}
                             title="Notifications"
                             aria-label={`${unreadCount} unread notifications`}
+                            aria-expanded={activeDrawer === 'notifications'}
                         >
                             <span>N</span>
                             {unreadCount > 0 && <b>{unreadCount > 9 ? '9+' : unreadCount}</b>}
                         </button>
+                        <div
+                            className="activity-connection-indicator"
+                            title={`Frontend ↔ backend: ${isConnected ? 'connected' : 'disconnected'} · PC ↔ tablet: ${isConnected && isDeviceConnected ? 'connected' : 'disconnected'}`}
+                            role="status"
+                            aria-label={`Frontend to backend ${isConnected ? 'connected' : 'disconnected'}; PC to tablet ${isConnected && isDeviceConnected ? 'connected' : 'disconnected'}`}
+                        >
+                            <span className={`activity-connection-indicator__outer ${isConnected ? 'is-connected' : ''}`}>
+                                <span className={`activity-connection-indicator__inner ${isConnected && isDeviceConnected ? 'is-connected' : ''}`} />
+                            </span>
+                        </div>
                     </div>
                 </div>
             </div>

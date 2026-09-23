@@ -163,6 +163,17 @@ export default function EntityListView({
                                     className={`entity-list-cell entity-list-header-cell ${column.sortKey ? 'is-sortable' : ''}`}
                                     style={columnStyle(column)}
                                     onClick={() => handleSort(column)}
+                                    role={column.sortKey ? 'button' : undefined}
+                                    tabIndex={column.sortKey ? 0 : undefined}
+                                    aria-sort={column.sortKey && sortBy === column.sortKey
+                                        ? (sortOrder === 'asc' ? 'ascending' : 'descending')
+                                        : undefined}
+                                    onKeyDown={column.sortKey ? (event) => {
+                                        if (event.key === 'Enter' || event.key === ' ') {
+                                            event.preventDefault();
+                                            handleSort(column);
+                                        }
+                                    } : undefined}
                                 >
                                     <span className="entity-list-header-label">{column.label}</span>
                                     {column.sortKey && <SortIcon active={sortBy === column.sortKey} ascending={sortOrder === 'asc'} />}
@@ -198,6 +209,15 @@ export default function EntityListView({
                                             onMouseDown={(event) => onRowMouseDown?.(event, item, index)}
                                             onMouseEnter={(event) => onRowMouseEnter?.(event, item, index)}
                                             onContextMenu={(event) => onRowContextMenu?.(event, item, index)}
+                                            role={onRowClick ? 'button' : undefined}
+                                            tabIndex={onRowClick ? 0 : undefined}
+                                            aria-pressed={isRowSelected ? Boolean(isRowSelected(item)) : undefined}
+                                            onKeyDown={onRowClick ? (event) => {
+                                                if (event.key === 'Enter' || event.key === ' ') {
+                                                    event.preventDefault();
+                                                    onRowClick(event, item, index);
+                                                }
+                                            } : undefined}
                                         >
                                             {visibleColumns.map(column => (
                                                 <div

@@ -1696,6 +1696,8 @@ export function HomeCanvasInspector({
     );
 }
 
+const HOME_MEDIA_PICKER_BATCH_SIZE = 120;
+
 export function HomeMediaPicker({
     isOpen,
     mediaList,
@@ -1710,6 +1712,7 @@ export function HomeMediaPicker({
     const [search, setSearch] = useState('');
     const [activeFilter, setActiveFilter] = useState({ type: 'all', value: '' });
     const [expandedSections, setExpandedSections] = useState({});
+    const [visibleCount, setVisibleCount] = useState(HOME_MEDIA_PICKER_BATCH_SIZE);
     const [selectedIds, setSelectedIds] = useState(
         () => new Set((Array.isArray(initialIds) ? initialIds : []).map(Number)),
     );
@@ -1740,7 +1743,7 @@ export function HomeMediaPicker({
         { id: 'types', label: 'Media type', type: 'fileType', values: collectEntityValues(availableMedia, 'fileType').map(entry => ({ value: entry.label, label: entry.label, count: entry.count })) },
     ]), [availableMedia, entityCatalog]);
 
-    const items = useMemo(() => {
+    const filteredItems = useMemo(() => {
         const query = search.trim().toLowerCase();
         return availableMedia
             .filter(media => {
@@ -1757,9 +1760,16 @@ export function HomeMediaPicker({
                 }
                 return values.some(value => String(value).trim().toLowerCase() === filterValue);
             })
-            .filter(media => !query || String(media.file_name || '').toLowerCase().includes(query) || String(media.file_path || '').toLowerCase().includes(query))
-            .slice(0, 120);
+            .filter(media => !query || String(media.file_name || '').toLowerCase().includes(query) || String(media.file_path || '').toLowerCase().includes(query));
     }, [activeFilter, availableMedia, search]);
+
+    const visibleItems = useMemo(
+        () => filteredItems.slice(0, visibleCount),
+        [filteredItems, visibleCount],
+    );
+    const allFilteredSelected = selectionMode === 'multiple'
+        && filteredItems.length > 0
+        && filteredItems.every(media => selectedIds.has(Number(media.id)));
 
     if (!isOpen) return null;
 
@@ -1776,6 +1786,32 @@ export function HomeMediaPicker({
         });
     };
 
+    const toggleAllFiltered = () => {
+        if (selectionMode !== 'multiple' || filteredItems.length === 0) return;
+        setSelectedIds(current => {
+            const next = new Set(current);
+            const shouldDeselect = filteredItems.every(media => next.has(Number(media.id)));
+            filteredItems.forEach(media => {
+                const mediaId = Number(media.id);
+                if (shouldDeselect) next.delete(mediaId);
+                else next.add(mediaId);
+            });
+            return next;
+        });
+    };
+
+    const handleGridScroll = (event) => {
+        if (visibleCount >= filteredItems.length) return;
+        const element = event.currentTarget;
+        const distanceFromBottom = element.scrollHeight - element.scrollTop - element.clientHeight;
+        if (distanceFromBottom <= 320) {
+            setVisibleCount(current => Math.min(
+                current + HOME_MEDIA_PICKER_BATCH_SIZE,
+                filteredItems.length,
+            ));
+        }
+    };
+
     return (
         <div className="home-media-picker" onPointerDown={event => event.target === event.currentTarget && onClose?.()}>
             <div className="home-media-picker__dialog">
@@ -1787,19 +1823,39 @@ export function HomeMediaPicker({
                     <button type="button" onClick={onClose}>✕</button>
                 </div>
                 <div className="home-media-picker__search">
-                    <input autoFocus value={search} onChange={e => setSearch(e.target.value)} placeholder="Search file name or path…" />
+                    <input
+                        autoFocus
+                        value={search}
+                        onChange={e => {
+                            setSearch(e.target.value);
+                            setVisibleCount(HOME_MEDIA_PICKER_BATCH_SIZE);
+                        }}
+                        placeholder="Search file name or path…"
+                    />
                     <button
                         type="button"
                         className={activeFilter.type === 'all' && !search ? 'is-active' : ''}
                         onClick={() => {
                             setActiveFilter({ type: 'all', value: '' });
                             setSearch('');
+                            setVisibleCount(HOME_MEDIA_PICKER_BATCH_SIZE);
                         }}
                         title="Clear search and filters"
                     >
                         All media
                     </button>
-                    <span>{selectedIds.size} selected</span>
+                    {selectionMode === 'multiple' && (
+                        <button
+                            type="button"
+                            className={allFilteredSelected ? 'is-active' : ''}
+                            disabled={filteredItems.length === 0}
+                            onClick={toggleAllFiltered}
+                            title="Select or deselect every media item matching the current filters"
+                        >
+                            {allFilteredSelected ? 'Deselect filtered' : 'Select All'}
+                        </button>
+                    )}
+                    <span>{filteredItems.length} results · {selectedIds.size} selected</span>
                 </div>
                 <div className="home-media-picker__filters custom-scrollbar">
                     {filterSections.map(section => {
@@ -1824,7 +1880,10 @@ export function HomeMediaPicker({
                                                 key={`${section.id}-${option.value}`}
                                                 type="button"
                                                 className={`home-media-picker__filter-chip ${active ? 'is-active' : ''} ${option.media ? 'has-thumb' : ''}`}
-                                                onClick={() => setActiveFilter(active ? { type: 'all', value: '' } : { type: section.type, value: option.value })}
+                                                onClick={() => {
+                                                    setActiveFilter(active ? { type: 'all', value: '' } : { type: section.type, value: option.value });
+                                                    setVisibleCount(HOME_MEDIA_PICKER_BATCH_SIZE);
+                                                }}
                                                 title={option.label}
                                             >
                                                 {option.media && <img src={`${API_BASE}/api/thumbnail/${option.media.id}`} alt="" loading="lazy" />}
@@ -1839,19 +1898,30 @@ export function HomeMediaPicker({
                         );
                     })}
                 </div>
-                <div className="home-media-picker__grid">
-                    {items.map(media => {
+                <div className="home-media-picker__grid" onScroll={handleGridScroll}>
+                    {visibleItems.map(media => {
                         const selected = selectedIds.has(Number(media.id));
                         return (
                             <button key={media.id} type="button" className={selected ? 'is-selected' : ''} onClick={() => toggle(media.id)}>
-                                <img src={`${API_BASE}/api/thumbnail/${media.id}`} alt={media.file_name || 'Media'} loading="lazy" />
+                                <img
+                                    src={`${API_BASE}/api/thumbnail/${media.id}`}
+                                    alt={media.file_name || 'Media'}
+                                    loading="lazy"
+                                    decoding="async"
+                                    draggable="false"
+                                />
                                 <span className="home-media-picker__name">{media.file_name}</span>
                                 {media.file_type === 'video' && <span className="home-media-picker__video">VIDEO</span>}
                                 {selected && <span className="home-media-picker__check">✓</span>}
                             </button>
                         );
                     })}
-                    {items.length === 0 && <div className="home-media-picker__empty">No media found.</div>}
+                    {visibleItems.length < filteredItems.length && (
+                        <div className="home-media-picker__more">
+                            Showing {visibleItems.length} of {filteredItems.length}. Scroll to load more.
+                        </div>
+                    )}
+                    {filteredItems.length === 0 && <div className="home-media-picker__empty">No media found.</div>}
                 </div>
                 <div className="home-media-picker__footer">
                     <button type="button" onClick={() => setSelectedIds(new Set())}>Clear</button>

@@ -17,14 +17,22 @@ import hashlib
 import math
 import mimetypes
 import tempfile
+import re
+import socket
 import tkinter as tk
 from tkinter import filedialog
 import sqlite3
-from database import delete_media_asset_record, init_db, get_db_connection
+from database import (
+    delete_media_asset_record,
+    ensure_media_source_membership_table,
+    init_db,
+    get_db_connection,
+)
 from image_delivery import deliver_image, DEFAULT_CACHE_DIR
 from video_delivery import deliver_video, DEFAULT_VIDEO_CACHE_DIR
 from scanner import (
-    run_global_scan, run_generate_image_thumbnails, run_generate_video_previews,
+    run_global_scan, run_source_scan, run_generate_image_thumbnails, run_generate_video_previews,
+    run_clean_ghosts, _path_is_within,
     _get_file_metadata, _parse_resolution, generate_image_thumbnail,
     thumbnail_cache_path, preview_cache_path, remove_media_cache, cache_is_fresh,
     THUMBNAILS_DIR, PREVIEWS_DIR, FFMPEG_BIN, FFPROBE_BIN
@@ -40,7 +48,12 @@ from metadata_plugins import (
     StashCommunityScraper,
     metadata_custom_fields,
 )
-from sync_api import ensure_sync_schema, router as sync_router
+from sync_api import (
+    ensure_sync_schema,
+    is_local_client_host,
+    require_peer_request,
+    router as sync_router,
+)
 from fastapi import File, UploadFile, Form, WebSocket, WebSocketDisconnect
 import asyncio
 from typing import List, Optional, Dict, Any
@@ -156,6 +169,83 @@ run_dimension_migration()
 app = FastAPI()
 app.include_router(sync_router)
 metadata_plugins = PluginManager(get_db_connection)
+
+_FRONTEND_PORT = str(os.environ.get("MY_SPACE_FRONTEND_PORT", "18473"))
+
+
+def _local_frontend_origins() -> set:
+    hosts = {"localhost", "127.0.0.1", "[::1]"}
+    try:
+        hosts.add(socket.gethostname())
+        for info in socket.getaddrinfo(socket.gethostname(), None, family=socket.AF_INET):
+            address = info[4][0]
+            if address and not address.startswith("169.254."):
+                hosts.add(address)
+    except OSError:
+        pass
+    origins = {f"http://{host}:{_FRONTEND_PORT}" for host in hosts}
+    origins.update({f"https://{host}:{_FRONTEND_PORT}" for host in hosts})
+    configured = str(os.environ.get("MY_SPACE_ALLOWED_ORIGINS", "")).strip()
+    origins.update(item.strip().rstrip("/") for item in configured.split(",") if item.strip())
+    return origins
+
+
+_TRUSTED_FRONTEND_ORIGINS = _local_frontend_origins()
+
+_DEFAULT_EXTENSION_IDS = {"pjpkadokglgchdjhhonpdmdpfdilocgi"}
+
+
+def _trusted_extension_origins() -> set:
+    extension_ids = set(_DEFAULT_EXTENSION_IDS)
+    configured = str(os.environ.get("MY_SPACE_EXTENSION_IDS", "")).strip()
+    extension_ids.update(
+        item.strip().lower()
+        for item in configured.split(",")
+        if re.fullmatch(r"[a-p]{32}", item.strip().lower())
+    )
+    return {f"chrome-extension://{extension_id}" for extension_id in extension_ids}
+
+
+_TRUSTED_EXTENSION_ORIGINS = _trusted_extension_origins()
+
+
+def _is_trusted_browser_request(request) -> bool:
+    origin = str(request.headers.get("origin") or "").rstrip("/")
+    fetch_site = str(request.headers.get("sec-fetch-site") or "").lower()
+    if fetch_site == "cross-site":
+        return False
+    if not origin:
+        return True
+    return origin in _TRUSTED_FRONTEND_ORIGINS or origin in _TRUSTED_EXTENSION_ORIGINS
+
+
+@app.middleware("http")
+async def require_authenticated_lan_access(request: Request, call_next):
+    """Keep local desktop/extension access frictionless while protecting LAN APIs.
+
+    Sync routes keep their own peer/local checks. Remote browser clients pair once
+    using the existing trusted-device flow and then authenticate through the
+    HttpOnly peer cookies issued by /api/sync/pair.
+    """
+    client_host = request.client.host if request.client else ""
+    path = request.url.path
+    if request.method == "OPTIONS":
+        return await call_next(request)
+    if is_local_client_host(client_host):
+        if not _is_trusted_browser_request(request):
+            return JSONResponse(status_code=403, content={"detail": "Untrusted browser origin"})
+        return await call_next(request)
+    if path in {"/", "/api/status", "/api/lan-access/status"} or path.startswith("/api/sync/"):
+        return await call_next(request)
+
+    try:
+        require_peer_request(request, touch=False)
+    except HTTPException as error:
+        return JSONResponse(
+            status_code=error.status_code,
+            content={"detail": error.detail, "code": "LAN_AUTH_REQUIRED"},
+        )
+    return await call_next(request)
 
 FONT_MEDIA_TYPES = {
     ".ttf": "font/ttf",
@@ -354,7 +444,7 @@ async def startup_event():
 # Configure CORS
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"], # Allow all for local desktop app and extensions
+    allow_origins=sorted(_TRUSTED_FRONTEND_ORIGINS | _TRUSTED_EXTENSION_ORIGINS),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -364,6 +454,26 @@ app.add_middleware(
 @app.get("/")
 def read_root():
     return {"message": "My Space Backend is Running", "docs": "/docs"}
+
+
+@app.get("/api/lan-access/status")
+def lan_access_status(request: Request):
+    client_host = request.client.host if request.client else ""
+    if is_local_client_host(client_host):
+        return {"authRequired": False, "authenticated": True, "peer": None}
+    try:
+        peer = require_peer_request(request, touch=True)
+    except HTTPException:
+        return {"authRequired": True, "authenticated": False, "peer": None}
+    return {
+        "authRequired": True,
+        "authenticated": True,
+        "peer": {
+            "deviceId": peer["device_id"],
+            "name": peer["name"],
+            "deviceType": peer["device_type"],
+        },
+    }
 
 
 @app.get("/api/fonts")
@@ -398,6 +508,17 @@ def serve_font(font_id: str):
 
 @app.websocket("/api/ws/tasks")
 async def websocket_task_endpoint(websocket: WebSocket):
+    client_host = websocket.client.host if websocket.client else ""
+    if is_local_client_host(client_host):
+        if not _is_trusted_browser_request(websocket):
+            await websocket.close(code=4403, reason="Untrusted browser origin")
+            return
+    else:
+        try:
+            require_peer_request(websocket, touch=False)
+        except HTTPException:
+            await websocket.close(code=4401, reason="LAN authentication required")
+            return
     await task_manager.connect(websocket)
     try:
         # Send initial state
@@ -414,12 +535,18 @@ async def websocket_task_endpoint(websocket: WebSocket):
 
 @app.get("/api/browse_folder")
 def api_browse_folder():
-    root = tk.Tk()
-    root.withdraw()
-    root.attributes("-topmost", True)
-    folder_path = filedialog.askdirectory()
-    root.destroy()
-    return {"path": folder_path}
+    root = None
+    try:
+        root = tk.Tk()
+        root.withdraw()
+        root.attributes("-topmost", True)
+        folder_path = filedialog.askdirectory()
+        return {"path": folder_path}
+    except Exception as error:
+        raise HTTPException(status_code=503, detail=f"Folder picker is unavailable: {error}")
+    finally:
+        if root is not None:
+            root.destroy()
 
 class InstallModRequest(BaseModel):
     file_path: str
@@ -1057,6 +1184,57 @@ async def trigger_scan(req: Optional[ScanRequest] = None):
     })
     return {"message": "Scan and derivative warmup queued in task engine"}
 
+
+@app.post("/api/tasks/scan_sources")
+async def trigger_source_scan():
+    """Queue the lightweight source scan without derivative generation."""
+    task_id = str(uuid.uuid4())
+    global_tasks["queue"].append({
+        "id": task_id,
+        "name": "Scan Media Sources",
+        "func": run_global_scan,
+    })
+    return {"message": "Media source scan queued", "task_id": task_id}
+
+
+@app.post("/api/tasks/scan_sources/{loc_id}")
+async def trigger_single_source_scan(loc_id: int):
+    """Queue a lightweight scan for exactly one configured media source."""
+    conn = get_db_connection()
+    try:
+        source = conn.execute(
+            "SELECT id, path, is_active FROM scan_locations WHERE id = ?",
+            (loc_id,),
+        ).fetchone()
+    finally:
+        conn.close()
+
+    if not source:
+        raise HTTPException(status_code=404, detail="Media source not found")
+    if not source["is_active"]:
+        raise HTTPException(status_code=400, detail="Enable this media source before scanning it")
+
+    task_id = str(uuid.uuid4())
+    global_tasks["queue"].append({
+        "id": task_id,
+        "name": f"Scan Media Source: {source['path']}",
+        "func": run_source_scan,
+        "args": [loc_id],
+    })
+    return {"message": "Media source scan queued", "task_id": task_id, "source_id": loc_id}
+
+
+@app.post("/api/maintenance/clean-ghosts")
+async def trigger_clean_ghosts():
+    """Queue removal of orphaned/missing catalog records and generated caches."""
+    task_id = str(uuid.uuid4())
+    global_tasks["queue"].append({
+        "id": task_id,
+        "name": "Clean Ghost Media Records",
+        "func": run_clean_ghosts,
+    })
+    return {"message": "Ghost cleanup queued", "task_id": task_id}
+
 # --- Heavy Task Endpoints (Separated from Scan) ---
 
 class VideoPreviewRequest(BaseModel):
@@ -1081,7 +1259,11 @@ _thumbnail_task_running = False
 
 @app.get("/api/tasks/generate_thumbnails/status")
 def get_thumbnail_task_status():
-    return {"is_running": _thumbnail_task_running or global_tasks["active"] > 0}
+    return {
+        "is_running": _thumbnail_task_running
+        or global_tasks["active"] > 0
+        or len(global_tasks["queue"]) > 0
+    }
 
 @app.post("/api/tasks/generate_thumbnails")
 async def trigger_generate_thumbnails():
@@ -1202,7 +1384,13 @@ def serve_by_id(media_id: int):
 
 
 @app.get("/api/media")
-def get_media(sort_by: str = "date_added", order: str = "desc", group_by: str = "none"):
+def get_media(
+    sort_by: str = "date_added",
+    order: str = "desc",
+    group_by: str = "none",
+    limit: Optional[int] = None,
+    offset: int = 0,
+):
     # Build ORDER BY clause securely
     sort_mapping = {
         "name": "m.file_name",
@@ -1220,9 +1408,29 @@ def get_media(sort_by: str = "date_added", order: str = "desc", group_by: str = 
     
     order_col = sort_mapping.get(sort_by, "m.created_at")
     order_dir = "ASC" if order.lower() == "asc" else "DESC"
+    if offset < 0:
+        raise HTTPException(status_code=400, detail="offset must be non-negative")
+    page_limit = None
+    if limit is not None:
+        if group_by != "none":
+            raise HTTPException(status_code=400, detail="Paged media requests must use group_by=none")
+        page_limit = min(max(int(limit), 1), 2000)
 
     conn = get_db_connection()
     cursor = conn.cursor()
+    page_clause = ""
+    query_params = ()
+    total_count = None
+    if page_limit is not None:
+        total_count = cursor.execute('''
+            SELECT COUNT(*) AS total
+            FROM media_assets m
+            LEFT JOIN albums a ON m.album_id = a.id
+            WHERE (a.is_active = 1 OR m.album_id IS NULL)
+        ''').fetchone()["total"]
+        page_clause = " LIMIT ? OFFSET ?"
+        query_params = (page_limit, offset)
+
     cursor.execute(f'''
         SELECT m.*, a.name as album_name, s.name as studio_name,
                (SELECT json_group_array(t.name) 
@@ -1240,7 +1448,8 @@ def get_media(sort_by: str = "date_added", order: str = "desc", group_by: str = 
         LEFT JOIN studios s ON m.studio_id = s.id
         WHERE (a.is_active = 1 OR m.album_id IS NULL)
         ORDER BY {order_col} {order_dir}, m.id DESC
-    ''')
+        {page_clause}
+    ''', query_params)
     rows = cursor.fetchall()
     conn.close()
     
@@ -1275,6 +1484,15 @@ def get_media(sort_by: str = "date_added", order: str = "desc", group_by: str = 
         d['source_available'] = source_available
         assets.append(d)
         
+    if page_limit is not None:
+        return {
+            "items": assets,
+            "total": int(total_count or 0),
+            "offset": offset,
+            "limit": page_limit,
+            "has_more": offset + len(assets) < int(total_count or 0),
+        }
+
     if group_by == "none":
         return assets
     
@@ -1709,6 +1927,7 @@ class ScanLocationUpdate(BaseModel):
     images_enabled: bool = True
     videos_enabled: bool = True
     is_active: bool = True
+    include_subfolders: bool = True
 
 @app.get("/api/manage/sources/scan_locations")
 def get_scan_locations():
@@ -1720,11 +1939,20 @@ def get_scan_locations():
 
 @app.post("/api/manage/sources/scan_locations")
 def add_scan_location(req: ScanLocationUpdate):
+    source_path = os.path.abspath(os.path.expanduser(req.path.strip()))
+    if not os.path.isdir(source_path):
+        raise HTTPException(status_code=400, detail="The selected media source is not an accessible folder")
     conn = get_db_connection()
     try:
         cursor = conn.execute(
-            "INSERT INTO scan_locations (path, images_enabled, videos_enabled, is_active) VALUES (?, ?, ?, ?)",
-            (req.path, req.images_enabled, req.videos_enabled, req.is_active)
+            "INSERT INTO scan_locations (path, images_enabled, videos_enabled, is_active, include_subfolders) VALUES (?, ?, ?, ?, ?)",
+            (
+                source_path,
+                req.images_enabled,
+                req.videos_enabled,
+                req.is_active,
+                req.include_subfolders,
+            )
         )
         new_id = cursor.lastrowid
         conn.commit()
@@ -1732,26 +1960,92 @@ def add_scan_location(req: ScanLocationUpdate):
         conn.close()
         raise HTTPException(status_code=400, detail=str(e))
     conn.close()
-    return {"message": "Success", "id": new_id}
+    return {"message": "Success", "id": new_id, "path": source_path}
 
 @app.put("/api/manage/sources/scan_locations/{loc_id}")
 def update_scan_location(loc_id: int, req: ScanLocationUpdate):
     conn = get_db_connection()
-    conn.execute(
-        "UPDATE scan_locations SET path=?, images_enabled=?, videos_enabled=?, is_active=? WHERE id=?",
-        (req.path, req.images_enabled, req.videos_enabled, req.is_active, loc_id)
-    )
-    conn.commit()
-    conn.close()
-    return {"message": "Success"}
+    try:
+        current = conn.execute(
+            "SELECT path FROM scan_locations WHERE id=?", (loc_id,)
+        ).fetchone()
+        if not current:
+            raise HTTPException(status_code=404, detail="Media source not found")
+
+        source_path = os.path.abspath(os.path.expanduser(req.path.strip()))
+        current_path = os.path.abspath(os.path.expanduser(current["path"]))
+        if os.path.normcase(source_path) != os.path.normcase(current_path):
+            if not os.path.isdir(source_path):
+                raise HTTPException(
+                    status_code=400,
+                    detail="The selected media source is not an accessible folder",
+                )
+
+        conn.execute(
+            "UPDATE scan_locations SET path=?, images_enabled=?, videos_enabled=?, is_active=?, include_subfolders=? WHERE id=?",
+            (
+                source_path,
+                req.images_enabled,
+                req.videos_enabled,
+                req.is_active,
+                req.include_subfolders,
+                loc_id,
+            )
+        )
+        conn.commit()
+        return {"message": "Success", "path": source_path}
+    except HTTPException:
+        conn.rollback()
+        raise
+    except sqlite3.IntegrityError as error:
+        conn.rollback()
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    finally:
+        conn.close()
 
 @app.delete("/api/manage/sources/scan_locations/{loc_id}")
-def delete_scan_location(loc_id: int):
+def delete_scan_location(loc_id: int, remove_media: bool = False):
     conn = get_db_connection()
-    conn.execute("DELETE FROM scan_locations WHERE id=?", (loc_id,))
-    conn.commit()
-    conn.close()
-    return {"message": "Deleted"}
+    try:
+        source = conn.execute(
+            "SELECT id, path FROM scan_locations WHERE id=?", (loc_id,)
+        ).fetchone()
+        if not source:
+            raise HTTPException(status_code=404, detail="Media source not found")
+
+        removed_media = 0
+        if remove_media:
+            ensure_media_source_membership_table(conn)
+            assets = conn.execute(
+                """
+                SELECT m.id, m.file_path
+                FROM media_assets AS m
+                INNER JOIN media_source_membership AS membership
+                    ON membership.media_id = m.id
+                """
+            ).fetchall()
+            for asset in assets:
+                if not _path_is_within(asset["file_path"], source["path"]):
+                    continue
+                remove_media_cache(asset["id"], asset["file_path"])
+                delete_media_asset_record(conn, asset["id"])
+                removed_media += 1
+
+        conn.execute("DELETE FROM scan_locations WHERE id=?", (loc_id,))
+        conn.commit()
+        return {
+            "message": "Deleted",
+            "removed_media_records": removed_media,
+            "original_files_deleted": 0,
+        }
+    except HTTPException:
+        conn.rollback()
+        raise
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 class SourceUpdateSchema(BaseModel):
     name: str = None
@@ -1862,7 +2156,19 @@ def _validate_studio_parent(conn, studio_id: Optional[int], parent_id: Optional[
 @app.get("/api/manage/sources/albums")
 def manage_get_albums():
     conn = get_db_connection()
-    cursor = conn.execute("SELECT id, name, is_active FROM albums ORDER BY name ASC")
+    cursor = conn.execute(
+        """
+        SELECT
+            a.id,
+            a.name,
+            a.is_active,
+            COUNT(m.id) AS media_count
+        FROM albums a
+        LEFT JOIN media_assets m ON m.album_id = a.id
+        GROUP BY a.id, a.name, a.is_active
+        ORDER BY a.name ASC
+        """
+    )
     res = [dict(row) for row in cursor.fetchall()]
     conn.close()
     return res

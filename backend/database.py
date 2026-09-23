@@ -21,6 +21,35 @@ def get_db_connection():
     return conn
 
 
+def _path_is_within(path: str, root: str) -> bool:
+    """Return True when path belongs to root, including Windows drive/case rules."""
+    try:
+        path_abs = os.path.normcase(os.path.abspath(path))
+        root_abs = os.path.normcase(os.path.abspath(root))
+        return os.path.commonpath([path_abs, root_abs]) == root_abs
+    except (TypeError, ValueError):
+        return False
+
+
+def ensure_media_source_membership_table(conn):
+    """Ensure provenance storage exists for assets indexed by Sources Manager."""
+    conn.execute('''
+        CREATE TABLE IF NOT EXISTS media_source_membership (
+            media_id INTEGER PRIMARY KEY,
+            first_seen_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY(media_id) REFERENCES media_assets(id) ON DELETE CASCADE
+        )
+    ''')
+
+
+def mark_media_source_managed(conn, media_id: int):
+    """Record that an asset has been observed by the folder-source scanner."""
+    conn.execute(
+        "INSERT OR IGNORE INTO media_source_membership (media_id) VALUES (?)",
+        (media_id,),
+    )
+
+
 def sync_media_taxonomy_tags(conn, media_id: int, tag_names):
     """Persist media tags through the normalized taxonomy tables.
 
@@ -74,6 +103,7 @@ def delete_media_asset_record(conn, asset_id: int):
     keeps deletion behavior consistent now that foreign-key enforcement is on.
     The caller owns commit/rollback.
     """
+    ensure_media_source_membership_table(conn)
     conn.execute("UPDATE characters SET avatar_id = NULL WHERE avatar_id = ?", (asset_id,))
     conn.execute("UPDATE characters SET secondary_id = NULL WHERE secondary_id = ?", (asset_id,))
     conn.execute("UPDATE characters SET banner_id = NULL WHERE banner_id = ?", (asset_id,))
@@ -94,6 +124,7 @@ def delete_media_asset_record(conn, asset_id: int):
             except OSError:
                 pass
     conn.execute("DELETE FROM media_movies WHERE media_id = ?", (asset_id,))
+    conn.execute("DELETE FROM media_source_membership WHERE media_id = ?", (asset_id,))
     conn.execute("DELETE FROM media_assets WHERE id = ?", (asset_id,))
 
 
@@ -409,9 +440,28 @@ def init_db():
             is_active BOOLEAN DEFAULT 1,
             images_enabled BOOLEAN DEFAULT 1,
             videos_enabled BOOLEAN DEFAULT 1,
+            include_subfolders BOOLEAN NOT NULL DEFAULT 1,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
     ''')
+    cursor.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='media_source_membership'"
+    )
+    source_membership_already_existed = cursor.fetchone() is not None
+    ensure_media_source_membership_table(conn)
+    if not source_membership_already_existed:
+        # One-time provenance backfill for databases created before explicit
+        # source ownership existed. Only assets currently under a configured
+        # source are claimed; app-owned/imported media elsewhere remains free.
+        source_roots = [
+            row["path"]
+            for row in cursor.execute("SELECT path FROM scan_locations").fetchall()
+            if row["path"]
+        ]
+        if source_roots:
+            for asset in cursor.execute("SELECT id, file_path FROM media_assets").fetchall():
+                if any(_path_is_within(asset["file_path"], root) for root in source_roots):
+                    mark_media_source_managed(conn, asset["id"])
     cursor.execute('''
         CREATE TABLE IF NOT EXISTS video_markers (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -510,6 +560,10 @@ def init_db():
         pass
     cursor.execute("PRAGMA table_info(scan_locations)")
     scan_location_columns = {row[1] for row in cursor.fetchall()}
+    if 'include_subfolders' not in scan_location_columns:
+        cursor.execute(
+            'ALTER TABLE scan_locations ADD COLUMN include_subfolders BOOLEAN NOT NULL DEFAULT 1'
+        )
     if 'created_at' not in scan_location_columns:
         cursor.execute('ALTER TABLE scan_locations ADD COLUMN created_at TIMESTAMP')
     cursor.execute(

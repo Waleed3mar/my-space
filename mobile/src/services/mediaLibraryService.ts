@@ -1,10 +1,10 @@
 import * as Crypto from 'expo-crypto';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as VideoThumbnails from 'expo-video-thumbnails';
-import { Platform } from 'react-native';
+import { Image, Platform } from 'react-native';
 
-import type { GalleryMedia, MediaKind, ScanProgress, ScanResult, StorageSource } from '../domain/media';
-import { getDatabase } from '../storage/database';
+import type { GalleryMedia, MediaKind, MediaMetadata, ScanProgress, ScanResult, StorageSource } from '../domain/media';
+import { withDatabase } from '../storage/database';
 
 const IMAGE_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'webp', 'bmp', 'heic', 'heif', 'avif']);
 const GIF_EXTENSIONS = new Set(['gif']);
@@ -18,6 +18,24 @@ type ScannedEntry = {
   kind: MediaKind;
   sizeBytes: number | null;
   modifiedAt: number | null;
+};
+
+type MediaDimensions = {
+  width: number;
+  height: number;
+};
+
+type GalleryRow = {
+  asset_id: string;
+  kind: MediaKind;
+  display_name: string | null;
+  metadata_json: string;
+  updated_at: string;
+  uri: string;
+  size_bytes: number | null;
+  availability: GalleryMedia['availability'];
+  device_id: string;
+  source_name: string | null;
 };
 
 function decodeSafName(uri: string) {
@@ -100,13 +118,126 @@ async function collectMediaEntries(
   return { entries, errors, scannedEntries };
 }
 
-async function maybeCreateVideoPreview(uri: string) {
+function normalizeDimensions(width: number, height: number): MediaDimensions | null {
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return null;
+  return {
+    width: Math.round(width),
+    height: Math.round(height),
+  };
+}
+
+function dimensionsFromMetadata(metadata: MediaMetadata): MediaDimensions | null {
+  const width = Number(metadata.width ?? metadata.pixelWidth ?? 0);
+  const height = Number(metadata.height ?? metadata.pixelHeight ?? 0);
+  return normalizeDimensions(width, height);
+}
+
+async function getImageDimensions(uri: string): Promise<MediaDimensions | null> {
   try {
-    const result = await VideoThumbnails.getThumbnailAsync(uri, { time: 250, quality: 0.55 });
-    return result.uri;
+    const result = await Image.getSize(uri);
+    return normalizeDimensions(result.width, result.height);
   } catch {
     return null;
   }
+}
+
+async function createVideoPreview(uri: string) {
+  try {
+    const result = await VideoThumbnails.getThumbnailAsync(uri, { time: 250, quality: 0.55 });
+    return {
+      previewUri: result.uri,
+      dimensions: normalizeDimensions(result.width, result.height),
+    };
+  } catch {
+    return { previewUri: null, dimensions: null };
+  }
+}
+
+async function resolveLocalDimensions(
+  kind: MediaKind,
+  uri: string,
+  previewUri: string | null,
+): Promise<{ dimensions: MediaDimensions | null; previewUri: string | null }> {
+  if (kind === 'image' || kind === 'gif') {
+    return { dimensions: await getImageDimensions(uri), previewUri };
+  }
+  if (kind !== 'video') return { dimensions: null, previewUri };
+
+  if (previewUri) {
+    const dimensions = await getImageDimensions(previewUri);
+    if (dimensions) return { dimensions, previewUri };
+  }
+  const preview = await createVideoPreview(uri);
+  return preview;
+}
+
+async function runWithConcurrency<T>(items: T[], concurrency: number, worker: (item: T) => Promise<void>) {
+  let nextIndex = 0;
+  const workerCount = Math.min(Math.max(concurrency, 1), items.length);
+  await Promise.all(Array.from({ length: workerCount }, async () => {
+    while (nextIndex < items.length) {
+      const item = items[nextIndex];
+      nextIndex += 1;
+      await worker(item);
+    }
+  }));
+}
+
+async function backfillLocalDimensions(media: GalleryMedia[]) {
+  const candidates = media.filter((item) => (
+    item.availability === 'local'
+    && (item.kind === 'image' || item.kind === 'gif' || item.kind === 'video')
+    && !dimensionsFromMetadata(item.metadata)
+  ));
+  if (!candidates.length) return;
+
+  const updates: Array<{ assetId: string; metadata: MediaMetadata }> = [];
+  await runWithConcurrency(candidates, 6, async (item) => {
+    const resolved = await resolveLocalDimensions(item.kind, item.uri, item.previewUri);
+    if (!resolved.dimensions) return;
+    const metadata: MediaMetadata = {
+      ...item.metadata,
+      width: resolved.dimensions.width,
+      height: resolved.dimensions.height,
+    };
+    if (resolved.previewUri && resolved.previewUri !== item.previewUri) {
+      metadata.previewUri = resolved.previewUri;
+      item.previewUri = resolved.previewUri;
+    }
+    item.metadata = metadata;
+    updates.push({ assetId: item.assetId, metadata });
+  });
+
+  if (!updates.length) return;
+  await withDatabase(async (db) => {
+    await db.withTransactionAsync(async () => {
+      for (const update of updates) {
+        const current = await db.getFirstAsync<{ metadata_json: string }>(
+          'SELECT metadata_json FROM media_assets WHERE asset_id = ?',
+          update.assetId,
+        );
+        let latestMetadata: MediaMetadata = {};
+        try {
+          latestMetadata = JSON.parse(current?.metadata_json || '{}') as MediaMetadata;
+        } catch {
+          latestMetadata = {};
+        }
+        const mergedMetadata: MediaMetadata = {
+          ...latestMetadata,
+          width: update.metadata.width,
+          height: update.metadata.height,
+        };
+        if (typeof update.metadata.previewUri === 'string') {
+          mergedMetadata.previewUri = update.metadata.previewUri;
+        }
+        await db.runAsync(
+          'UPDATE media_assets SET metadata_json = ? WHERE asset_id = ?',
+          JSON.stringify(mergedMetadata),
+          update.assetId,
+        );
+      }
+    });
+  });
 }
 
 export async function requestStorageSource(): Promise<StorageSource | null> {
@@ -114,63 +245,65 @@ export async function requestStorageSource(): Promise<StorageSource | null> {
   const permission = await FileSystem.StorageAccessFramework.requestDirectoryPermissionsAsync();
   if (!permission.granted) return null;
 
-  const db = await getDatabase();
-  const existing = await db.getFirstAsync<{
-    source_id: string;
-    name: string;
-    directory_uri: string;
-    enabled: number;
-    created_at: string;
-    last_scanned_at: string | null;
-  }>('SELECT * FROM storage_sources WHERE directory_uri = ?', permission.directoryUri);
-  if (existing) {
-    return {
-      sourceId: existing.source_id,
-      name: existing.name,
-      directoryUri: existing.directory_uri,
-      enabled: Boolean(existing.enabled),
-      createdAt: existing.created_at,
-      lastScannedAt: existing.last_scanned_at,
-    };
-  }
+  return withDatabase(async (db) => {
+    const existing = await db.getFirstAsync<{
+      source_id: string;
+      name: string;
+      directory_uri: string;
+      enabled: number;
+      created_at: string;
+      last_scanned_at: string | null;
+    }>('SELECT * FROM storage_sources WHERE directory_uri = ?', permission.directoryUri);
+    if (existing) {
+      return {
+        sourceId: existing.source_id,
+        name: existing.name,
+        directoryUri: existing.directory_uri,
+        enabled: Boolean(existing.enabled),
+        createdAt: existing.created_at,
+        lastScannedAt: existing.last_scanned_at,
+      };
+    }
 
-  const source: StorageSource = {
-    sourceId: Crypto.randomUUID(),
-    name: decodeSafName(permission.directoryUri),
-    directoryUri: permission.directoryUri,
-    enabled: true,
-    createdAt: new Date().toISOString(),
-    lastScannedAt: null,
-  };
-  await db.runAsync(
-    `INSERT INTO storage_sources(source_id, name, directory_uri, enabled, created_at, last_scanned_at)
-     VALUES (?, ?, ?, 1, ?, NULL)`,
-    source.sourceId,
-    source.name,
-    source.directoryUri,
-    source.createdAt,
-  );
-  return source;
+    const source: StorageSource = {
+      sourceId: Crypto.randomUUID(),
+      name: decodeSafName(permission.directoryUri),
+      directoryUri: permission.directoryUri,
+      enabled: true,
+      createdAt: new Date().toISOString(),
+      lastScannedAt: null,
+    };
+    await db.runAsync(
+      `INSERT INTO storage_sources(source_id, name, directory_uri, enabled, created_at, last_scanned_at)
+       VALUES (?, ?, ?, 1, ?, NULL)`,
+      source.sourceId,
+      source.name,
+      source.directoryUri,
+      source.createdAt,
+    );
+    return source;
+  });
 }
 
 export async function listStorageSources(): Promise<StorageSource[]> {
-  const db = await getDatabase();
-  const rows = await db.getAllAsync<{
-    source_id: string;
-    name: string;
-    directory_uri: string;
-    enabled: number;
-    created_at: string;
-    last_scanned_at: string | null;
-  }>('SELECT * FROM storage_sources WHERE enabled = 1 ORDER BY created_at ASC');
-  return rows.map((row) => ({
-    sourceId: row.source_id,
-    name: row.name,
-    directoryUri: row.directory_uri,
-    enabled: Boolean(row.enabled),
-    createdAt: row.created_at,
-    lastScannedAt: row.last_scanned_at,
-  }));
+  return withDatabase(async (db) => {
+    const rows = await db.getAllAsync<{
+      source_id: string;
+      name: string;
+      directory_uri: string;
+      enabled: number;
+      created_at: string;
+      last_scanned_at: string | null;
+    }>('SELECT * FROM storage_sources WHERE enabled = 1 ORDER BY created_at ASC');
+    return rows.map((row) => ({
+      sourceId: row.source_id,
+      name: row.name,
+      directoryUri: row.directory_uri,
+      enabled: Boolean(row.enabled),
+      createdAt: row.created_at,
+      lastScannedAt: row.last_scanned_at,
+    }));
+  });
 }
 
 export async function scanStorageSource(
@@ -186,6 +319,8 @@ export async function scanStorageSource(
       assetChangeId: string;
       replicaChangeId: string;
       previewUri: string | null;
+      width: number | null;
+      height: number | null;
       metadataJson: string;
     }
   >;
@@ -197,13 +332,17 @@ export async function scanStorageSource(
     const changeSeed = `${entry.name}|${entry.sizeBytes ?? ''}|${entry.modifiedAt ?? ''}`;
     const assetChangeId = await stableId(`change|media_asset|${assetId}|${changeSeed}`);
     const replicaChangeId = await stableId(`change|media_replica|${replicaId}|${changeSeed}`);
-    const previewUri = entry.kind === 'video' ? await maybeCreateVideoPreview(entry.uri) : entry.uri;
-    const metadata = {
+    const resolved = entry.kind === 'video'
+      ? await resolveLocalDimensions(entry.kind, entry.uri, null)
+      : await resolveLocalDimensions(entry.kind, entry.uri, entry.uri);
+    const previewUri = entry.kind === 'video' ? resolved.previewUri : entry.uri;
+    const metadata: MediaMetadata = {
       source: 'android-saf',
       sourceId: source.sourceId,
       extension: getExtension(entry.name),
       modifiedAt: entry.modifiedAt,
       previewUri,
+      ...(resolved.dimensions || {}),
     };
     prepared.push({
       ...entry,
@@ -212,6 +351,8 @@ export async function scanStorageSource(
       assetChangeId,
       replicaChangeId,
       previewUri,
+      width: resolved.dimensions?.width ?? null,
+      height: resolved.dimensions?.height ?? null,
       metadataJson: JSON.stringify(metadata),
     });
     onProgress?.({
@@ -221,10 +362,10 @@ export async function scanStorageSource(
     });
   }
 
-  const db = await getDatabase();
   const now = new Date().toISOString();
-  await db.withTransactionAsync(async () => {
-    await db.runAsync(
+  await withDatabase(async (db) => {
+    await db.withTransactionAsync(async () => {
+      await db.runAsync(
       `UPDATE media_replicas
        SET availability = 'missing', updated_at = ?
        WHERE source_id = ? AND device_id = ?`,
@@ -233,8 +374,19 @@ export async function scanStorageSource(
       deviceId,
     );
 
-    for (const entry of prepared) {
-      await db.runAsync(
+      for (const entry of prepared) {
+        const existingAsset = await db.getFirstAsync<{ revision: number }>(
+        'SELECT revision FROM media_assets WHERE asset_id = ?',
+        entry.assetId,
+      );
+        const existingReplica = await db.getFirstAsync<{ revision: number }>(
+        'SELECT revision FROM media_replicas WHERE replica_id = ?',
+        entry.replicaId,
+      );
+        const assetBaseRevision = Number(existingAsset?.revision ?? 0);
+        const replicaBaseRevision = Number(existingReplica?.revision ?? 0);
+
+        await db.runAsync(
         `INSERT INTO media_assets(asset_id, kind, display_name, metadata_json, revision, updated_at, deleted_at)
          VALUES (?, ?, ?, ?, 0, ?, NULL)
          ON CONFLICT(asset_id) DO UPDATE SET
@@ -249,7 +401,7 @@ export async function scanStorageSource(
         entry.metadataJson,
         now,
       );
-      await db.runAsync(
+        await db.runAsync(
         `INSERT INTO media_replicas(replica_id, asset_id, device_id, source_id, uri, size_bytes, fingerprint, availability, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, NULL, 'local', ?)
          ON CONFLICT(replica_id) DO UPDATE SET
@@ -271,11 +423,12 @@ export async function scanStorageSource(
         source: 'android-saf',
         extension: getExtension(entry.name),
         modifiedAt: entry.modifiedAt,
+        ...(entry.width && entry.height ? { width: entry.width, height: entry.height } : {}),
       };
-      await db.runAsync(
+        await db.runAsync(
         `INSERT OR IGNORE INTO sync_changes
           (change_id, entity_type, entity_id, operation, payload_json, base_revision, created_at)
-         VALUES (?, 'media_asset', ?, 'upsert', ?, 0, ?)`,
+         VALUES (?, 'media_asset', ?, 'upsert', ?, ?, ?)`,
         entry.assetChangeId,
         entry.assetId,
         JSON.stringify({
@@ -286,12 +439,13 @@ export async function scanStorageSource(
           updatedAt: now,
           deletedAt: null,
         }),
+        assetBaseRevision,
         now,
       );
-      await db.runAsync(
+        await db.runAsync(
         `INSERT OR IGNORE INTO sync_changes
           (change_id, entity_type, entity_id, operation, payload_json, base_revision, created_at)
-         VALUES (?, 'media_replica', ?, 'upsert', ?, 0, ?)`,
+         VALUES (?, 'media_replica', ?, 'upsert', ?, ?, ?)`,
         entry.replicaChangeId,
         entry.replicaId,
         JSON.stringify({
@@ -303,30 +457,20 @@ export async function scanStorageSource(
           availability: 'local',
           updatedAt: now,
         }),
+        replicaBaseRevision,
         now,
       );
-    }
+      }
 
-    await db.runAsync('UPDATE storage_sources SET last_scanned_at = ? WHERE source_id = ?', now, source.sourceId);
+      await db.runAsync('UPDATE storage_sources SET last_scanned_at = ? WHERE source_id = ?', now, source.sourceId);
+    });
   });
 
   return { mediaFound: prepared.length, errors: scan.errors, scannedEntries: scan.scannedEntries };
 }
 
 export async function listGalleryMedia(limit = 2000): Promise<GalleryMedia[]> {
-  const db = await getDatabase();
-  const rows = await db.getAllAsync<{
-    asset_id: string;
-    kind: MediaKind;
-    display_name: string | null;
-    metadata_json: string;
-    updated_at: string;
-    uri: string;
-    size_bytes: number | null;
-    availability: GalleryMedia['availability'];
-    device_id: string;
-    source_name: string | null;
-  }>(
+  const rows = await withDatabase((db) => db.getAllAsync<GalleryRow>(
     `SELECT a.asset_id, a.kind, a.display_name, a.metadata_json, a.updated_at,
             r.uri, r.size_bytes, r.availability, r.device_id, s.name AS source_name
      FROM media_assets a
@@ -342,12 +486,12 @@ export async function listGalleryMedia(limit = 2000): Promise<GalleryMedia[]> {
      ORDER BY a.updated_at DESC
      LIMIT ?`,
     limit,
-  );
+  ));
 
-  return rows.map((row) => {
-    let metadata: Record<string, unknown> = {};
+  const media = rows.map((row) => {
+    let metadata: MediaMetadata = {};
     try {
-      metadata = JSON.parse(row.metadata_json || '{}') as Record<string, unknown>;
+      metadata = JSON.parse(row.metadata_json || '{}') as MediaMetadata;
     } catch {
       metadata = {};
     }
@@ -363,8 +507,10 @@ export async function listGalleryMedia(limit = 2000): Promise<GalleryMedia[]> {
       sourceName: row.source_name,
       metadata,
       updatedAt: row.updated_at,
-    };
+    } satisfies GalleryMedia;
   });
+  await backfillLocalDimensions(media);
+  return media;
 }
 
 export function formatBytes(bytes: number | null) {

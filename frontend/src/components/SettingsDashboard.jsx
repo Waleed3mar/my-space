@@ -3,6 +3,8 @@ import { useSettings } from '../context/SettingsContext';
 import { API_BASE } from '../config';
 import { MissingDimensionsModal } from './MissingDimensionsModal';
 import PluginsManager from './PluginsManager';
+import DesktopSyncSettings from './DesktopSyncSettings';
+import { confirmActivity, notifyActivity } from '../lib/activityCenter';
 
 const requireApiSuccess = async (response, fallbackMessage) => {
     const data = await response.json().catch(() => ({}));
@@ -33,7 +35,7 @@ const SETTINGS_NAV_GROUPS = [
     {
         label: 'System',
         items: [
-            { id: 'tasks', label: 'Processing' },
+            { id: 'desktop_sync', label: 'Desktop Sync' },
             { id: 'plugins', label: 'Plugins' },
         ],
     },
@@ -117,8 +119,7 @@ const SettingsDashboard = () => {
     
     // Management States
     const [scanLocations, setScanLocations] = useState([]);
-    const [manageAlbums, setManageAlbums] = useState([]);
-    const [manageTags, setManageTags] = useState([]);
+    const [sourceAddBusy, setSourceAddBusy] = useState(false);
     const [visualDetailGroups, setVisualDetailGroups] = useState([]);
     const [newVisualDetailGroup, setNewVisualDetailGroup] = useState('');
     const [visualDetailGroupEdits, setVisualDetailGroupEdits] = useState({});
@@ -161,16 +162,12 @@ const SettingsDashboard = () => {
         
         const loadManagementData = async () => {
              try {
-                 const [locsRes, albRes, tagsRes, detailGroupsRes] = await Promise.all([
+                 const [locsRes, detailGroupsRes] = await Promise.all([
                      fetch(`${API_BASE}/api/manage/sources/scan_locations`),
-                     fetch(`${API_BASE}/api/manage/sources/albums`),
-                     fetch(`${API_BASE}/api/manage/sources/tags`),
                      fetch(`${API_BASE}/api/character-visual-detail-groups`),
                  ]);
-                 const [locs, albs, tgs, detailGroups] = await Promise.all([locsRes.json(), albRes.json(), tagsRes.json(), detailGroupsRes.json()]);
+                 const [locs, detailGroups] = await Promise.all([locsRes.json(), detailGroupsRes.json()]);
                  if(Array.isArray(locs)) setScanLocations(locs);
-                 if(Array.isArray(albs)) setManageAlbums(albs);
-                 if(Array.isArray(tgs)) setManageTags(tgs);
                  if(Array.isArray(detailGroups)) setVisualDetailGroups(detailGroups);
              } catch(err) { console.error("Management fetch error", err); }
         };
@@ -303,6 +300,182 @@ const SettingsDashboard = () => {
         }
     };
 
+    const addFolderSource = async () => {
+        if (sourceAddBusy) return;
+        setSourceAddBusy(true);
+        try {
+            let folderPath = '';
+            if (window.electronAPI?.selectFolder) {
+                folderPath = await window.electronAPI.selectFolder();
+            } else {
+                const picker = await requireApiSuccess(await fetch(`${API_BASE}/api/browse_folder`), 'Folder picker is unavailable.');
+                folderPath = picker.path || '';
+            }
+            if (!folderPath) return;
+
+            const added = await requireApiSuccess(await fetch(`${API_BASE}/api/manage/sources/scan_locations`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    path: folderPath,
+                    images_enabled: true,
+                    videos_enabled: true,
+                    is_active: true,
+                    include_subfolders: true,
+                }),
+            }), 'Could not add the media folder.');
+            const normalizedPath = added.path || folderPath;
+            setScanLocations(previous => [{
+                id: added.id,
+                path: normalizedPath,
+                images_enabled: 1,
+                videos_enabled: 1,
+                is_active: 1,
+                include_subfolders: 1,
+            }, ...previous]);
+            notifyActivity({
+                level: 'success',
+                source: 'Settings',
+                title: 'Media folder added',
+                message: 'Source saved. Scan it when you are ready.',
+            });
+        } catch (error) {
+            notifyActivity({ level: 'error', source: 'Settings', title: 'Could not add media folder', message: error.message || 'Folder source creation failed.' });
+        } finally {
+            setSourceAddBusy(false);
+        }
+    };
+
+    const queueMediaOperation = async ({ endpoint, title, message, body }) => {
+        try {
+            const response = await fetch(`${API_BASE}${endpoint}`, {
+                method: 'POST',
+                ...(body ? {
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(body),
+                } : {}),
+            });
+            await requireApiSuccess(response, `${title} could not be queued.`);
+            setIsGenerating(true);
+            window.dispatchEvent(new Event('my-space-task-queue-changed'));
+            notifyActivity({ level: 'success', source: 'Settings', title, message });
+        } catch (error) {
+            notifyActivity({ level: 'error', source: 'Settings', title: `${title} failed`, message: error.message });
+        }
+    };
+
+    const scanFolderSource = async (loc) => {
+        await queueMediaOperation({
+            endpoint: `/api/tasks/scan_sources/${loc.id}`,
+            title: 'Media source scan',
+            message: `Queued only for ${loc.path}`,
+        });
+    };
+
+    const removeFolderSource = async (loc) => {
+        const removeSource = await confirmActivity(
+            `Remove “${loc.path}” from Sources Manager? Files on the drive will stay untouched.`,
+            {
+                title: 'Remove media source',
+                confirmLabel: 'Continue',
+                cancelLabel: 'Cancel',
+                tone: 'danger',
+            },
+        );
+        if (!removeSource) return;
+
+        const removeIndexedMedia = await confirmActivity(
+            'Also remove this folder’s indexed media records, thumbnails, hover previews, and generated cache from My Space? Original media files will not be deleted.',
+            {
+                title: 'Clean media from this source?',
+                confirmLabel: 'Remove media + cache',
+                cancelLabel: 'Keep indexed media',
+                tone: 'warning',
+            },
+        );
+
+        try {
+            const data = await requireApiSuccess(await fetch(
+                `${API_BASE}/api/manage/sources/scan_locations/${loc.id}?remove_media=${removeIndexedMedia ? 'true' : 'false'}`,
+                { method: 'DELETE' },
+            ), 'Could not remove the media source.');
+            setScanLocations(previous => previous.filter(item => item.id !== loc.id));
+            notifyActivity({
+                level: 'success',
+                source: 'Settings',
+                title: 'Media source removed',
+                message: removeIndexedMedia
+                    ? `${data.removed_media_records || 0} indexed media records and their generated cache were removed. Original files were kept.`
+                    : 'Indexed media was kept in the library. Clean Ghosts can remove it later if you choose.',
+            });
+        } catch (error) {
+            notifyActivity({ level: 'error', source: 'Settings', title: 'Could not remove media source', message: error.message });
+        }
+    };
+
+    const updateFolderSource = async (loc, changes) => {
+        const next = { ...loc, ...changes };
+        try {
+            await requireApiSuccess(await fetch(`${API_BASE}/api/manage/sources/scan_locations/${loc.id}`, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(next),
+            }), 'Could not update the media source.');
+            setScanLocations(previous => previous.map(item => item.id === loc.id ? {
+                ...item,
+                ...Object.fromEntries(Object.entries(changes).map(([key, value]) => [key, typeof value === 'boolean' ? (value ? 1 : 0) : value])),
+            } : item));
+        } catch (error) {
+            notifyActivity({ level: 'error', source: 'Settings', title: 'Media source update failed', message: error.message });
+        }
+    };
+
+    const cleanGhostMedia = async () => {
+        const confirmed = await confirmActivity(
+            'Remove source-managed media records and generated cache that no longer belong to any source, plus missing source-managed files from sources that are currently reachable? Imports and tool-owned media outside Sources Manager are left alone. Original media files are never deleted.',
+            {
+                title: 'Clean ghost media',
+                confirmLabel: 'Clean Ghosts',
+                cancelLabel: 'Cancel',
+                tone: 'warning',
+            },
+        );
+        if (!confirmed) return;
+        await queueMediaOperation({
+            endpoint: '/api/maintenance/clean-ghosts',
+            title: 'Ghost cleanup',
+            message: 'Queued. The activity bar will show progress and the final removed-record count.',
+        });
+    };
+
+    const clearGeneratedMediaCache = async () => {
+        const confirmed = await confirmActivity(
+            'Clear generated thumbnails, hover previews, browser image derivatives, and seekable video proxies? Original media and library records stay untouched.',
+            {
+                title: 'Clear generated media cache',
+                confirmLabel: 'Clear cache',
+                cancelLabel: 'Cancel',
+                tone: 'warning',
+            },
+        );
+        if (!confirmed) return;
+        try {
+            const data = await requireApiSuccess(
+                await fetch(`${API_BASE}/api/maintenance/clear-derived-cache`, { method: 'POST' }),
+                'Cache cleanup failed',
+            );
+            const removed = data.removed || {};
+            notifyActivity({
+                level: 'success',
+                source: 'Settings',
+                title: 'Generated media cache cleared',
+                message: `Thumbnails ${removed.thumbnails || 0} · previews ${removed.previews || 0} · browser images ${removed.browser_images || 0} · browser videos ${removed.browser_videos || 0}`,
+            });
+        } catch (error) {
+            notifyActivity({ level: 'error', source: 'Settings', title: 'Cache cleanup failed', message: error.message });
+        }
+    };
+
     return (
         <div className="settings-shell flex h-full w-full overflow-hidden text-slate-200">
             <aside className="settings-sidebar shrink-0">
@@ -318,7 +491,7 @@ const SettingsDashboard = () => {
                             <div className="settings-nav-group__items">
                                 {group.items.map(item => {
                                     const active = activeTab === item.id;
-                                    const busy = item.id === 'tasks' && isGenerating;
+                                    const busy = item.id === 'sources_manager' && isGenerating;
                                     return (
                                         <button
                                             key={item.id}
@@ -1380,10 +1553,15 @@ const SettingsDashboard = () => {
                     )}
 
                     {activeTab === 'sources_manager' && (
-                        <div className="settings-page space-y-12 animate-fade-in pb-12">
+                        <div className="settings-page space-y-10 animate-fade-in pb-12">
                             <div>
-                                <h3 className="text-3xl font-bold tracking-tight text-white mb-2">Sources Manager</h3>
-                                <p className="text-slate-400 text-sm">Govern all data pipelines including local directories, organizational albums, and metatags.</p>
+                                <h3 className="text-3xl font-bold tracking-tight text-white mb-2">Sources & Media</h3>
+                                <p className="text-slate-400 text-sm max-w-3xl">Control which folders belong to the library, refresh the index, clean stale records, and manage generated thumbnails, hover previews, cache, and media metadata.</p>
+                                <div className="flex flex-wrap gap-2 mt-4 text-xs">
+                                    <span className="px-3 py-1.5 rounded-full border border-white/10 bg-white/5 text-slate-300">{scanLocations.length} sources</span>
+                                    <span className="px-3 py-1.5 rounded-full border border-emerald-500/20 bg-emerald-500/10 text-emerald-300">{scanLocations.filter(loc => loc.is_active).length} active</span>
+                                    <span className="px-3 py-1.5 rounded-full border border-slate-500/20 bg-slate-500/10 text-slate-400">Original media files are never deleted by maintenance actions</span>
+                                </div>
                             </div>
 
                             {/* Section 1: Scan Locations */}
@@ -1391,28 +1569,11 @@ const SettingsDashboard = () => {
                                 <div className="flex justify-between items-end border-b border-white/10 pb-4">
                                     <h4 className="text-xl font-semibold text-white/90">Media Sources (Folders)</h4>
                                     <button 
-                                        onClick={async () => {
-                                            try {
-                                                const res = await fetch(`${API_BASE}/api/browse_folder`);
-                                                const data = await res.json();
-                                                if (data.path) {
-                                                    const addRes = await fetch(`${API_BASE}/api/manage/sources/scan_locations`, {
-                                                        method: 'POST',
-                                                        headers: { 'Content-Type': 'application/json' },
-                                                        body: JSON.stringify({ path: data.path, images_enabled: true, videos_enabled: true, is_active: true })
-                                                    });
-                                                    const addData = await addRes.json();
-                                                    if (addData.id) {
-                                                        setScanLocations(prev => [{ id: addData.id, path: data.path, images_enabled: 1, videos_enabled: 1, is_active: 1 }, ...prev]);
-                                                    }
-                                                }
-                                            } catch {
-                                                // ignore
-                                            }
-                                        }}
+                                        onClick={addFolderSource}
+                                        disabled={sourceAddBusy}
                                         className="bg-emerald-600 hover:bg-emerald-500 text-white px-4 py-2 rounded-lg text-sm font-medium transition-all"
                                     >
-                                        + Add Folder Source
+                                        {sourceAddBusy ? 'Adding…' : '+ Add Folder Source'}
                                     </button>
                                 </div>
                                 <div className="grid grid-cols-1 gap-4">
@@ -1426,30 +1587,25 @@ const SettingsDashboard = () => {
                                                     className="flex-1 bg-neutral-900 border border-transparent rounded-lg px-4 py-2 text-white font-mono text-sm opacity-80"
                                                 />
                                                 <div className="flex gap-2">
+                                                    <button
+                                                        type="button"
+                                                        disabled={isGenerating || !loc.is_active}
+                                                        onClick={() => scanFolderSource(loc)}
+                                                        className="px-3 py-1.5 rounded-md text-xs font-semibold uppercase tracking-wider bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                                                    >
+                                                        Scan
+                                                    </button>
                                                     <button 
-                                                        onClick={async () => {
-                                                            const newActive = !loc.is_active;
-                                                            await fetch(`${API_BASE}/api/manage/sources/scan_locations/${loc.id}`, {
-                                                                method: 'PUT',
-                                                                headers: { 'Content-Type': 'application/json' },
-                                                                body: JSON.stringify({ ...loc, is_active: newActive })
-                                                            });
-                                                            setScanLocations(prev => prev.map(l => l.id === loc.id ? { ...l, is_active: newActive ? 1 : 0 } : l));
-                                                        }}
+                                                        onClick={() => updateFolderSource(loc, { is_active: !loc.is_active })}
                                                         className={`px-3 py-1.5 rounded-md text-xs font-semibold uppercase tracking-wider ${loc.is_active ? 'bg-indigo-500/20 text-indigo-400 hover:bg-indigo-500/30' : 'bg-red-500/20 text-red-500 hover:bg-red-500/30'}`}
                                                     >
                                                         {loc.is_active ? 'Active' : 'Disabled'}
                                                     </button>
                                                     <button 
-                                                        onClick={async () => {
-                                                            if (window.confirm("Delete this scan location? Associated media will NOT be deleted from the database until next sync.")) {
-                                                                await fetch(`${API_BASE}/api/manage/sources/scan_locations/${loc.id}`, { method: 'DELETE' });
-                                                                setScanLocations(prev => prev.filter(l => l.id !== loc.id));
-                                                            }
-                                                        }}
+                                                        onClick={() => removeFolderSource(loc)}
                                                         className="px-3 py-1.5 rounded-md text-xs font-semibold uppercase tracking-wider bg-white/5 text-slate-400 hover:bg-red-500/20 hover:text-red-400 transition-colors"
                                                     >
-                                                        Delete Source
+                                                        Remove Source
                                                     </button>
                                                 </div>
                                             </div>
@@ -1459,15 +1615,7 @@ const SettingsDashboard = () => {
                                                     <input 
                                                         type="checkbox" 
                                                         checked={!!loc.images_enabled}
-                                                        onChange={async (e) => {
-                                                            const val = e.target.checked;
-                                                            await fetch(`${API_BASE}/api/manage/sources/scan_locations/${loc.id}`, {
-                                                                method: 'PUT',
-                                                                headers: { 'Content-Type': 'application/json' },
-                                                                body: JSON.stringify({ ...loc, images_enabled: val })
-                                                            });
-                                                            setScanLocations(prev => prev.map(l => l.id === loc.id ? { ...l, images_enabled: val ? 1 : 0 } : l));
-                                                        }}
+                                                        onChange={(e) => updateFolderSource(loc, { images_enabled: e.target.checked })}
                                                         className="accent-indigo-500 w-3.5 h-3.5"
                                                     />
                                                     <span className="text-xs text-slate-300 uppercase tracking-widest font-semibold">Images</span>
@@ -1477,348 +1625,211 @@ const SettingsDashboard = () => {
                                                     <input 
                                                         type="checkbox" 
                                                         checked={!!loc.videos_enabled}
-                                                        onChange={async (e) => {
-                                                            const val = e.target.checked;
-                                                            await fetch(`${API_BASE}/api/manage/sources/scan_locations/${loc.id}`, {
-                                                                method: 'PUT',
-                                                                headers: { 'Content-Type': 'application/json' },
-                                                                body: JSON.stringify({ ...loc, videos_enabled: val })
-                                                            });
-                                                            setScanLocations(prev => prev.map(l => l.id === loc.id ? { ...l, videos_enabled: val ? 1 : 0 } : l));
-                                                        }}
+                                                        onChange={(e) => updateFolderSource(loc, { videos_enabled: e.target.checked })}
                                                         className="accent-rose-500 w-3.5 h-3.5"
                                                     />
                                                     <span className="text-xs text-slate-300 uppercase tracking-widest font-semibold">Videos</span>
                                                 </label>
+                                                <div className="w-px h-4 bg-white/10"></div>
+                                                <label className="flex items-center gap-2 cursor-pointer">
+                                                    <input
+                                                        type="checkbox"
+                                                        checked={loc.include_subfolders !== 0 && loc.include_subfolders !== false}
+                                                        onChange={(e) => updateFolderSource(loc, { include_subfolders: e.target.checked })}
+                                                        className="accent-emerald-500 w-3.5 h-3.5"
+                                                    />
+                                                    <span className="text-xs text-slate-300 uppercase tracking-widest font-semibold">Subfolders</span>
+                                                </label>
                                             </div>
                                         </div>
                                     ))}
-                                    {scanLocations.length === 0 && <p className="text-slate-500 py-4 italic">No folder sources explicitly defined.</p>}
-                                </div>
-                            </div>
-
-                            {/* Section 2: Relational Albums */}
-                            <div className="space-y-6">
-                                <div className="border-b border-white/10 pb-4">
-                                    <h4 className="text-xl font-semibold text-white/90">Curated Albums</h4>
-                                    <p className="text-xs text-slate-500 mt-1">Safely rename or globally disable albums without losing internal media integrity.</p>
-                                </div>
-                                <div className="flex flex-wrap gap-4">
-                                    {manageAlbums.map((alb) => (
-                                        <div key={`alb-${alb.id}`} className={`flex items-center gap-2 p-2 px-3 rounded-lg border bg-black/30 transition-all ${alb.is_active ? 'border-white/10 text-white' : 'border-red-500/20 text-slate-500 line-through'}`}>
-                                            <input 
-                                                type="text" 
-                                                defaultValue={alb.name}
-                                                onBlur={async (e) => {
-                                                    const input = e.currentTarget;
-                                                    const newName = e.target.value.trim();
-                                                    if(newName && newName !== alb.name) {
-                                                        try {
-                                                            const response = await fetch(`${API_BASE}/api/manage/sources/albums/${alb.id}`, {
-                                                                method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ name: newName })
-                                                            });
-                                                            await requireApiSuccess(response, 'Album rename failed');
-                                                            setManageAlbums(prev => prev.map(a => a.id === alb.id ? { ...a, name: newName } : a));
-                                                        } catch (error) {
-                                                            input.value = alb.name;
-                                                            console.error(error);
-                                                            alert(error.message);
-                                                        }
-                                                    }
-                                                }}
-                                                className="bg-transparent border-none outline-none w-32 min-w-[100px] text-sm font-medium"
-                                            />
-                                            <div className="w-px h-4 bg-white/10 mx-1"></div>
-                                            <button 
-                                                onClick={async () => {
-                                                    const newActive = !alb.is_active;
-                                                    try {
-                                                        const response = await fetch(`${API_BASE}/api/manage/sources/albums/${alb.id}`, {
-                                                            method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ is_active: newActive })
-                                                        });
-                                                        await requireApiSuccess(response, 'Album visibility update failed');
-                                                        setManageAlbums(prev => prev.map(a => a.id === alb.id ? { ...a, is_active: newActive ? 1 : 0 } : a));
-                                                    } catch (error) {
-                                                        console.error(error);
-                                                        alert(error.message);
-                                                    }
-                                                }}
-                                                className={`text-xs hover:text-white transition-colors ${alb.is_active ? 'text-indigo-400' : 'text-slate-500'}`}
-                                            >
-                                                {alb.is_active ? 'ON' : 'OFF'}
-                                            </button>
-                                            <button 
-                                                onClick={async () => {
-                                                    if(window.confirm(`Permanently wipe the album "${alb.name}"? Media will be unlinked but not deleted.`)) {
-                                                        try {
-                                                            const response = await fetch(`${API_BASE}/api/manage/sources/albums/${alb.id}`, { method: 'DELETE' });
-                                                            await requireApiSuccess(response, 'Album delete failed');
-                                                            setManageAlbums(prev => prev.filter(a => a.id !== alb.id));
-                                                        } catch (error) {
-                                                            console.error(error);
-                                                            alert(error.message);
-                                                        }
-                                                    }
-                                                }}
-                                                className="text-xs text-red-500 hover:text-red-400 ml-1"
-                                            >
-                                                DEL
-                                            </button>
-                                        </div>
-                                    ))}
-                                    {manageAlbums.length === 0 && <p className="text-slate-500 italic text-sm">No albums created yet.</p>}
-                                </div>
-                            </div>
-
-                            {/* Section 3: Relational Tags */}
-                            <div className="space-y-6">
-                                <div className="border-b border-white/10 pb-4">
-                                    <h4 className="text-xl font-semibold text-white/90">Global Tags Registry</h4>
-                                    <p className="text-xs text-slate-500 mt-1">Manage all custom tags injected into your media assets.</p>
-                                </div>
-                                <div className="flex flex-wrap gap-2">
-                                    {manageTags.map((tag) => (
-                                        <div key={`tag-${tag.id}`} className={`flex items-center gap-1.5 p-1.5 px-3 rounded-full text-sm font-medium transition-all ${tag.is_active ? 'bg-indigo-500/10 text-indigo-300 border border-indigo-500/20' : 'bg-red-500/5 text-slate-500 border border-red-500/10 line-through'}`}>
-                                            <span className="opacity-50 select-none">#</span>
-                                            <input 
-                                                type="text" 
-                                                defaultValue={tag.name}
-                                                onBlur={async (e) => {
-                                                    const input = e.currentTarget;
-                                                    const newName = e.target.value.trim();
-                                                    if(newName && newName !== tag.name) {
-                                                        try {
-                                                            const response = await fetch(`${API_BASE}/api/manage/sources/tags/${tag.id}`, {
-                                                                method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ name: newName })
-                                                            });
-                                                            await requireApiSuccess(response, 'Tag rename failed');
-                                                            setManageTags(prev => prev.map(t => t.id === tag.id ? { ...t, name: newName } : t));
-                                                        } catch (error) {
-                                                            input.value = tag.name;
-                                                            console.error(error);
-                                                            alert(error.message);
-                                                        }
-                                                    }
-                                                }}
-                                                className="bg-transparent border-none outline-none w-20 min-w-max text-sm"
-                                            />
-                                            <div className="flex items-center gap-1 ml-2">
-                                                <button 
-                                                    onClick={async () => {
-                                                        const newActive = !tag.is_active;
-                                                        try {
-                                                            const response = await fetch(`${API_BASE}/api/manage/sources/tags/${tag.id}`, {
-                                                                method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ is_active: newActive })
-                                                            });
-                                                            await requireApiSuccess(response, 'Tag visibility update failed');
-                                                            setManageTags(prev => prev.map(t => t.id === tag.id ? { ...t, is_active: newActive ? 1 : 0 } : t));
-                                                        } catch (error) {
-                                                            console.error(error);
-                                                            alert(error.message);
-                                                        }
-                                                    }}
-                                                    className="w-4 h-4 rounded-full flex items-center justify-center hover:bg-white/10 transition-colors"
-                                                    title="Toggle Visibility"
-                                                >
-                                                    <div className={`w-2 h-2 rounded-full ${tag.is_active ? 'bg-indigo-400' : 'bg-slate-600'}`}></div>
-                                                </button>
-                                                <button 
-                                                    onClick={async () => {
-                                                        if(window.confirm(`Delete tag #${tag.name} from all media?`)) {
-                                                            try {
-                                                                const response = await fetch(`${API_BASE}/api/manage/sources/tags/${tag.id}`, { method: 'DELETE' });
-                                                                await requireApiSuccess(response, 'Tag delete failed');
-                                                                setManageTags(prev => prev.filter(t => t.id !== tag.id));
-                                                            } catch (error) {
-                                                                console.error(error);
-                                                                alert(error.message);
-                                                            }
-                                                        }
-                                                    }}
-                                                    className="w-4 h-4 flex items-center justify-center text-[10px] text-red-500 hover:bg-white/10 rounded-full font-bold"
-                                                    title="Destroy Tag"
-                                                >
-                                                    ×
-                                                </button>
-                                            </div>
-                                        </div>
-                                    ))}
-                                    {manageTags.length === 0 && <p className="text-slate-500 italic text-sm">No standard metadata tags assigned.</p>}
-                                </div>
-                            </div>
-                            
-                            <div className="pt-6 border-t border-white/5 flex gap-4">
-                                <button
-                                    onClick={async () => {
-                                        await fetch(`${API_BASE}/api/scan`, { method: 'POST' });
-                                        setActiveTab('tasks');
-                                    }}
-                                    className="flex-1 bg-emerald-600/20 text-emerald-400 hover:bg-emerald-600 hover:text-white border border-emerald-500/30 p-4 rounded-xl font-semibold uppercase tracking-widest transition-all"
-                                >
-                                    Force Rescan All Active Paths
-                                </button>
-                                <button
-                                    onClick={() => alert('Wipes physical ghost files logic pending Task Queue integration.')}
-                                    className="bg-red-500/10 text-red-400 hover:bg-red-500 hover:text-white border border-red-500/20 p-4 rounded-xl font-semibold transition-all"
-                                >
-                                    Clean Ghosts
-                                </button>
-                            </div>
-
-                        </div>
-                    )}
-
-                    {activeTab === 'tasks' && (
-                        <div className="settings-page space-y-8 animate-fade-in">
-                            <div className="border-b border-white/10 pb-4">
-                                <h3 className="text-2xl font-semibold mb-2">System Tasks</h3>
-                                <p className="text-slate-400">Library scans queue missing thumbnail and preview warmup automatically. Use these controls to rebuild derivatives after changing generation settings.</p>
-                            </div>
-                            
-                            <div className="space-y-6">
-                                {/* Video Preview Generation Card */}
-                                <div className="bg-black/20 p-6 rounded-2xl border border-white/5 space-y-6">
-                                    <div className="flex flex-col md:flex-row justify-between items-start gap-6">
-                                        <div className="flex-1">
-                                            <h4 className="font-medium text-lg text-white mb-1">🎬 Video Hover Previews</h4>
-                                            <p className="text-sm text-slate-400 leading-relaxed">
-                                                Uses FFmpeg to extract N short clips from different points in each video and
-                                                concatenate them into a single <code className="text-rose-400 text-xs">.webm</code> preview 
-                                                file — like YouTube/Stash hover previews.
+                                    {scanLocations.length === 0 && (
+                                        <div className="rounded-2xl border border-dashed border-white/10 bg-white/[0.025] px-6 py-8 text-center">
+                                            <div className="text-sm font-semibold text-slate-300">No media folders configured yet</div>
+                                            <p className="mx-auto mt-2 max-w-xl text-xs leading-relaxed text-slate-500">
+                                                Add a folder when you want My Space to scan it. Saving a source does not start a scan automatically.
                                             </p>
+                                            <button
+                                                type="button"
+                                                onClick={addFolderSource}
+                                                disabled={sourceAddBusy}
+                                                className="mt-4 rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-4 py-2 text-xs font-semibold text-emerald-300 transition-colors hover:bg-emerald-500/20 disabled:cursor-not-allowed disabled:opacity-40"
+                                            >
+                                                {sourceAddBusy ? 'Adding…' : 'Add first folder source'}
+                                            </button>
                                         </div>
-                                        <button 
-                                            onClick={async () => {
-                                                const clips = globalSettings.videoPreviewClips ?? 5;
-                                                const dur = globalSettings.videoPreviewDuration ?? 2;
-                                                await fetch(`${API_BASE}/api/tasks/generate_video_previews`, {
-                                                    method: 'POST',
-                                                    headers: { 'Content-Type': 'application/json' },
-                                                    body: JSON.stringify({ num_clips: clips, clip_duration: dur })
-                                                });
-                                                setIsGenerating(true);
-                                            }}
-                                            disabled={isGenerating}
-                                            className={`px-6 py-3 rounded-xl font-medium shadow-lg transition-all flex items-center gap-3 whitespace-nowrap flex-shrink-0 ${isGenerating ? 'bg-slate-700 text-slate-400 cursor-not-allowed' : 'bg-rose-600 hover:bg-rose-500 text-white hover:scale-105'}`}
+                                    )}
+                                </div>
+                            </div>
+
+                            {/* Library index and stale-record maintenance */}
+                            <div className="space-y-5">
+                                <div className="border-b border-white/10 pb-4">
+                                    <h4 className="text-xl font-semibold text-white/90">Library Index & Cleanup</h4>
+                                    <p className="text-xs text-slate-500 mt-1">Refresh folder contents and remove stale My Space records without deleting original media files.</p>
+                                </div>
+                                <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+                                    <div className="bg-black/20 p-6 rounded-2xl border border-emerald-500/15 flex flex-col gap-5">
+                                        <div className="flex-1">
+                                            <h4 className="font-medium text-lg text-white mb-1">Scan Media Sources</h4>
+                                            <p className="text-sm text-slate-400 leading-relaxed">Indexes new files in enabled folders and removes missing records only when their source is currently reachable. Thumbnail and hover-preview generation are handled separately below.</p>
+                                        </div>
+                                        <button
+                                            type="button"
+                                            disabled={isGenerating || scanLocations.length === 0}
+                                            onClick={() => queueMediaOperation({
+                                                endpoint: '/api/tasks/scan_sources',
+                                                title: 'Media source scan',
+                                                message: 'Queued. The activity bar will show scan progress.',
+                                            })}
+                                            className="self-start px-5 py-2.5 rounded-xl font-semibold bg-emerald-600/20 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-600 hover:text-white disabled:opacity-40 disabled:cursor-not-allowed transition-all"
                                         >
-                                            {isGenerating ? (
-                                                <>
-                                                    <svg className="animate-spin h-5 w-5 text-slate-400" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg>
-                                                    Generating...
-                                                </>
-                                            ) : (
-                                                <>▶ Generate Previews</>
-                                            )}
+                                            Scan sources now
                                         </button>
                                     </div>
 
-                                    {/* Settings Sliders */}
+                                    <div className="bg-black/20 p-6 rounded-2xl border border-amber-500/15 flex flex-col gap-5">
+                                        <div className="flex-1">
+                                            <h4 className="font-medium text-lg text-white mb-1">Clean Ghosts</h4>
+                                            <p className="text-sm text-slate-400 leading-relaxed">Removes source-managed catalog links and generated cache for media outside every configured source, plus missing files inside reachable sources. Imports and tool-owned media stay untouched, and temporarily disconnected drives are preserved.</p>
+                                        </div>
+                                        <button
+                                            type="button"
+                                            disabled={isGenerating}
+                                            onClick={cleanGhostMedia}
+                                            className="self-start px-5 py-2.5 rounded-xl font-semibold bg-amber-500/10 text-amber-300 border border-amber-500/25 hover:bg-amber-500 hover:text-black disabled:opacity-40 disabled:cursor-not-allowed transition-all"
+                                        >
+                                            Clean Ghosts
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
+
+                            {/* Generated media derivatives */}
+                            <div className="space-y-5">
+                                <div className="border-b border-white/10 pb-4">
+                                    <h4 className="text-xl font-semibold text-white/90">Thumbnails, Hover Previews & Cache</h4>
+                                    <p className="text-xs text-slate-500 mt-1">Build or clear generated media used by the Gallery. These tools never remove the source files.</p>
+                                </div>
+
+                                <div className="bg-black/20 p-6 rounded-2xl border border-rose-500/15 space-y-6">
+                                    <div className="flex flex-col md:flex-row justify-between items-start gap-6">
+                                        <div className="flex-1">
+                                            <h4 className="font-medium text-lg text-white mb-1">🎬 Video Hover Previews</h4>
+                                            <p className="text-sm text-slate-400 leading-relaxed">Builds compact WebM previews from several points in each video for fast Gallery hover playback.</p>
+                                        </div>
+                                        <button
+                                            type="button"
+                                            onClick={() => queueMediaOperation({
+                                                endpoint: '/api/tasks/generate_video_previews',
+                                                title: 'Video preview generation',
+                                                message: 'Queued. Missing or outdated hover previews will be generated in the background.',
+                                                body: {
+                                                    num_clips: globalSettings.videoPreviewClips ?? 5,
+                                                    clip_duration: globalSettings.videoPreviewDuration ?? 2,
+                                                },
+                                            })}
+                                            disabled={isGenerating}
+                                            className="px-6 py-3 rounded-xl font-medium shadow-lg transition-all whitespace-nowrap bg-rose-600 hover:bg-rose-500 text-white disabled:opacity-40 disabled:cursor-not-allowed"
+                                        >
+                                            {isGenerating ? 'Processing…' : 'Generate previews'}
+                                        </button>
+                                    </div>
                                     <div className="grid grid-cols-1 md:grid-cols-2 gap-6 pt-2 border-t border-white/5">
                                         <div>
                                             <div className="flex justify-between text-sm mb-2 text-slate-400">
-                                                <span>Number of Clips</span>
+                                                <span>Number of clips</span>
                                                 <span className="text-rose-400 font-bold">{globalSettings.videoPreviewClips ?? 5} clips</span>
                                             </div>
-                                            <input 
+                                            <input
                                                 type="range" min="2" max="20" step="1"
                                                 value={globalSettings.videoPreviewClips ?? 5}
                                                 onChange={e => updateGlobalSettings({ videoPreviewClips: Number(e.target.value) })}
                                                 className="w-full h-1.5 bg-slate-700 rounded-lg appearance-none cursor-pointer accent-rose-500"
                                             />
-                                            <p className="text-xs text-slate-500 mt-1">How many clip segments to extract from each video.</p>
                                         </div>
                                         <div>
                                             <div className="flex justify-between text-sm mb-2 text-slate-400">
-                                                <span>Clip Duration</span>
+                                                <span>Clip duration</span>
                                                 <span className="text-rose-400 font-bold">{globalSettings.videoPreviewDuration ?? 2}s each</span>
                                             </div>
-                                            <input 
+                                            <input
                                                 type="range" min="1" max="8" step="0.5"
                                                 value={globalSettings.videoPreviewDuration ?? 2}
                                                 onChange={e => updateGlobalSettings({ videoPreviewDuration: Number(e.target.value) })}
                                                 className="w-full h-1.5 bg-slate-700 rounded-lg appearance-none cursor-pointer accent-rose-500"
                                             />
-                                            <p className="text-xs text-slate-500 mt-1">Duration (seconds) of each individual clip segment.</p>
                                         </div>
                                     </div>
-                                    
-                                    <div className="text-xs text-slate-600 bg-black/30 px-4 py-2 rounded-lg">
-                                        Total preview length: ~<span className="text-slate-400 font-mono">{((globalSettings.videoPreviewClips ?? 5) * (globalSettings.videoPreviewDuration ?? 2)).toFixed(1)}s</span>
-                                        &nbsp;per video. Requires FFmpeg installed and accessible in your system PATH.
-                                    </div>
+                                    <div className="text-xs text-slate-600 bg-black/30 px-4 py-2 rounded-lg">Approx. preview length: <span className="text-slate-400 font-mono">{((globalSettings.videoPreviewClips ?? 5) * (globalSettings.videoPreviewDuration ?? 2)).toFixed(1)}s</span> per video.</div>
                                 </div>
 
-                                {/* Media Thumbnail Generation Card */}
-                                <div className="bg-black/20 p-6 rounded-2xl border border-white/5 flex flex-col md:flex-row justify-between items-center gap-6">
-                                    <div className="flex-1">
-                                        <h4 className="font-medium text-lg text-white mb-1">🖼 Generate Media Thumbnails</h4>
-                                        <p className="text-sm text-slate-400 leading-relaxed">
-                                            Creates optimized WebP thumbnails for images and videos outside the gallery request path.
-                                        </p>
+                                <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+                                    <div className="bg-black/20 p-6 rounded-2xl border border-indigo-500/15 flex flex-col gap-5">
+                                        <div className="flex-1">
+                                            <h4 className="font-medium text-lg text-white mb-1">🖼 Media Thumbnails</h4>
+                                            <p className="text-sm text-slate-400 leading-relaxed">Creates or refreshes optimized WebP thumbnails for indexed images and videos.</p>
+                                        </div>
+                                        <button
+                                            type="button"
+                                            disabled={isGenerating}
+                                            onClick={() => queueMediaOperation({
+                                                endpoint: '/api/tasks/generate_thumbnails',
+                                                title: 'Thumbnail generation',
+                                                message: 'Queued. Missing or stale thumbnails will be generated in the background.',
+                                            })}
+                                            className="self-start px-5 py-2.5 rounded-xl font-semibold bg-indigo-600/20 text-indigo-300 border border-indigo-500/30 hover:bg-indigo-600 hover:text-white disabled:opacity-40 disabled:cursor-not-allowed transition-all"
+                                        >
+                                            Generate thumbnails
+                                        </button>
                                     </div>
-                                    <button 
-                                        onClick={async () => {
-                                            await fetch(`${API_BASE}/api/tasks/generate_thumbnails`, { method: 'POST' });
-                                            setIsGenerating(true);
-                                        }}
-                                        disabled={isGenerating}
-                                        className={`px-6 py-3 rounded-xl font-medium shadow-lg transition-all flex items-center gap-3 whitespace-nowrap ${isGenerating ? 'bg-slate-700 text-slate-400 cursor-not-allowed' : 'bg-indigo-600 hover:bg-indigo-500 text-white hover:scale-105'}`}
-                                    >
-                                        {isGenerating ? 'Running...' : '✓ Generate Thumbnails'}
-                                    </button>
-                                </div>
 
-                                {/* Metadata Repair Card */}
+                                    <div className="bg-black/20 p-6 rounded-2xl border border-cyan-500/15 flex flex-col gap-5">
+                                        <div className="flex-1">
+                                            <h4 className="font-medium text-lg text-white mb-1">🧹 Generated Media Cache</h4>
+                                            <p className="text-sm text-slate-400 leading-relaxed">Clears thumbnails, hover previews, browser image derivatives, and seekable video proxies. They can be rebuilt later.</p>
+                                        </div>
+                                        <button
+                                            type="button"
+                                            onClick={clearGeneratedMediaCache}
+                                            className="self-start px-5 py-2.5 rounded-xl font-semibold bg-cyan-600/15 text-cyan-300 border border-cyan-500/25 hover:bg-cyan-700 hover:text-white transition-all"
+                                        >
+                                            Clear generated cache
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
+
+                            {/* Metadata maintenance */}
+                            <div className="space-y-5">
+                                <div className="border-b border-white/10 pb-4">
+                                    <h4 className="text-xl font-semibold text-white/90">Media Metadata Repair</h4>
+                                    <p className="text-xs text-slate-500 mt-1">Repair metadata for files already known to My Space without crawling every folder again.</p>
+                                </div>
                                 <div className="bg-black/20 p-6 rounded-2xl border border-indigo-500/20 flex flex-col md:flex-row justify-between items-center gap-6 relative overflow-hidden">
                                     <div className="absolute top-0 left-0 w-1 h-full bg-indigo-500/50"></div>
                                     <div className="flex-1">
-                                        <h4 className="font-medium text-lg text-white mb-1">🛠 Repair Dimensions & Metadata (Fast)</h4>
-                                        <p className="text-sm text-slate-400 leading-relaxed">
-                                            Performs a lightweight scan of existing database records to fill in missing dimensions, file sizes, and names. 
-                                            Does not crawl the file system; only fixes data for known assets.
-                                        </p>
-                                    </div>
-                                    <button 
-                                        onClick={async () => {
-                                            await fetch(`${API_BASE}/api/maintenance/repair_metadata`, { method: 'POST' });
-                                            setIsGenerating(true);
-                                        }}
-                                        disabled={isGenerating}
-                                        className={`px-6 py-3 rounded-xl font-medium shadow-lg transition-all flex items-center gap-3 whitespace-nowrap bg-indigo-600 hover:bg-indigo-500 text-white hover:scale-105 disabled:opacity-50 disabled:cursor-not-allowed`}
-                                    >
-                                        {isGenerating ? 'Running...' : '⚡ Rescan & Fix'}
-                                    </button>
-                                </div>
-
-                                {/* Derived Cache Maintenance Card */}
-                                <div className="bg-black/20 p-6 rounded-2xl border border-cyan-500/20 flex flex-col md:flex-row justify-between items-center gap-6">
-                                    <div className="flex-1">
-                                        <h4 className="font-medium text-lg text-white mb-1">🧹 Clear Generated Media Cache</h4>
-                                        <p className="text-sm text-slate-400 leading-relaxed">
-                                            Removes generated thumbnails, hover previews, browser-compatible image derivatives, and seekable video proxies only. Original media files and database records are untouched.
-                                        </p>
+                                        <h4 className="font-medium text-lg text-white mb-1">🛠 Repair Dimensions & Metadata</h4>
+                                        <p className="text-sm text-slate-400 leading-relaxed">Fills missing width, height, file size, duration, and file-name metadata for existing library records. Use Data Integrity only when you need to inspect specific broken records manually.</p>
                                     </div>
                                     <button
-                                        onClick={async () => {
-                                            if (!confirm('Clear generated media cache? Original media files and database records will not be touched.')) return;
-                                            try {
-                                                const response = await fetch(`${API_BASE}/api/maintenance/clear-derived-cache`, { method: 'POST' });
-                                                const data = await response.json();
-                                                if (!response.ok) throw new Error(data.detail || 'Cache cleanup failed');
-                                                const removed = data.removed || {};
-                                                alert(`Cache cleared. Thumbnails: ${removed.thumbnails || 0}, previews: ${removed.previews || 0}, browser images: ${removed.browser_images || 0}, browser videos: ${removed.browser_videos || 0}`);
-                                            } catch (error) {
-                                                alert(error.message || 'Cache cleanup failed');
-                                            }
-                                        }}
-                                        className="px-6 py-3 rounded-xl font-medium shadow-lg transition-all whitespace-nowrap bg-cyan-700 hover:bg-cyan-600 text-white hover:scale-105"
+                                        type="button"
+                                        disabled={isGenerating}
+                                        onClick={() => queueMediaOperation({
+                                            endpoint: '/api/maintenance/repair_metadata',
+                                            title: 'Metadata repair',
+                                            message: 'Queued. Known media records will be checked in the background.',
+                                        })}
+                                        className="px-6 py-3 rounded-xl font-medium shadow-lg transition-all whitespace-nowrap bg-indigo-600 hover:bg-indigo-500 text-white disabled:opacity-40 disabled:cursor-not-allowed"
                                     >
-                                        Clear Cache
+                                        {isGenerating ? 'Processing…' : 'Repair metadata'}
                                     </button>
                                 </div>
                             </div>
                         </div>
                     )}
+
+                    {activeTab === 'desktop_sync' && <DesktopSyncSettings />}
 
                     {activeTab === 'plugins' && <div className="settings-page animate-fade-in"><PluginsManager /></div>}
 

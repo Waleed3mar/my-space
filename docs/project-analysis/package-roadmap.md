@@ -155,11 +155,27 @@ Foundation -> Gallery -> Organization -> Characters -> Automation -> Creative To
 
 ---
 
-## Cross-cutting future direction: Tablet / Mobile + permanent device sync
+## Active cross-cutting track: Tablet / Mobile + permanent device sync
 
-The Android version is planned primarily for tablets, but it must be a real local-first My Space client rather than a remote viewer for the PC.
+The Android version is aimed primarily at tablets and is being implemented as a real local-first My Space client rather than a remote viewer for the PC.
 
-This future direction does **not** change the package order above and is not a request to build Android/sync now. It is a design constraint on current desktop work so we do not create avoidable platform lock-in.
+The original eight-package repair order above is complete for its baseline. Android/sync has therefore moved from an architectural constraint into an active implementation track.
+
+### Current implementation state — 2026-09-22
+
+- Android has its own SQLite state, local/SD-card source scanning, Gallery/Viewer, and local-first startup.
+- Windows/Android pairing works with durable device identity and authenticated peer tokens.
+- USB and Wi-Fi transports are both represented, and the Android client can switch between them.
+- Windows exposes a paginated library manifest plus authenticated thumbnails/files; Android progressively materializes remote library availability and can download chosen media locally.
+- Push/pull change sync is revisioned and idempotent, with per-peer delivery receipts.
+- Desktop apply currently handles media shadow state/replicas plus Tags, Albums, Characters, and the three implemented relationship types.
+- Desktop metadata reconciliation publishes changes from existing CRUD/bulk/import paths at the sync boundary.
+- The current stabilization pass prevents blocked conflict/rejected changes from retrying forever, validates duplicate changeId envelopes, and drains large outgoing queues in batches.
+- LAN browser access is paired through HttpOnly cookies while Android/native sync continues to use explicit peer headers.
+- Android now exposes a basic local-first Data surface for creating and renaming Tags, Albums, and Characters; those edits queue immediately and synchronize later.
+- Loopback browser-extension access is tied to the stable My Space extension ID instead of accepting every Chrome-extension origin.
+
+The next large development boundary after stabilization is generalized **File Transfer / Replication** rather than adding more transport-specific special cases. Richer Android metadata editing (full fields, deletes, and relationships) and user-facing conflict resolution remain follow-up work.
 
 ### Independent local clients
 
@@ -221,7 +237,7 @@ The same logical Capture Service can have different adapters:
 
 The product feature stays the same while the platform adapter changes.
 
-### Replication and offline ideas reserved for the sync design phase
+### Replication and offline ideas reserved for the next sync phases
 
 Examples worth preserving for later design include:
 
@@ -236,7 +252,7 @@ Examples worth preserving for later design include:
 - Sync History.
 - Selective Cache.
 
-The detailed sync protocol, conflict rules, transfer security, and mobile UX remain future design work.
+The first sync protocol and conflict-detection layer now exists. Richer conflict resolution, generalized transfer security, replication policy, and broader mobile UX remain future design/development work.
 
 ### Constraint on desktop development now
 

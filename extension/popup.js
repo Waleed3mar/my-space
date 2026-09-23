@@ -1,5 +1,5 @@
 document.addEventListener('DOMContentLoaded', async () => {
-    const API_URL = 'http://127.0.0.1:8000';
+    const API_URL = 'http://127.0.0.1:18472';
     const byId = id => document.getElementById(id);
 
     const appStatus = byId('appStatus');

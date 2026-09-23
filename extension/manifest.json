@@ -2,6 +2,7 @@
   "manifest_version": 3,
   "name": "My Space Integrator",
   "version": "2.4.0",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAmulEuOzu4Vj5PGZ5ODxOIPgoB+LStV6W4OaYCTi05ZC7LK/LWc+GNjDjSkSwrcAwv9CglAOuoADBvN72KF3r0DzZlCfjKIVDBSup9K7SCPl4iRrJlrL/NW+mxRHLOzEW++1J61HbjVLscQqLvSHBsM5Ufvx8AfmV3inHOehDig8A/tnoweWO0+ZKSb/l/NLZAw5n6uSa87PHADLitQ8M44WG63IdzLjfK2ciUpx0ralvQTIxe1LCvcRCcgUqfg3ia6o/G7aOoq1SJs4juHEt5EJ1CmUHKVjVfgzIuY/Vap7JPj9fLEvbp94rJy1I8Yw9q54NRcMMdWN1pKu5AH5XAwIDAQAB",
   "description": "Offline-first Image Capture and Video Clipper companion for My Space",
   "permissions": [
     "storage",
@@ -12,8 +13,8 @@
   ],
   "host_permissions": [
     "<all_urls>",
-    "http://127.0.0.1:8000/*",
-    "http://localhost:8000/*"
+    "http://127.0.0.1:18472/*",
+    "http://localhost:18472/*"
   ],
   "background": {
     "service_worker": "background.js"

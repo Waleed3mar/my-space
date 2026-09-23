@@ -1,6 +1,6 @@
 // background.js
 
-const MYSPACE_API = 'http://127.0.0.1:8000';
+const MYSPACE_API = 'http://127.0.0.1:18472';
 const COMPANION_SETTINGS_KEY = 'mySpaceCompanionSettingsV1';
 const VIDEO_OUTBOX_KEY = 'mySpaceVideoOutboxV1';
 const REMOTE_SETTINGS_KEY = 'extension_companion_settings';

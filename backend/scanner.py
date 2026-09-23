@@ -9,7 +9,13 @@ import re
 import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from database import RESERVED_MEDIA_STATE_TAGS, delete_media_asset_record, get_db_connection
+from database import (
+    RESERVED_MEDIA_STATE_TAGS,
+    delete_media_asset_record,
+    ensure_media_source_membership_table,
+    get_db_connection,
+    mark_media_source_managed,
+)
 from image_delivery import build_composed_png
 
 # ─── Extensions ───────────────────────────────────────────────────────────────
@@ -302,6 +308,89 @@ def _path_is_within(path: str, root: str) -> bool:
         return os.path.commonpath([path_abs, root_abs]) == root_abs
     except (TypeError, ValueError):
         return False
+
+
+async def run_clean_ghosts(log_callback=None):
+    """Remove catalog/cache entries that are no longer managed by a source.
+
+    Only records previously observed by the folder-source scanner are eligible.
+    A source-managed record is considered a ghost when either:
+    - its path is no longer under any folder in Sources Manager; or
+    - it belongs to a currently reachable source, but the file no longer exists.
+
+    Records under temporarily unreachable sources are preserved so disconnecting
+    an external/network drive cannot wipe library metadata. Original media files
+    are never deleted here.
+    """
+    if log_callback:
+        await log_callback("Checking media records for ghosts...", 0)
+
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    try:
+        ensure_media_source_membership_table(conn)
+        roots = [
+            row["path"]
+            for row in cursor.execute("SELECT path FROM scan_locations").fetchall()
+            if row["path"]
+        ]
+        reachable_roots = [root for root in roots if os.path.exists(root)]
+        assets = cursor.execute(
+            """
+            SELECT m.id, m.file_path
+            FROM media_assets AS m
+            INNER JOIN media_source_membership AS membership
+                ON membership.media_id = m.id
+            """
+        ).fetchall()
+
+        removed_unmanaged = 0
+        removed_missing = 0
+        total = len(assets)
+
+        for index, asset in enumerate(assets):
+            file_path = asset["file_path"]
+            managed_roots = [root for root in roots if _path_is_within(file_path, root)]
+            should_remove = False
+
+            if not managed_roots:
+                removed_unmanaged += 1
+                should_remove = True
+            else:
+                has_reachable_owner = any(root in reachable_roots for root in managed_roots)
+                if has_reachable_owner and not os.path.exists(file_path):
+                    removed_missing += 1
+                    should_remove = True
+
+            if should_remove:
+                remove_media_cache(asset["id"], file_path)
+                delete_media_asset_record(conn, asset["id"])
+
+            if log_callback and index % 200 == 0:
+                await log_callback(
+                    f"Ghost cleanup... ({index}/{total})",
+                    int(95 * index / max(1, total)),
+                )
+
+        conn.commit()
+        removed_total = removed_unmanaged + removed_missing
+        if log_callback:
+            await log_callback(
+                f"Ghost cleanup complete. Removed {removed_total} records "
+                f"({removed_unmanaged} unmanaged, {removed_missing} missing files).",
+                100,
+                "success",
+            )
+        return {
+            "removed": removed_total,
+            "unmanaged": removed_unmanaged,
+            "missing": removed_missing,
+        }
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 
 def generate_image_thumbnail(file_path: str, output_path: str,
@@ -617,23 +706,49 @@ async def run_generate_image_thumbnails(log_callback=None):
         )
 
 
-# ─── Lightweight Global Scan ──────────────────────────────────────────────────
-async def run_global_scan(log_callback=None):
+# ─── Lightweight Source Scans ─────────────────────────────────────────────────
+async def _run_source_scan(source_id=None, log_callback=None):
     """
     LIGHTWEIGHT: only indexes new files and removes ghost DB entries.
     No thumbnail or preview generation here — those are separate heavy tasks.
+    When source_id is provided, only that configured source is scanned.
     """
     if log_callback:
-        await log_callback("Starting Global Scan...", 0)
+        await log_callback(
+            "Starting Global Scan..." if source_id is None else "Starting Source Scan...",
+            0,
+        )
 
     conn = get_db_connection()
     cursor = conn.cursor()
-    cursor.execute("SELECT path, images_enabled, videos_enabled FROM scan_locations WHERE is_active = 1")
+    ensure_media_source_membership_table(conn)
+    if source_id is None:
+        cursor.execute(
+            """
+            SELECT id, path, images_enabled, videos_enabled, include_subfolders
+            FROM scan_locations
+            WHERE is_active = 1
+            """
+        )
+    else:
+        cursor.execute(
+            """
+            SELECT id, path, images_enabled, videos_enabled, include_subfolders
+            FROM scan_locations
+            WHERE id = ? AND is_active = 1
+            """,
+            (source_id,),
+        )
     locations = cursor.fetchall()
 
     if not locations:
         if log_callback:
-            await log_callback("No active scan locations. Configure them in Settings > Sources.", 100, "idle")
+            message = (
+                "No active scan locations. Configure them in Settings > Sources."
+                if source_id is None
+                else "This media source is missing or disabled."
+            )
+            await log_callback(message, 100, "idle")
         conn.close()
         return 0
 
@@ -674,6 +789,7 @@ async def run_global_scan(log_callback=None):
         root_path  = loc["path"]
         scan_imgs  = bool(loc["images_enabled"])
         scan_vids  = bool(loc["videos_enabled"])
+        include_subfolders = bool(loc["include_subfolders"])
 
         if not root_path or not os.path.exists(root_path):
             if log_callback:
@@ -687,6 +803,8 @@ async def run_global_scan(log_callback=None):
             )
 
         for root, dirs, files in os.walk(root_path):
+            if not include_subfolders:
+                dirs[:] = []
             for file in files:
                 file_path = os.path.join(root, file)
                 _, ext = os.path.splitext(file)
@@ -701,7 +819,10 @@ async def run_global_scan(log_callback=None):
                 if file_type:
                     try:
                         cursor.execute("SELECT id FROM media_assets WHERE file_path = ?", (file_path,))
-                        if not cursor.fetchone():
+                        existing_asset = cursor.fetchone()
+                        if existing_asset:
+                            item_id = existing_asset["id"]
+                        else:
                             file_size, date_mod, resolution, duration = _get_file_metadata(file_path, file_type)
                             width, height = _parse_resolution(resolution)
 
@@ -772,6 +893,11 @@ async def run_global_scan(log_callback=None):
                                     "INSERT OR IGNORE INTO media_tags (media_id, tag_id) VALUES (?, ?)",
                                     (item_id, tag_id),
                                 )
+
+                        # Preserve provenance for both newly indexed and already
+                        # known files. Clean Ghosts only operates on this set, so
+                        # imports/tools outside Sources Manager are never swept.
+                        mark_media_source_managed(conn, item_id)
                     except Exception as e:
                         if log_callback:
                             await log_callback(f"Error on {file}: {e}", None)
@@ -786,6 +912,16 @@ async def run_global_scan(log_callback=None):
             100, "idle"
         )
     return count
+
+
+async def run_global_scan(log_callback=None):
+    """Scan every active source, honoring each source's recursion setting."""
+    return await _run_source_scan(source_id=None, log_callback=log_callback)
+
+
+async def run_source_scan(source_id, log_callback=None):
+    """Scan exactly one active source, honoring that source's recursion setting."""
+    return await _run_source_scan(source_id=source_id, log_callback=log_callback)
 
 
 # ─── Metadata Backfill (fills missing columns for already-indexed files) ──────

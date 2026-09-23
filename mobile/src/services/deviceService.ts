@@ -3,7 +3,7 @@ import * as Device from 'expo-device';
 import * as SecureStore from 'expo-secure-store';
 
 import { SYNC_PROTOCOL_VERSION, type DeviceDescriptor, type DeviceKind } from '../domain/sync';
-import { getDatabase, getMeta, setMeta } from '../storage/database';
+import { getMeta, setMeta, withDatabase } from '../storage/database';
 
 const DEVICE_ID_KEY = 'local_device_id';
 const LOCAL_SECRET_KEY = 'myspace.local-device-secret';
@@ -45,26 +45,27 @@ export async function ensureLocalDevice(): Promise<DeviceDescriptor> {
   };
 
   const now = new Date().toISOString();
-  const db = await getDatabase();
-  await db.runAsync(
-    `INSERT INTO local_device
-      (device_id, name, device_type, platform, capabilities_json, protocol_version, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT(device_id) DO UPDATE SET
-       name = excluded.name,
-       device_type = excluded.device_type,
-       capabilities_json = excluded.capabilities_json,
-       protocol_version = excluded.protocol_version,
-       updated_at = excluded.updated_at`,
-    descriptor.deviceId,
-    descriptor.name,
-    descriptor.deviceType,
-    descriptor.platform,
-    JSON.stringify(descriptor.capabilities),
-    descriptor.protocolVersion,
-    now,
-    now,
-  );
+  await withDatabase(async (db) => {
+    await db.runAsync(
+      `INSERT INTO local_device
+        (device_id, name, device_type, platform, capabilities_json, protocol_version, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(device_id) DO UPDATE SET
+         name = excluded.name,
+         device_type = excluded.device_type,
+         capabilities_json = excluded.capabilities_json,
+         protocol_version = excluded.protocol_version,
+         updated_at = excluded.updated_at`,
+      descriptor.deviceId,
+      descriptor.name,
+      descriptor.deviceType,
+      descriptor.platform,
+      JSON.stringify(descriptor.capabilities),
+      descriptor.protocolVersion,
+      now,
+      now,
+    );
+  });
 
   return descriptor;
 }

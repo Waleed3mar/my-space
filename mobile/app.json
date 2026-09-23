@@ -4,19 +4,19 @@
     "slug": "my-space-mobile",
     "version": "1.0.0",
     "orientation": "default",
-    "icon": "./assets/icon.png",
+    "icon": "./assets/app-icons/transparent.png",
     "userInterfaceStyle": "dark",
     "scheme": "myspace",
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": true,
+      "icon": "./assets/app-icons/transparent-ios.png"
     },
     "android": {
       "package": "com.myspace.mobile",
+      "icon": "./assets/app-icons/transparent.png",
       "adaptiveIcon": {
-        "backgroundColor": "#E6F4FE",
-        "foregroundImage": "./assets/android-icon-foreground.png",
-        "backgroundImage": "./assets/android-icon-background.png",
-        "monochromeImage": "./assets/android-icon-monochrome.png"
+        "backgroundColor": "#080808",
+        "foregroundImage": "./assets/app-icons/transparent-adaptive.png"
       },
       "predictiveBackGestureEnabled": false
     },
@@ -27,6 +27,19 @@
       "expo-sqlite",
       "expo-secure-store",
       "expo-video",
+      [
+        "expo-alternate-app-icons",
+        [
+          {
+            "name": "BlackPlate",
+            "ios": "./assets/app-icons/black-plate-ios.png",
+            "android": {
+              "foregroundImage": "./assets/app-icons/black-plate-adaptive.png",
+              "backgroundColor": "#080808"
+            }
+          }
+        ]
+      ],
       [
         "expo-build-properties",
         {

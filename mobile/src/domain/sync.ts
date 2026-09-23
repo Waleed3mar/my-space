@@ -62,6 +62,7 @@ export interface PairingResult {
 export interface SyncOverview {
   peerCount: number;
   pendingChangeCount: number;
+  blockedChangeCount: number;
 }
 
 export interface SyncPeer {
@@ -81,6 +82,7 @@ export interface RemoteSyncChange extends SyncChange {
   sequence: number;
   originDeviceId: string;
   applyStatus: string;
+  revision: number | null;
 }
 
 export interface DesktopLibraryItem extends MediaAsset {

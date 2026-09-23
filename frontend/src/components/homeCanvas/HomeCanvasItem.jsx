@@ -365,6 +365,8 @@ function MediaWidget({ item, mediaList, onSelectMedia, onInteractionAction, edit
                                 className={`home-canvas-stack__card home-canvas-stack__card--front transition-${transitionName} transition-direction-${transitionDirection}`}
                                 disabled={editMode}
                                 onClick={() => activateMedia(current)}
+                                aria-label={`Open ${current.file_name || item.title || 'media'}`}
+                                title={current.file_name || item.title || 'Open media'}
                                 initial={transition.initial}
                                 animate={transition.animate}
                                 exit={transition.exit}
@@ -395,6 +397,8 @@ function MediaWidget({ item, mediaList, onSelectMedia, onInteractionAction, edit
                         className={`home-canvas-widget__media transition-${transitionName} transition-direction-${transitionDirection}`}
                         disabled={editMode}
                         onClick={() => activateMedia(current)}
+                        aria-label={`Open ${current.file_name || item.title || 'media'}`}
+                        title={current.file_name || item.title || 'Open media'}
                         initial={transition.initial}
                         animate={transition.animate}
                         exit={transition.exit}

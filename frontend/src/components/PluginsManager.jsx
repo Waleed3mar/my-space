@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { API_BASE } from '../config';
 
 const COMMUNITY_PAGE_SIZE = 40;
@@ -17,15 +17,21 @@ export default function PluginsManager() {
     const [catalogTotal, setCatalogTotal] = useState(0);
     const [catalogHasMore, setCatalogHasMore] = useState(false);
     const [busyId, setBusyId] = useState('');
+    const [pluginsLoading, setPluginsLoading] = useState(true);
     const [error, setError] = useState('');
     const [message, setMessage] = useState('');
 
-    const loadPlugins = async () => {
-        const response = await fetch(`${API_BASE}/api/plugins`);
-        setPlugins(await jsonOrThrow(response, 'Failed to load plugins'));
-    };
+    const loadPlugins = useCallback(async () => {
+        setPluginsLoading(true);
+        try {
+            const response = await fetch(`${API_BASE}/api/plugins`);
+            setPlugins(await jsonOrThrow(response, 'Failed to load plugins'));
+        } finally {
+            setPluginsLoading(false);
+        }
+    }, []);
 
-    const loadCommunityPage = async (nextOffset = 0, searchQuery = query) => {
+    const loadCommunityPage = useCallback(async (nextOffset = 0, searchQuery = '') => {
         setError('');
         setMessage('');
         setBusyId('community-search');
@@ -45,12 +51,12 @@ export default function PluginsManager() {
         } finally {
             setBusyId('');
         }
-    };
+    }, []);
 
     useEffect(() => {
         loadPlugins().catch((err) => setError(err.message));
         loadCommunityPage(0, '').catch((err) => setError(err.message));
-    }, []);
+    }, [loadCommunityPage, loadPlugins]);
 
     const searchCommunity = async (event) => {
         event?.preventDefault();
@@ -114,8 +120,8 @@ export default function PluginsManager() {
                 <p className="text-sm text-slate-400 mt-1">Local capability packages. Metadata scrapers are the first plugin category.</p>
             </div>
 
-            {error && <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 text-rose-200 px-4 py-3 text-sm">{error}</div>}
-            {message && <div className="rounded-xl border border-emerald-500/20 bg-emerald-500/10 text-emerald-200 px-4 py-3 text-sm">{message}</div>}
+            {error && <div role="alert" className="rounded-xl border border-rose-500/30 bg-rose-500/10 text-rose-200 px-4 py-3 text-sm">{error}</div>}
+            {message && <div role="status" aria-live="polite" className="rounded-xl border border-emerald-500/20 bg-emerald-500/10 text-emerald-200 px-4 py-3 text-sm">{message}</div>}
 
             <section className="space-y-3">
                 <div>
@@ -159,7 +165,8 @@ export default function PluginsManager() {
                             </label>
                         </div>
                     ))}
-                    {!plugins.length && <div className="rounded-2xl border border-dashed border-white/10 p-6 text-sm text-slate-600">No plugins installed.</div>}
+                    {pluginsLoading && <div role="status" className="rounded-2xl border border-dashed border-white/10 p-6 text-sm text-slate-500">Loading installed plugins…</div>}
+                    {!pluginsLoading && !plugins.length && <div className="rounded-2xl border border-dashed border-white/10 p-6 text-sm text-slate-600">No plugins installed.</div>}
                 </div>
             </section>
 
@@ -174,7 +181,11 @@ export default function PluginsManager() {
                 </form>
                 <div className="flex items-center justify-between gap-3 text-xs text-slate-500">
                     <span>
-                        {catalogTotal ? `Showing ${catalogOffset + 1}-${Math.min(catalogOffset + packages.length, catalogTotal)} of ${catalogTotal}` : 'No matching packages'}
+                        {busyId === 'community-search'
+                            ? 'Loading community catalog…'
+                            : catalogTotal
+                                ? `Showing ${catalogOffset + 1}-${Math.min(catalogOffset + packages.length, catalogTotal)} of ${catalogTotal}`
+                                : 'No matching packages'}
                     </span>
                     <div className="flex items-center gap-2">
                         <button
@@ -216,6 +227,11 @@ export default function PluginsManager() {
                             </div>
                         );
                     })}
+                    {busyId !== 'community-search' && packages.length === 0 && (
+                        <div className="md:col-span-2 rounded-2xl border border-dashed border-white/10 p-8 text-center text-sm text-slate-600">
+                            No community packages match this search.
+                        </div>
+                    )}
                 </div>
             </section>
         </div>

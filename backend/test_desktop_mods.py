@@ -1,6 +1,7 @@
 import asyncio
 import io
 import os
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -144,6 +145,54 @@ class DesktopModsTests(unittest.TestCase):
 
         self.assertTrue((previous / "old.txt").exists())
         self.assertFalse((previous / "new.txt").exists())
+
+    def test_media_source_requires_a_real_folder_and_persists_normalized_path(self):
+        source_db = Path(self.tempdir.name) / "sources.db"
+
+        def source_connection():
+            conn = sqlite3.connect(source_db)
+            conn.row_factory = sqlite3.Row
+            return conn
+
+        conn = source_connection()
+        conn.execute(
+            """
+            CREATE TABLE scan_locations (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                path TEXT UNIQUE NOT NULL,
+                images_enabled INTEGER DEFAULT 1,
+                videos_enabled INTEGER DEFAULT 1,
+                is_active INTEGER DEFAULT 1,
+                include_subfolders INTEGER NOT NULL DEFAULT 1,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        conn.commit()
+        conn.close()
+
+        media_folder = Path(self.tempdir.name) / "media"
+        media_folder.mkdir()
+        with patch.object(backend_app, "get_db_connection", side_effect=source_connection):
+            result = backend_app.add_scan_location(
+                backend_app.ScanLocationUpdate(path=str(media_folder))
+            )
+            self.assertEqual(result["path"], os.path.abspath(media_folder))
+
+            with self.assertRaises(HTTPException) as missing:
+                backend_app.add_scan_location(
+                    backend_app.ScanLocationUpdate(path=str(media_folder / "missing"))
+                )
+            self.assertEqual(missing.exception.status_code, 400)
+
+        conn = source_connection()
+        row = conn.execute(
+            "SELECT path, images_enabled, videos_enabled, is_active, include_subfolders FROM scan_locations"
+        ).fetchone()
+        conn.close()
+        self.assertEqual(row["path"], os.path.abspath(media_folder))
+        self.assertEqual((row["images_enabled"], row["videos_enabled"], row["is_active"]), (1, 1, 1))
+        self.assertEqual(row["include_subfolders"], 1)
 
 
 if __name__ == "__main__":

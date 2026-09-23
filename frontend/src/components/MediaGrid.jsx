@@ -600,17 +600,18 @@ const MediaGrid = ({
       }
       externalRequestHandledRef.current = externalRequest.requestId;
       setFilters(current => {
+           const base = externalRequest.resetFilters ? normalizeFilters({}) : current;
            if (externalRequest.entityType === 'tag') {
-               return { ...current, tags: [value], characters: [], album: '', studio: '' };
+               return { ...base, tags: [value], characters: [], album: '', studio: '' };
            }
            if (externalRequest.entityType === 'character') {
-               return { ...current, characters: [value], tags: [], album: '', studio: '' };
+               return { ...base, characters: [value], tags: [], album: '', studio: '' };
            }
            if (externalRequest.entityType === 'album') {
-               return { ...current, album: value, tags: [], characters: [], studio: '' };
+               return { ...base, album: value, tags: [], characters: [], studio: '' };
            }
            if (externalRequest.entityType === 'studio') {
-               return { ...current, studio: value, album: '', tags: [], characters: [] };
+               return { ...base, studio: value, album: '', tags: [], characters: [] };
            }
           return current;
       });
@@ -939,6 +940,8 @@ const MediaGrid = ({
            return String(item.file_type || 'other').replace(/^./, value => value.toUpperCase());
          case 'album':
            return item.album || item.album_name || 'No Album';
+         case 'studio':
+           return item.studio || item.studio_name || 'No Studio';
          case 'folder': {
            const normalizedPath = String(item.file_path || '').replace(/\\/g, '/');
            const separator = normalizedPath.lastIndexOf('/');
@@ -953,6 +956,10 @@ const MediaGrid = ({
          case 'date_added': {
            const date = String(item.created_at || '');
            return date.length >= 7 ? date.slice(0, 7) : 'Unknown';
+         }
+         case 'rating': {
+           const rating = Number(item.rating || 0);
+           return rating ? `${'★'.repeat(Math.max(0, Math.min(5, Math.floor(rating))))} (${rating})` : 'Unrated';
          }
          default:
            return 'Unknown';

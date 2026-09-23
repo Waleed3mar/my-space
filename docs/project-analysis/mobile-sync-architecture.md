@@ -1,10 +1,33 @@
 # Mobile / Tablet Architecture Direction
 
-Status: architectural direction only. Implementation is intentionally deferred until the desktop foundation and Gallery/Media Viewer repair work are stable.
+Status: active implementation. The first Windows/Android local-first sync foundation is now running; generalized replication, richer conflict resolution, and capability-routed jobs remain later phases.
+
+## Current implementation checkpoint — 2026-09-22
+
+The architecture below is no longer only a future constraint. The current tree already contains:
+
+- A React Native / Expo Android client with its own SQLite catalog, local storage sources, Gallery, Media Viewer, and offline-first startup.
+- Durable device identity, pairing, peer tokens, and switchable USB/Wi-Fi transports.
+- A paginated Windows library manifest plus authenticated thumbnail/file delivery.
+- Logical MediaAsset records separated from per-device MediaReplica rows on Android, with local replicas preferred over remote replicas.
+- Revisioned change push/pull with per-peer delivery receipts.
+- Desktop apply support for media_asset shadow state, media_replica, tag, album, character, media_tag, media_album, and character_media.
+- Desktop snapshot reconciliation so existing CRUD/import/bulk paths publish metadata and relationship changes without requiring every endpoint to emit sync events manually.
+- Manual remote-file download to Android internal storage or a user-selected SAF/SD-card folder; the new local replica is then published through sync.
+
+The stabilization pass on 2026-09-22 additionally made changeId idempotency validate the original peer/envelope, rejects cross-entity sync-ID collisions explicitly, preserves conflict/rejected mobile outcomes as blocked records instead of retrying them forever, continues pull/bootstrap after blocked outcomes, drains outgoing changes in 500-item batches, keeps browser bearer tokens out of JavaScript-visible pairing responses when HttpOnly cookies are used, and narrows loopback Chrome-extension trust to the stable My Space extension identity instead of trusting any syntactically valid extension origin.
+
+Still intentionally incomplete:
+
+- Android now has a basic local-first Data screen with create/rename producers for Tags, Albums, and Characters. Full-field editing, deletion, relationship editing, and richer metadata workflows remain incomplete.
+- Conflict history is preserved as blocked state, but a user-facing rebase/keep-local/keep-remote resolution workflow is not implemented yet.
+- Full-snapshot metadata upserts remain the protocol contract for the implemented metadata entity types.
+- Generalized File Transfer / Replication rules, Offline Packs, automatic replication, and capability-routed heavy jobs remain future work.
+- LAN transport is authenticated but still HTTP; TLS is required if protection against passive devices on an untrusted LAN becomes part of the threat model.
 
 ## Product intent
 
-My Space should eventually run as a local-first media workspace on Windows and Android, with the Android client aimed primarily at tablets. Both devices own usable local state and local media; neither side is only a remote viewer.
+My Space runs toward a local-first media workspace on Windows and Android, with the Android client aimed primarily at tablets. Both devices own usable local state and local media; neither side is only a remote viewer.
 
 The desktop and tablet discover each other when available, authenticate, synchronize metadata and availability, and continue working independently while the peer is offline.
 
@@ -74,4 +97,4 @@ The intended long-term service boundaries are:
 - Device service
 - Sync service
 
-This is a design constraint, not a request to build the mobile/sync system during the current Gallery repair package.
+This remains a design constraint for all new work and is now also the architecture being implemented by the active mobile/sync track.

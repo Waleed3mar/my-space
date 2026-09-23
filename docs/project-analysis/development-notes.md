@@ -3,8 +3,8 @@
 ## Current safe baseline
 
 - Official dev startup: root `npm start`.
-- Frontend: `http://localhost:5173`.
-- Backend: `http://localhost:8000`.
+- Frontend: `http://localhost:18473`.
+- Backend and sync API: `http://localhost:18472`.
 - Default runtime DB: `backend/media.db` regardless of process working directory; `MY_SPACE_DB_PATH` is available for isolated overrides.
 - Vite production build succeeds.
 - Rule Engine in-memory test suite: 3/3 passing.
