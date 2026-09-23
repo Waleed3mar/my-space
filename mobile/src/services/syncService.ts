@@ -14,12 +14,15 @@ import type {
   SyncTransport,
 } from '../domain/sync';
 import {
+  type BlockedSyncChange,
   getBlockedChangeCount,
   getMeta,
   getPendingChangeCount,
   getPendingChangesForPeer,
+  listBlockedSyncChanges as listBlockedChangesFromDatabase,
   markChangesPushedForPeer,
   queueSyncChange,
+  rebaseBlockedChangeForPeer,
   recordChangeOutcomesForPeer,
   setMeta,
   withDatabase,
@@ -209,6 +212,21 @@ export async function getSyncOverview(): Promise<SyncOverview> {
     pendingChangeCount: await getPendingChangeCount(),
     blockedChangeCount: await getBlockedChangeCount(),
   };
+}
+
+export async function listBlockedChanges(): Promise<BlockedSyncChange[]> {
+  return listBlockedChangesFromDatabase();
+}
+
+export async function resolveBlockedChange(
+  change: Pick<BlockedSyncChange, 'changeId' | 'deviceId'>,
+  resolution: 'keep_local' | 'use_desktop',
+) {
+  if (resolution === 'keep_local') {
+    await rebaseBlockedChangeForPeer(change.changeId, change.deviceId);
+  } else {
+    await markChangesPushedForPeer(change.deviceId, [change.changeId]);
+  }
 }
 
 export async function listSyncPeers(): Promise<SyncPeer[]> {

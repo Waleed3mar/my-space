@@ -26,7 +26,11 @@ import {
   ExpandIcon,
   FitIcon,
 } from '../ui/icons';
-import { section, ui, withAlpha } from '../ui/theme';
+import {
+  type RuntimeThemeContextValue,
+  useRuntimeTheme,
+} from '../ui/RuntimeThemeProvider';
+import { withAlpha } from '../ui/theme';
 
 type ViewerMode = 'fit' | 'expand' | 'actual';
 
@@ -103,8 +107,14 @@ function ViewerBody({
   onSelect?: (media: GalleryMedia) => void;
   onDownloaded: (assetId: string) => Promise<void> | void;
 }) {
+  const theme = useRuntimeTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
+  const { section, ui } = theme;
   const playableUri = usePlayableUri(media);
-  const [mode, setMode] = useState<ViewerMode>('fit');
+  const configuredMode = normalizeViewerMode(theme.presentation.globalSettings.viewerZoomMode);
+  const animationsEnabled = theme.presentation.globalSettings.enableAnimations !== false;
+  const openAnimation = String(theme.presentation.globalSettings.openSurfaceAnimation || 'morph');
+  const [mode, setMode] = useState<ViewerMode>(configuredMode);
   const [zoomed, setZoomed] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
   const progress = useRef(new Animated.Value(0)).current;
@@ -116,10 +126,10 @@ function ViewerBody({
   const next = index >= 0 && mediaList.length ? mediaList[(index + 1) % mediaList.length] : null;
 
   useEffect(() => {
-    progress.setValue(0);
+    progress.setValue(animationsEnabled ? 0 : 1);
     Animated.timing(progress, {
       toValue: 1,
-      duration: 200,
+      duration: animationsEnabled ? 200 : 0,
       easing: Easing.bezier(0.23, 1, 0.32, 1),
       useNativeDriver: true,
     }).start();
@@ -128,7 +138,12 @@ function ViewerBody({
     return () => {
       if (hideTimer.current) clearTimeout(hideTimer.current);
     };
-  }, [media.assetId]);
+  }, [animationsEnabled, media.assetId, progress]);
+
+  useEffect(() => {
+    setMode(configuredMode);
+    setZoomed(false);
+  }, [configuredMode]);
 
   function revealControls() {
     setControlsVisible(true);
@@ -204,7 +219,10 @@ function ViewerBody({
           {
             opacity: progress,
             transform: [{
-              scale: progress.interpolate({ inputRange: [0, 1], outputRange: [0.96, 1] }),
+              scale: progress.interpolate({
+                inputRange: [0, 1],
+                outputRange: [openAnimation === 'morph' ? 0.96 : 1, 1],
+              }),
             }],
           },
         ]}
@@ -243,6 +261,8 @@ function ViewerBody({
 }
 
 function ViewerModeButton({ mode, active, onPress }: { mode: ViewerMode; active: boolean; onPress: () => void }) {
+  const theme = useRuntimeTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
   const Icon = mode === 'fit' ? FitIcon : mode === 'expand' ? ExpandIcon : ActualIcon;
   return (
     <Pressable
@@ -250,7 +270,7 @@ function ViewerModeButton({ mode, active, onPress }: { mode: ViewerMode; active:
       hitSlop={7}
       style={[styles.modeButton, active && styles.modeButtonActive]}
     >
-      <Icon color={active ? '#fff' : 'rgba(255,255,255,0.52)'} size={14} />
+      <Icon color={active ? theme.ui.backgroundDeep : theme.ui.textSecondary} size={14} />
     </Pressable>
   );
 }
@@ -268,6 +288,8 @@ function ImageStage({
   zoomed: boolean;
   onTap: () => void;
 }) {
+  const theme = useRuntimeTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
   const metadataWidth = Number(media.metadata?.width || media.metadata?.pixelWidth || 0);
   const metadataHeight = Number(media.metadata?.height || media.metadata?.pixelHeight || 0);
   const animatedScale = useRef(new Animated.Value(1)).current;
@@ -275,10 +297,10 @@ function ImageStage({
   useEffect(() => {
     Animated.timing(animatedScale, {
       toValue: zoomed ? 2 : 1,
-      duration: 300,
+      duration: theme.presentation.globalSettings.enableAnimations === false ? 0 : 300,
       useNativeDriver: true,
     }).start();
-  }, [animatedScale, zoomed]);
+  }, [animatedScale, theme.presentation.globalSettings.enableAnimations, zoomed]);
 
   if (mode === 'actual' && metadataWidth > 0 && metadataHeight > 0) {
     return (
@@ -316,6 +338,8 @@ function RemoteStage({
   localDeviceId: string;
   onDownloaded: (assetId: string) => Promise<void> | void;
 }) {
+  const theme = useRuntimeTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [previewing, setPreviewing] = useState(false);
@@ -344,7 +368,7 @@ function RemoteStage({
         <Text style={styles.previewText}>Preview without downloading</Text>
       </Pressable>
       <Pressable disabled={busy} onPress={download} style={[styles.downloadButton, busy && styles.disabled]}>
-        {busy ? <ActivityIndicator color="#fff" /> : <Text style={styles.downloadText}>Download to device</Text>}
+        {busy ? <ActivityIndicator color={theme.ui.backgroundDeep} /> : <Text style={styles.downloadText}>Download to device</Text>}
       </Pressable>
       {error ? <Text style={styles.downloadError}>{error}</Text> : null}
     </View>
@@ -352,6 +376,8 @@ function RemoteStage({
 }
 
 function StreamStage({ media, onBack }: { media: GalleryMedia; onBack: () => void }) {
+  const theme = useRuntimeTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
   const [source, setSource] = useState<{ url: string; headers: Record<string, string> } | null>(null);
   const [error, setError] = useState('');
 
@@ -380,7 +406,7 @@ function StreamStage({ media, onBack }: { media: GalleryMedia; onBack: () => voi
   if (!source) {
     return (
       <View style={styles.remoteStage}>
-        <ActivityIndicator color={section.gallery} />
+        <ActivityIndicator color={theme.section.gallery} />
         <Text style={styles.remoteBody}>Connecting to your PC…</Text>
       </View>
     );
@@ -390,11 +416,15 @@ function StreamStage({ media, onBack }: { media: GalleryMedia; onBack: () => voi
 }
 
 function StreamVideo({ url, headers }: { url: string; headers: Record<string, string> }) {
+  const theme = useRuntimeTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
   const player = useVideoPlayer({ uri: url, headers }, (instance) => instance.play());
   return <VideoView player={player} style={styles.video} nativeControls fullscreenOptions={{ enable: true }} allowsPictureInPicture contentFit="contain" />;
 }
 
 function StreamImage({ url, headers, fileName }: { url: string; headers: Record<string, string>; fileName: string }) {
+  const theme = useRuntimeTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
   const [uri, setUri] = useState<string | null>(null);
   const [error, setError] = useState('');
 
@@ -421,11 +451,13 @@ function StreamImage({ url, headers, fileName }: { url: string; headers: Record<
   }, [fileName, headers, url]);
 
   if (error) return <View style={styles.remoteStage}><Text style={styles.downloadError}>{error}</Text></View>;
-  if (!uri) return <View style={styles.remoteStage}><ActivityIndicator color={section.gallery} /><Text style={styles.remoteBody}>Loading preview…</Text></View>;
+  if (!uri) return <View style={styles.remoteStage}><ActivityIndicator color={theme.section.gallery} /><Text style={styles.remoteBody}>Loading preview…</Text></View>;
   return <Image source={{ uri }} style={styles.image} resizeMode="contain" />;
 }
 
 function VideoStage({ uri, expand }: { uri: string; expand: boolean }) {
+  const theme = useRuntimeTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
   const player = useVideoPlayer(uri, (instance) => {
     instance.loop = false;
     instance.play();
@@ -443,6 +475,8 @@ function VideoStage({ uri, expand }: { uri: string; expand: boolean }) {
 }
 
 function ViewerMetric({ label, value, color }: { label: string; value: string; color: string }) {
+  const theme = useRuntimeTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
   return (
     <View style={styles.metric}>
       <Text style={styles.metricLabel}>{label}</Text>
@@ -457,9 +491,15 @@ function dimensionLabel(media: GalleryMedia) {
   return width > 0 && height > 0 ? width + 'x' + height : 'N/A';
 }
 
-const styles = StyleSheet.create({
-  overlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.92)' },
-  backdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.72)' },
+function normalizeViewerMode(value: unknown): ViewerMode {
+  return value === 'expand' || value === 'actual' ? value : 'fit';
+}
+
+function createStyles(theme: RuntimeThemeContextValue) {
+  const { section, ui } = theme;
+  return StyleSheet.create({
+  overlay: { flex: 1, backgroundColor: theme.base.overlay },
+  backdrop: { flex: 1, backgroundColor: withAlpha(theme.base.root, theme.id === 'white_default' ? 0.82 : 0.72) },
   zoomPanel: {
     position: 'absolute',
     top: 16,
@@ -473,13 +513,13 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 8,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.10)',
-    backgroundColor: 'rgba(0,0,0,0.75)',
+    borderColor: ui.stroke,
+    backgroundColor: theme.effects.glassBackground,
     elevation: 18,
   },
   modeButton: { width: 34, height: 30, alignItems: 'center', justifyContent: 'center' },
   modeButtonActive: { backgroundColor: ui.accent, elevation: 5 },
-  zoomDivider: { width: 1, height: 20, marginHorizontal: 4, backgroundColor: 'rgba(255,255,255,0.10)' },
+  zoomDivider: { width: 1, height: 20, marginHorizontal: 4, backgroundColor: ui.stroke },
   closeButton: { width: 32, height: 30, alignItems: 'center', justifyContent: 'center', backgroundColor: withAlpha(ui.error, 0.08) },
   navArrowWrap: { position: 'absolute', top: '50%', zIndex: 120, marginTop: -28 },
   navArrowLeft: { left: 16 },
@@ -491,8 +531,8 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     borderRadius: 28,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.10)',
-    backgroundColor: 'rgba(0,0,0,0.60)',
+    borderColor: ui.stroke,
+    backgroundColor: theme.effects.glassBackground,
     elevation: 18,
   },
   stage: {
@@ -512,16 +552,16 @@ const styles = StyleSheet.create({
   imageExpanded: { width: '100%', height: '100%' },
   actualHorizontal: { minWidth: '100%', minHeight: '100%', alignItems: 'center', justifyContent: 'center' },
   actualVertical: { minWidth: '100%', minHeight: '100%', alignItems: 'center', justifyContent: 'center' },
-  video: { width: '100%', height: '100%', maxWidth: 1280, maxHeight: 760, backgroundColor: '#000' },
+  video: { width: '100%', height: '100%', maxWidth: 1280, maxHeight: 760, backgroundColor: ui.backgroundDeep },
   videoExpanded: { maxWidth: '100%', maxHeight: '100%' },
   remoteStage: { alignItems: 'center', justifyContent: 'center', padding: 28, maxWidth: 520 },
   remoteIcon: { color: section.gallery, fontSize: 50, fontWeight: '300' },
   remoteTitle: { color: ui.text, fontSize: 20, fontWeight: '900', marginTop: 8 },
   remoteBody: { color: ui.textSecondary, fontSize: 12, textAlign: 'center', marginTop: 7, lineHeight: 18 },
-  previewButton: { minHeight: 40, marginTop: 18, paddingHorizontal: 18, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: withAlpha(ui.accent, 0.72), backgroundColor: 'rgba(255,255,255,0.04)' },
+  previewButton: { minHeight: 40, marginTop: 18, paddingHorizontal: 18, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: withAlpha(ui.accent, 0.72), backgroundColor: ui.soft },
   previewText: { color: section.gallery, fontWeight: '900', fontSize: 10 },
   downloadButton: { minHeight: 40, marginTop: 10, paddingHorizontal: 18, alignItems: 'center', justifyContent: 'center', backgroundColor: ui.accent },
-  downloadText: { color: '#fff', fontWeight: '900', fontSize: 10 },
+  downloadText: { color: ui.backgroundDeep, fontWeight: '900', fontSize: 10 },
   downloadError: { color: ui.error, marginTop: 10, textAlign: 'center', fontSize: 11 },
   disabled: { opacity: 0.45 },
   viewerStatusBar: {
@@ -537,13 +577,14 @@ const styles = StyleSheet.create({
     gap: 18,
     borderTopWidth: 1,
     borderTopColor: ui.stroke,
-    backgroundColor: 'rgba(15,23,42,0.94)',
+    backgroundColor: theme.base.header,
   },
   viewerStatusIdentity: { minWidth: 0, maxWidth: 360, flexShrink: 1 },
-  viewerName: { color: '#fff', fontSize: 11, fontWeight: '700', letterSpacing: 0.2 },
+  viewerName: { color: ui.text, fontSize: 11, fontWeight: '700', letterSpacing: 0.2 },
   viewerPath: { color: ui.textSecondary, fontSize: 9, marginTop: 2 },
-  viewerStatusDivider: { width: 1, height: 24, backgroundColor: 'rgba(51,65,85,0.60)' },
+  viewerStatusDivider: { width: 1, height: 24, backgroundColor: ui.stroke },
   metric: { flexDirection: 'row', alignItems: 'center', gap: 7, flexShrink: 0 },
   metricLabel: { color: ui.textMuted, fontSize: 8, fontWeight: '900', letterSpacing: 1.2 },
   metricValue: { fontSize: 10, fontWeight: '600' },
-});
+  });
+}

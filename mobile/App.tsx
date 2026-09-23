@@ -27,6 +27,7 @@ import {
   loadResolvedPreferences,
   patchLocalGallerySettings,
   patchLocalGlobalSettings,
+  patchLocalSectionViewSettings,
   refreshDesktopHome,
   refreshDesktopPresentation,
   saveLocalHome,
@@ -208,6 +209,11 @@ export default function App() {
     await reloadPreferences(false);
   }
 
+  async function updateTabletSectionViewSettings(sectionId: string, patch: Record<string, unknown>) {
+    await patchLocalSectionViewSettings(sectionId, patch);
+    await reloadPreferences(false);
+  }
+
   function activateSurface(next: AppSurface) {
     if (next === surface) return;
     const currentIndex = NAV_ITEMS.findIndex((item) => item.id === surface);
@@ -271,16 +277,16 @@ export default function App() {
       );
     }
     if (target === 'characters') {
-      return <MetadataScreen key="characters" onChanged={refreshOverview} initialKind="character" lockedKind />;
+      return <MetadataScreen key="characters" device={device} onChanged={refreshOverview} initialKind="character" lockedKind viewSettings={preferences.presentation.sectionViewSettings.characters} />;
     }
     if (target === 'tags') {
-      return <MetadataScreen key="tags" onChanged={refreshOverview} initialKind="tag" lockedKind />;
+      return <MetadataScreen key="tags" device={device} onChanged={refreshOverview} initialKind="tag" lockedKind viewSettings={preferences.presentation.sectionViewSettings.tags} />;
     }
     if (target === 'albums') {
-      return <MetadataScreen key="albums" onChanged={refreshOverview} initialKind="album" lockedKind />;
+      return <MetadataScreen key="albums" device={device} onChanged={refreshOverview} initialKind="album" lockedKind viewSettings={preferences.presentation.sectionViewSettings.albums} />;
     }
     if (target === 'studios') {
-      return <MetadataScreen key="studios" onChanged={refreshOverview} initialKind="studio" lockedKind />;
+      return <MetadataScreen key="studios" device={device} onChanged={refreshOverview} initialKind="studio" lockedKind viewSettings={preferences.presentation.sectionViewSettings.studios} />;
     }
     return (
       <SettingsScreen
@@ -299,6 +305,7 @@ export default function App() {
           await reloadPreferences(false);
         }}
         onLocalGlobalSettingsChange={updateTabletGlobalSettings}
+        onLocalSectionViewSettingsChange={updateTabletSectionViewSettings}
       />
     );
   };
@@ -399,7 +406,7 @@ export default function App() {
         </View>
       ) : null}
 
-      {bootState === 'ready' ? (
+      {bootState === 'ready' && preferences.presentation.gallerySettings.showBottomBar !== false ? (
         <DesktopActivityBar
           surface={surface}
           galleryStats={galleryStats}
@@ -616,6 +623,8 @@ function DesktopActivityBar({
           backgroundColor: theme.ui.bar,
           borderTopColor: theme.ui.stroke,
           borderRadius: theme.rounded.componentRadius.activityBar,
+          height: galleryPresentation.bottomBarHeight,
+          minHeight: galleryPresentation.bottomBarHeight,
         },
       ]}
     >

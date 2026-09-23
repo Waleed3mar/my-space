@@ -10,6 +10,10 @@ export type MetadataListItem = {
   name: string;
   revision: number;
   updatedAt: string;
+  description: string;
+  mediaCount: number;
+  active: boolean;
+  favorite: boolean;
 };
 
 type TagRow = {
@@ -191,8 +195,12 @@ async function ensureUniqueName(
 export async function listMetadataEntities(kind: MetadataEntityKind): Promise<MetadataListItem[]> {
   return withDatabase(async (db) => {
     if (kind === 'tag') {
-      const rows = await db.getAllAsync<TagRow>(
-        'SELECT * FROM tags WHERE deleted_at IS NULL ORDER BY name COLLATE NOCASE, tag_id',
+      const rows = await db.getAllAsync<TagRow & { media_count: number }>(
+        `SELECT tags.*,
+          (SELECT COUNT(*) FROM media_tags
+           WHERE media_tags.tag_id = tags.tag_id AND media_tags.deleted_at IS NULL) AS media_count
+         FROM tags WHERE tags.deleted_at IS NULL
+         ORDER BY tags.name COLLATE NOCASE, tags.tag_id`,
       );
       return rows.map((row) => ({
         id: row.tag_id,
@@ -200,11 +208,19 @@ export async function listMetadataEntities(kind: MetadataEntityKind): Promise<Me
         name: row.name || 'Untitled tag',
         revision: Number(row.revision || 0),
         updatedAt: row.updated_at,
+        description: row.description || '',
+        mediaCount: Number(row.media_count || 0),
+        active: row.is_active !== 0,
+        favorite: row.favorite !== 0,
       }));
     }
     if (kind === 'album') {
-      const rows = await db.getAllAsync<AlbumRow>(
-        'SELECT * FROM albums WHERE deleted_at IS NULL ORDER BY name COLLATE NOCASE, album_id',
+      const rows = await db.getAllAsync<AlbumRow & { media_count: number }>(
+        `SELECT albums.*,
+          (SELECT COUNT(*) FROM media_albums
+           WHERE media_albums.album_id = albums.album_id AND media_albums.deleted_at IS NULL) AS media_count
+         FROM albums WHERE albums.deleted_at IS NULL
+         ORDER BY albums.name COLLATE NOCASE, albums.album_id`,
       );
       return rows.map((row) => ({
         id: row.album_id,
@@ -212,11 +228,25 @@ export async function listMetadataEntities(kind: MetadataEntityKind): Promise<Me
         name: row.name || 'Untitled album',
         revision: Number(row.revision || 0),
         updatedAt: row.updated_at,
+        description: '',
+        mediaCount: Number(row.media_count || 0),
+        active: row.is_active !== 0,
+        favorite: false,
       }));
     }
     if (kind === 'studio') {
-      const rows = await db.getAllAsync<StudioRow>(
-        'SELECT * FROM studios WHERE deleted_at IS NULL ORDER BY name COLLATE NOCASE, studio_id',
+      const rows = await db.getAllAsync<StudioRow & { media_count: number }>(
+        `SELECT studios.*,
+          (SELECT COUNT(*) FROM media_assets
+           WHERE media_assets.deleted_at IS NULL
+             AND (
+               json_extract(media_assets.metadata_json, '$.studioId') = studios.studio_id
+               OR json_extract(media_assets.metadata_json, '$.studio_id') = studios.studio_id
+               OR json_extract(media_assets.metadata_json, '$.studio') = studios.name
+               OR json_extract(media_assets.metadata_json, '$.studioName') = studios.name
+             )) AS media_count
+         FROM studios WHERE studios.deleted_at IS NULL
+         ORDER BY studios.name COLLATE NOCASE, studios.studio_id`,
       );
       return rows.map((row) => ({
         id: row.studio_id,
@@ -224,10 +254,18 @@ export async function listMetadataEntities(kind: MetadataEntityKind): Promise<Me
         name: row.name || 'Untitled studio',
         revision: Number(row.revision || 0),
         updatedAt: row.updated_at,
+        description: row.description || '',
+        mediaCount: Number(row.media_count || 0),
+        active: row.is_active !== 0,
+        favorite: row.favorite !== 0,
       }));
     }
-    const rows = await db.getAllAsync<CharacterRow>(
-      'SELECT * FROM characters WHERE deleted_at IS NULL ORDER BY name COLLATE NOCASE, character_id',
+    const rows = await db.getAllAsync<CharacterRow & { media_count: number }>(
+      `SELECT characters.*,
+        (SELECT COUNT(*) FROM character_media
+         WHERE character_media.character_id = characters.character_id AND character_media.deleted_at IS NULL) AS media_count
+       FROM characters WHERE characters.deleted_at IS NULL
+       ORDER BY characters.name COLLATE NOCASE, characters.character_id`,
     );
     return rows.map((row) => ({
       id: row.character_id,
@@ -235,7 +273,56 @@ export async function listMetadataEntities(kind: MetadataEntityKind): Promise<Me
       name: row.name || 'Untitled character',
       revision: Number(row.revision || 0),
       updatedAt: row.updated_at,
+      description: row.bio || '',
+      mediaCount: Number(row.media_count || 0),
+      active: row.archived === 0,
+      favorite: row.favorite !== 0,
     }));
+  });
+}
+
+export async function listMetadataEntityMediaAssetIds(
+  kind: MetadataEntityKind,
+  id: string,
+  name?: string,
+): Promise<string[]> {
+  return withDatabase(async (db) => {
+    if (kind === 'tag') {
+      const rows = await db.getAllAsync<{ asset_id: string }>(
+        'SELECT asset_id FROM media_tags WHERE tag_id = ? AND deleted_at IS NULL ORDER BY updated_at DESC',
+        id,
+      );
+      return rows.map((row) => row.asset_id);
+    }
+    if (kind === 'album') {
+      const rows = await db.getAllAsync<{ asset_id: string }>(
+        'SELECT asset_id FROM media_albums WHERE album_id = ? AND deleted_at IS NULL ORDER BY updated_at DESC',
+        id,
+      );
+      return rows.map((row) => row.asset_id);
+    }
+    if (kind === 'character') {
+      const rows = await db.getAllAsync<{ asset_id: string }>(
+        'SELECT asset_id FROM character_media WHERE character_id = ? AND deleted_at IS NULL ORDER BY updated_at DESC',
+        id,
+      );
+      return rows.map((row) => row.asset_id);
+    }
+    const rows = await db.getAllAsync<{ asset_id: string }>(
+      `SELECT asset_id FROM media_assets
+       WHERE deleted_at IS NULL AND (
+         json_extract(metadata_json, '$.studioId') = ?
+         OR json_extract(metadata_json, '$.studio_id') = ?
+         OR json_extract(metadata_json, '$.studio') = ?
+         OR json_extract(metadata_json, '$.studioName') = ?
+       )
+       ORDER BY updated_at DESC`,
+      id,
+      id,
+      name || '',
+      name || '',
+    );
+    return rows.map((row) => row.asset_id);
   });
 }
 

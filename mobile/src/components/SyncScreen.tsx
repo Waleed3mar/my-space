@@ -10,15 +10,21 @@ import {
   type PeerConnectionProbe,
   getDownloadLocation,
   getLastSyncReceipt,
+  listBlockedChanges,
   listSyncPeers,
   pairWithDesktop,
   probePeerConnection,
   setDownloadLocationInternal,
   setDownloadLocationSaf,
   setPeerTransport,
+  resolveBlockedChange,
   syncAllPeers,
 } from '../services/syncService';
-import { getResponsiveLayout, radius, section, ui, withAlpha } from '../ui/theme';
+import {
+  type RuntimeThemeContextValue,
+  useRuntimeTheme,
+} from '../ui/RuntimeThemeProvider';
+import { getResponsiveLayout, withAlpha } from '../ui/theme';
 
 export function SyncScreen({
   device,
@@ -29,6 +35,9 @@ export function SyncScreen({
   overview: SyncOverview;
   onRefresh: () => Promise<void>;
 }) {
+  const theme = useRuntimeTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
+  const { section, ui } = theme;
   const { width, height } = useWindowDimensions();
   const layout = getResponsiveLayout(width, height);
   const compact = width < 560;
@@ -49,6 +58,8 @@ export function SyncScreen({
   const [downloadMessage, setDownloadMessage] = useState('');
   const [connectionStatus, setConnectionStatus] = useState<Record<string, PeerConnectionProbe & { checking?: boolean }>>({});
   const [lastSyncReceipt, setLastSyncReceipt] = useState<LastSyncReceipt | null>(null);
+  const [blockedChanges, setBlockedChanges] = useState<Awaited<ReturnType<typeof listBlockedChanges>>>([]);
+  const [resolutionBusy, setResolutionBusy] = useState('');
   const compactDeviceId = useMemo(
     () => `${device.deviceId.slice(0, 8)}…${device.deviceId.slice(-4)}`,
     [device.deviceId],
@@ -66,6 +77,10 @@ export function SyncScreen({
 
   const refreshLastSyncReceipt = useCallback(async () => {
     setLastSyncReceipt(await getLastSyncReceipt());
+  }, []);
+
+  const refreshBlockedChanges = useCallback(async () => {
+    setBlockedChanges(await listBlockedChanges());
   }, []);
 
   const checkConnections = useCallback(async (items: SyncPeer[]) => {
@@ -97,7 +112,8 @@ export function SyncScreen({
       .catch(() => undefined);
     refreshDownloadLocation().catch(() => undefined);
     refreshLastSyncReceipt().catch(() => undefined);
-  }, [refreshPeers, refreshDownloadLocation, refreshLastSyncReceipt, checkConnections]);
+    refreshBlockedChanges().catch(() => undefined);
+  }, [refreshPeers, refreshDownloadLocation, refreshLastSyncReceipt, refreshBlockedChanges, checkConnections]);
 
   useEffect(() => {
     if (!peers.length) return undefined;
@@ -211,12 +227,32 @@ export function SyncScreen({
           ? `${libraryItems} library items · ${pushed} pushed · ${pulled} pulled · ${blocked} blocked · ${firstBlocked?.reason || 'review the blocked local change'}`
           : `${libraryItems} library items · ${pushed} pushed · ${pulled} pulled`,
       );
-      const [, nextPeers] = await Promise.all([onRefresh(), refreshPeers(), refreshLastSyncReceipt()]);
+      const [, nextPeers] = await Promise.all([onRefresh(), refreshPeers(), refreshLastSyncReceipt(), refreshBlockedChanges()]);
       await checkConnections(nextPeers);
     } catch (error) {
       setSyncMessage(error instanceof Error ? error.message : String(error));
     } finally {
       setSyncBusy(false);
+    }
+  }
+
+  async function handleBlockedResolution(
+    change: Awaited<ReturnType<typeof listBlockedChanges>>[number],
+    resolution: 'keep_local' | 'use_desktop',
+  ) {
+    if (resolutionBusy) return;
+    setResolutionBusy(change.changeId);
+    setSyncMessage(resolution === 'keep_local' ? 'Rebasing the tablet change onto the desktop revision…' : 'Accepting the desktop version…');
+    try {
+      await resolveBlockedChange(change, resolution);
+      await syncAllPeers();
+      const [, nextPeers] = await Promise.all([onRefresh(), refreshPeers(), refreshLastSyncReceipt(), refreshBlockedChanges()]);
+      await checkConnections(nextPeers);
+      setSyncMessage(resolution === 'keep_local' ? 'Tablet change rebased and synced.' : 'Desktop version accepted.');
+    } catch (error) {
+      setSyncMessage(error instanceof Error ? error.message : String(error));
+    } finally {
+      setResolutionBusy('');
     }
   }
 
@@ -354,6 +390,36 @@ export function SyncScreen({
             </Text>
           </View>
         </View>
+        {blockedChanges.length ? (
+          <View style={styles.blockedList}>
+            <Text style={styles.panelKicker}>NEEDS REVIEW</Text>
+            {blockedChanges.map((change) => (
+              <View key={change.changeId + ':' + change.deviceId} style={styles.blockedRow}>
+                <View style={styles.blockedText}>
+                  <Text style={styles.blockedTitle}>{change.entityType} · {change.status}</Text>
+                  <Text style={styles.blockedReason}>{change.reason || 'Desktop and tablet revisions differ.'}</Text>
+                  <Text style={styles.blockedPeer}>{change.peerName}</Text>
+                </View>
+                <View style={[styles.transportRow, compact && styles.wrapRow]}>
+                  <Pressable
+                    disabled={Boolean(resolutionBusy)}
+                    onPress={() => handleBlockedResolution(change, 'keep_local')}
+                    style={[styles.miniTransport, styles.miniTransportActive]}
+                  >
+                    <Text style={[styles.miniTransportText, styles.miniTransportTextActive]}>Keep tablet</Text>
+                  </Pressable>
+                  <Pressable
+                    disabled={Boolean(resolutionBusy)}
+                    onPress={() => handleBlockedResolution(change, 'use_desktop')}
+                    style={styles.miniTransport}
+                  >
+                    <Text style={styles.miniTransportText}>Use desktop</Text>
+                  </Pressable>
+                </View>
+              </View>
+            ))}
+          </View>
+        ) : null}
       </View>
 
       <View style={[styles.secondaryGrid, layout.isWide && styles.secondaryGridWide]}>
@@ -462,6 +528,8 @@ export function SyncScreen({
 }
 
 function InfoCard({ label, value, detail }: { label: string; value: string; detail: string }) {
+  const theme = useRuntimeTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
   return (
     <View style={styles.infoCard}>
       <Text style={styles.infoLabel}>{label}</Text>
@@ -511,7 +579,9 @@ function describeSafDirectory(uri: string) {
   };
 }
 
-const styles = StyleSheet.create({
+function createStyles(theme: RuntimeThemeContextValue) {
+  const { radius, section, ui } = theme;
+  return StyleSheet.create({
   page: { paddingTop: 18, paddingBottom: 38, gap: 14, alignSelf: 'center', width: '100%', maxWidth: 1180, backgroundColor: ui.background },
   kicker: { color: section.sync, fontWeight: '900', letterSpacing: 2.1, fontSize: 9 },
   title: { color: ui.text, fontSize: 27, fontWeight: '900', marginTop: 4 },
@@ -572,6 +642,12 @@ const styles = StyleSheet.create({
   wifiEditRow: { flexDirection: 'row', gap: 6, marginTop: 7, alignItems: 'center' },
   wifiInput: { flex: 1, height: 38 },
   syncReceipt: { minHeight: 54, paddingHorizontal: 11, paddingVertical: 9, borderRadius: radius.md, backgroundColor: ui.backgroundDeep, borderWidth: 1, borderColor: ui.hairline, flexDirection: 'row', alignItems: 'center', gap: 9 },
+  blockedList: { gap: 8, marginTop: 4 },
+  blockedRow: { padding: 11, borderRadius: radius.md, borderWidth: 1, borderColor: withAlpha(ui.warning, 0.42), backgroundColor: withAlpha(ui.warning, 0.07), gap: 9 },
+  blockedText: { minWidth: 0 },
+  blockedTitle: { color: ui.text, fontSize: 10, fontWeight: '900', textTransform: 'uppercase' },
+  blockedReason: { color: ui.textSecondary, fontSize: 9, lineHeight: 14, marginTop: 3 },
+  blockedPeer: { color: ui.textMuted, fontSize: 8, marginTop: 3 },
   receiptDot: { width: 7, height: 7, borderRadius: 99 },
   receiptDotMuted: { backgroundColor: ui.textMuted },
   receiptText: { flex: 1 },
@@ -590,4 +666,5 @@ const styles = StyleSheet.create({
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 7 },
   chip: { paddingHorizontal: 10, paddingVertical: 7, borderRadius: radius.md, backgroundColor: ui.soft, borderWidth: 1, borderColor: ui.hairline },
   chipText: { color: ui.textSecondary, fontSize: 10 },
-});
+  });
+}

@@ -12,11 +12,15 @@ import {
 
 import {
   createMetadataEntity,
+  listMetadataEntityMediaAssetIds,
   listMetadataEntities,
   renameMetadataEntity,
   type MetadataEntityKind,
   type MetadataListItem,
 } from '../services/metadataService';
+import type { DeviceDescriptor } from '../domain/sync';
+import type { GalleryMedia } from '../domain/media';
+import { listGalleryMedia } from '../services/mediaLibraryService';
 import {
   EditIcon,
   GroupIcon,
@@ -27,6 +31,7 @@ import {
 } from '../ui/icons';
 import { useRuntimeTheme } from '../ui/RuntimeThemeProvider';
 import { section, ui, withAlpha } from '../ui/theme';
+import { MediaViewer } from './MediaViewer';
 
 const KIND_LABELS: Record<MetadataEntityKind, { singular: string; plural: string }> = {
   tag: { singular: 'Tag', plural: 'Tags' },
@@ -40,13 +45,17 @@ function kindToCardSection(kind: MetadataEntityKind) {
 }
 
 export function MetadataScreen({
+  device,
   onChanged,
   initialKind = 'tag',
   lockedKind = false,
+  viewSettings,
 }: {
+  device: DeviceDescriptor;
   onChanged: () => Promise<void>;
   initialKind?: MetadataEntityKind;
   lockedKind?: boolean;
+  viewSettings?: unknown;
 }) {
   const { width } = useWindowDimensions();
   const theme = useRuntimeTheme();
@@ -60,6 +69,8 @@ export function MetadataScreen({
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
+  const [entityMedia, setEntityMedia] = useState<GalleryMedia[]>([]);
+  const [selectedMedia, setSelectedMedia] = useState<GalleryMedia | null>(null);
   const labels = KIND_LABELS[kind];
   const accent = kind === 'tag'
     ? section.tags
@@ -68,12 +79,18 @@ export function MetadataScreen({
       : kind === 'studio'
         ? section.studios
         : section.characters;
-  const columns = viewMode === 'list' ? 1 : width >= 1240 ? 4 : width >= 900 ? 3 : width >= 620 ? 2 : 1;
-  const contentPadding = width >= 768 ? 14 : 10;
-  const gap = 12;
+  const resolvedViewSettings = viewSettings && typeof viewSettings === 'object' && !Array.isArray(viewSettings)
+    ? viewSettings as Record<string, unknown>
+    : {};
+  const responsiveMax = width >= 1240 ? 8 : width >= 900 ? 5 : width >= 620 ? 3 : 2;
+  const requestedColumns = Math.max(1, Math.min(12, Number(resolvedViewSettings.cols ?? 4) || 4));
+  const columns = viewMode === 'list' ? 1 : Math.min(responsiveMax, requestedColumns);
+  const contentPadding = Math.max(0, Math.min(48, Number(resolvedViewSettings.padding ?? (width >= 768 ? 14 : 10)) || 0));
+  const gap = Math.max(0, Math.min(48, Number(resolvedViewSettings.gap ?? 12) || 0));
+  const zoom = Math.max(50, Math.min(180, Number(resolvedViewSettings.zoom ?? 100) || 100)) / 100;
   const cardWidth = columns === 1
     ? width - contentPadding * 2
-    : (width - contentPadding * 2 - gap * (columns - 1)) / columns;
+    : ((width - contentPadding * 2 - gap * (columns - 1)) / columns) * zoom;
 
   const refresh = useCallback(async () => {
     setItems(await listMetadataEntities(kind));
@@ -131,6 +148,26 @@ export function MetadataScreen({
     setEditingId(item.id);
     setEditingName(item.name);
     setMessage('');
+  }
+
+  async function openEntityMedia(item: MetadataListItem) {
+    setBusy(true);
+    setMessage('');
+    try {
+      const [assetIds, gallery] = await Promise.all([
+        listMetadataEntityMediaAssetIds(item.kind, item.id, item.name),
+        listGalleryMedia(),
+      ]);
+      const ids = new Set(assetIds);
+      const scoped = gallery.filter((mediaItem) => ids.has(mediaItem.assetId));
+      setEntityMedia(scoped);
+      setSelectedMedia(scoped[0] ?? null);
+      if (!scoped.length) setMessage('No media is linked to this ' + labels.singular.toLowerCase() + ' yet.');
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusy(false);
+    }
   }
 
   return (
@@ -227,7 +264,7 @@ export function MetadataScreen({
             paddingTop: createOpen ? 112 : 76,
           },
         ]}
-        columnWrapperStyle={columns > 1 ? styles.cardRow : undefined}
+        columnWrapperStyle={columns > 1 ? [styles.cardRow, { gap, marginBottom: gap }] : undefined}
         renderItem={({ item }) => (
           <MetadataCard
             item={item}
@@ -240,6 +277,7 @@ export function MetadataScreen({
             onBeginEdit={() => beginEdit(item)}
             onEditingName={setEditingName}
             onSave={handleRename}
+            onViewMedia={() => openEntityMedia(item)}
             onCancel={() => {
               setEditingId(null);
               setEditingName('');
@@ -260,6 +298,19 @@ export function MetadataScreen({
           </View>
         )}
       />
+      <MediaViewer
+        media={selectedMedia}
+        mediaList={entityMedia}
+        localDeviceId={device.deviceId}
+        onClose={() => setSelectedMedia(null)}
+        onSelect={setSelectedMedia}
+        onDownloaded={async (assetId) => {
+          const gallery = await listGalleryMedia();
+          const next = gallery.filter((mediaItem) => entityMedia.some((current) => current.assetId === mediaItem.assetId));
+          setEntityMedia(next);
+          setSelectedMedia(next.find((mediaItem) => mediaItem.assetId === assetId) ?? selectedMedia);
+        }}
+      />
     </View>
   );
 }
@@ -275,6 +326,7 @@ function MetadataCard({
   onBeginEdit,
   onEditingName,
   onSave,
+  onViewMedia,
   onCancel,
 }: {
   item: MetadataListItem;
@@ -287,6 +339,7 @@ function MetadataCard({
   onBeginEdit: () => void;
   onEditingName: (value: string) => void;
   onSave: () => void;
+  onViewMedia: () => void;
   onCancel: () => void;
 }) {
   const theme = useRuntimeTheme();
@@ -318,7 +371,7 @@ function MetadataCard({
         ) : (
           <>
             <Text numberOfLines={1} style={[styles.listName, { color: theme.ui.text }]}>{item.name}</Text>
-            <Text style={[styles.listMeta, { color: theme.ui.textMuted }]}>rev {item.revision}</Text>
+            <Text style={[styles.listMeta, { color: theme.ui.textMuted }]}>{item.mediaCount} media · rev {item.revision}</Text>
             <Pressable onPress={onBeginEdit} hitSlop={7} style={styles.rowAction}>
               <EditIcon color={ui.textSecondary} size={14} />
             </Pressable>
@@ -340,7 +393,7 @@ function MetadataCard({
     ]}>
       <View style={[styles.cardVisual, { backgroundColor: withAlpha(accent, 0.09) }]}>
         <Text style={[styles.initials, { color: accent }]}>{initials}</Text>
-        <Text style={[styles.mediaCount, { color: accent }]}>0</Text>
+        <Text style={[styles.mediaCount, { color: accent }]}>{item.mediaCount}</Text>
       </View>
       <View style={styles.cardBody}>
         {editing ? (
@@ -355,17 +408,17 @@ function MetadataCard({
           <>
             <View style={styles.cardTitleRow}>
               <Text numberOfLines={1} style={[styles.cardTitle, { color: theme.ui.text }]}>{item.name}</Text>
-              <Text style={styles.activeText}>Active</Text>
+              <Text style={[styles.activeText, !item.active && { color: theme.ui.textMuted }]}>{item.active ? 'Active' : 'Inactive'}</Text>
             </View>
-            <Text numberOfLines={2} style={[styles.cardDescription, { color: theme.ui.textMuted }]}>No description yet.</Text>
+            <Text numberOfLines={2} style={[styles.cardDescription, { color: theme.ui.textMuted }]}>{item.description || 'No description yet.'}</Text>
             <View style={styles.cardFooter}>
-              <Text style={styles.cardFooterText}>0 media</Text>
+              <Text style={styles.cardFooterText}>{item.mediaCount} media</Text>
               <Pressable onPress={onBeginEdit} hitSlop={7} style={styles.editIconButton}>
                 <EditIcon color={accent} size={12} />
               </Pressable>
-              <View style={[styles.viewMediaButton, { backgroundColor: withAlpha(accent, 0.10) }]}>
+              <Pressable onPress={onViewMedia} disabled={busy} style={[styles.viewMediaButton, { backgroundColor: withAlpha(accent, 0.10) }]}>
                 <Text style={[styles.viewMediaText, { color: accent }]}>View media</Text>
-              </View>
+              </Pressable>
             </View>
           </>
         )}

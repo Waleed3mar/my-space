@@ -417,7 +417,7 @@ export function GalleryScreen({
         contentContainerStyle={[
           styles.listContent,
           {
-            paddingTop: toolbarCollapsed ? 0 : 72,
+            paddingTop: toolbarCollapsed ? 0 : presentation.topBarHeight + 8,
             paddingRight: presentation.gap,
             paddingBottom: presentation.gap,
             paddingLeft: presentation.gap,
@@ -604,7 +604,9 @@ function GalleryCommandBar({
   onRescan: () => void;
   onScanSource: (source: StorageSource) => void;
 }) {
+  const { width } = useWindowDimensions();
   const theme = useRuntimeTheme();
+  const commandBarWidth = Math.min(Math.max(320, presentation.topBarWidth), Math.max(320, width - 16));
   return (
     <View style={[
       styles.commandBar,
@@ -612,6 +614,10 @@ function GalleryCommandBar({
         borderRadius: cardPresentation.toolbarRadius,
         backgroundColor: theme.ui.bar,
         borderColor: theme.ui.stroke,
+        left: Math.max(0, (width - commandBarWidth) / 2),
+        right: undefined,
+        width: commandBarWidth,
+        minHeight: presentation.topBarHeight,
       },
       collapsed && styles.commandBarCollapsed,
     ]}>

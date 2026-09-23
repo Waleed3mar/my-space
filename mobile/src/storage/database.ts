@@ -369,6 +369,69 @@ export async function getBlockedChangeCount() {
   });
 }
 
+export type BlockedSyncChange = {
+  changeId: string;
+  deviceId: string;
+  peerName: string;
+  entityType: string;
+  entityId: string;
+  operation: SyncChange['operation'];
+  status: 'conflict' | 'rejected';
+  reason: string | null;
+  serverRevision: number | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export async function listBlockedSyncChanges(limit = 100): Promise<BlockedSyncChange[]> {
+  return withDatabase((db) => db.getAllAsync<BlockedSyncChange>(
+    `SELECT
+       changes.change_id AS changeId,
+       outcomes.device_id AS deviceId,
+       peers.name AS peerName,
+       changes.entity_type AS entityType,
+       changes.entity_id AS entityId,
+       changes.operation AS operation,
+       outcomes.status AS status,
+       outcomes.reason AS reason,
+       outcomes.server_revision AS serverRevision,
+       changes.created_at AS createdAt,
+       outcomes.updated_at AS updatedAt
+     FROM sync_peer_outcomes AS outcomes
+     JOIN sync_changes AS changes ON changes.change_id = outcomes.change_id
+     JOIN sync_peers AS peers ON peers.device_id = outcomes.device_id
+     WHERE outcomes.status IN ('conflict', 'rejected')
+     ORDER BY outcomes.updated_at DESC
+     LIMIT ?`,
+    limit,
+  ));
+}
+
+export async function rebaseBlockedChangeForPeer(changeId: string, deviceId: string) {
+  await withDatabase(async (db) => {
+    await db.withTransactionAsync(async () => {
+      const outcome = await db.getFirstAsync<{ server_revision: number | null }>(
+        'SELECT server_revision FROM sync_peer_outcomes WHERE change_id = ? AND device_id = ?',
+        changeId,
+        deviceId,
+      );
+      if (!outcome || outcome.server_revision == null) {
+        throw new Error('This conflict has no desktop revision to rebase onto.');
+      }
+      await db.runAsync(
+        'UPDATE sync_changes SET base_revision = ?, pushed_at = NULL WHERE change_id = ?',
+        outcome.server_revision,
+        changeId,
+      );
+      await db.runAsync(
+        'DELETE FROM sync_peer_outcomes WHERE change_id = ? AND device_id = ?',
+        changeId,
+        deviceId,
+      );
+    });
+  });
+}
+
 export async function getPendingChanges(limit = 200) {
   return withDatabase(async (db) => {
     const rows = await db.getAllAsync<{

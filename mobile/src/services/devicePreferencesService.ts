@@ -138,6 +138,10 @@ function normalizePresentation(value: Partial<PresentationSnapshot> | null | und
       gap: Math.max(0, Math.min(64, Number(gallery.gap ?? DEFAULT_PRESENTATION.gallerySettings.gap))),
       zoom: Math.max(50, Math.min(180, Number(gallery.zoom ?? DEFAULT_PRESENTATION.gallerySettings.zoom))),
       itemPadding: Math.max(0, Math.min(32, Number(gallery.itemPadding ?? DEFAULT_PRESENTATION.gallerySettings.itemPadding))),
+      mediaBorderRadius: Math.max(0, Math.min(64, Number(gallery.mediaBorderRadius ?? DEFAULT_PRESENTATION.gallerySettings.mediaBorderRadius))),
+      topBarWidth: Math.max(320, Math.min(2000, Number(gallery.topBarWidth ?? DEFAULT_PRESENTATION.gallerySettings.topBarWidth))),
+      topBarHeight: Math.max(40, Math.min(200, Number(gallery.topBarHeight ?? DEFAULT_PRESENTATION.gallerySettings.topBarHeight))),
+      bottomBarHeight: Math.max(20, Math.min(150, Number(gallery.bottomBarHeight ?? DEFAULT_PRESENTATION.gallerySettings.bottomBarHeight))),
     },
     sectionViewSettings: {
       ...(value?.sectionViewSettings ?? {}),
@@ -196,6 +200,24 @@ export async function patchLocalGlobalSettings(patch: Record<string, unknown>) {
     globalSettings: {
       ...local.globalSettings,
       ...patch,
+    },
+  });
+}
+
+export async function patchLocalSectionViewSettings(sectionId: string, patch: Record<string, unknown>) {
+  const local = await loadLocalPresentation();
+  const current = local.sectionViewSettings[sectionId];
+  const section = current && typeof current === 'object' && !Array.isArray(current)
+    ? current as Record<string, unknown>
+    : {};
+  return saveLocalPresentation({
+    ...local,
+    sectionViewSettings: {
+      ...local.sectionViewSettings,
+      [sectionId]: {
+        ...section,
+        ...patch,
+      },
     },
   });
 }

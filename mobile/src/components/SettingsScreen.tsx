@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
@@ -14,8 +14,8 @@ import {
 
 import type { DeviceDescriptor, SyncOverview } from '../domain/sync';
 import type { PreferenceMode, ResolvedPreferences } from '../services/devicePreferencesService';
-import { useRuntimeTheme } from '../ui/RuntimeThemeProvider';
-import { section, ui, withAlpha } from '../ui/theme';
+import { type RuntimeThemeContextValue, useRuntimeTheme } from '../ui/RuntimeThemeProvider';
+import { withAlpha } from '../ui/theme';
 import { SyncScreen } from './SyncScreen';
 
 type IconVariant = 'transparent' | 'black';
@@ -45,6 +45,12 @@ const SIDEBAR_GROUPS = [
   { label: 'ADVANCED', items: ['Custom CSS', 'Data Integrity'] },
 ];
 
+function useSettingsStyles() {
+  const theme = useRuntimeTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
+  return { theme, styles };
+}
+
 type SettingsScreenProps = {
   device: DeviceDescriptor;
   overview: SyncOverview;
@@ -55,6 +61,7 @@ type SettingsScreenProps = {
   onRefreshAppearance: () => Promise<void>;
   onRefreshHome: () => Promise<void>;
   onLocalGlobalSettingsChange: (patch: Record<string, unknown>) => Promise<void>;
+  onLocalSectionViewSettingsChange: (sectionId: string, patch: Record<string, unknown>) => Promise<void>;
 };
 
 export function SettingsScreen({
@@ -67,9 +74,11 @@ export function SettingsScreen({
   onRefreshAppearance,
   onRefreshHome,
   onLocalGlobalSettingsChange,
+  onLocalSectionViewSettingsChange,
 }: SettingsScreenProps) {
   const { width } = useWindowDimensions();
-  const theme = useRuntimeTheme();
+  const { theme, styles } = useSettingsStyles();
+  const { section, ui } = theme;
   const compact = width <= 900;
   const alternateIconsRef = useRef<AlternateIconsModule | null>(null);
   const [activeIcon, setActiveIcon] = useState<IconVariant>('transparent');
@@ -81,6 +90,10 @@ export function SettingsScreen({
   const globalSettings = preferences.presentation.globalSettings;
   const appearanceSynced = preferences.appearanceMode === 'desktop';
   const homeSynced = preferences.homeMode === 'desktop';
+  const characterView = (preferences.presentation.sectionViewSettings.characters
+    && typeof preferences.presentation.sectionViewSettings.characters === 'object'
+    ? preferences.presentation.sectionViewSettings.characters
+    : {}) as Record<string, unknown>;
   const roundedUI = (globalSettings.roundedUI && typeof globalSettings.roundedUI === 'object'
     ? globalSettings.roundedUI
     : { enabled: false, radius: 16, overrides: {} }) as {
@@ -703,11 +716,35 @@ export function SettingsScreen({
             </>
           ) : null}
 
-          {['Character Details', 'Sources & Metadata', 'Plugins', 'Custom CSS', 'Data Integrity'].includes(activeSection) ? (
-            <View style={styles.placeholderPanel}>
-              <Text style={styles.placeholderTitle}>{activeSection}</Text>
-              <Text style={styles.placeholderText}>This section keeps the desktop Settings structure; its controls are being mapped to the native tablet surface without changing the desktop behavior.</Text>
-            </View>
+          {activeSection === 'Character Details' ? (
+            <>
+              <SettingsRow compact={compact} title="Columns" description="Character grid column target. Responsive tablet/phone limits still apply." control={<NumberStepper value={Number(characterView.cols ?? 4)} min={1} max={12} disabled={appearanceSynced || busyPreference} suffix="" onChange={(cols) => runPreference(() => onLocalSectionViewSettingsChange('characters', { cols }))} />} />
+              <SettingsRow compact={compact} title="Card gap" description="Spacing between character cards." control={<NumberStepper value={Number(characterView.gap ?? 12)} min={0} max={48} disabled={appearanceSynced || busyPreference} suffix="px" onChange={(gap) => runPreference(() => onLocalSectionViewSettingsChange('characters', { gap }))} />} />
+              <SettingsRow compact={compact} title="Card scale" description="Scale the character card width while preserving responsive layout." control={<NumberStepper value={Number(characterView.zoom ?? 100)} min={50} max={180} disabled={appearanceSynced || busyPreference} suffix="%" onChange={(zoom) => runPreference(() => onLocalSectionViewSettingsChange('characters', { zoom }))} />} />
+              <SettingsRow compact={compact} title="Page padding" description="Horizontal padding around character cards." control={<NumberStepper value={Number(characterView.padding ?? 14)} min={0} max={48} disabled={appearanceSynced || busyPreference} suffix="px" onChange={(padding) => runPreference(() => onLocalSectionViewSettingsChange('characters', { padding }))} />} />
+            </>
+          ) : null}
+
+          {activeSection === 'Sources & Metadata' ? (
+            <>
+              <SettingsRow compact={compact} title="Android media sources" description="Folder selection, SD-card access and rescans are available from the Gallery command bar so they stay next to the library they affect." control={<StaticControl value="Gallery managed" />} />
+              <SettingsRow compact={compact} title="Metadata catalog" description="Characters, Tags, Albums and Studios are stored locally and exchanged through Desktop Sync." control={<StaticControl value="Local + sync" />} />
+            </>
+          ) : null}
+
+          {activeSection === 'Plugins' ? (
+            <SettingsRow compact={compact} title="Desktop plugins" description="Desktop plugins run in the Electron/backend environment. The Android app consumes their synced library results without loading desktop plugin code." control={<StaticControl value="Desktop managed" />} />
+          ) : null}
+
+          {activeSection === 'Custom CSS' ? (
+            <SettingsRow compact={compact} title="Native renderer" description="Custom CSS belongs to the desktop web renderer. Android uses the synced theme, rounded UI and card-presentation settings as native React Native styles." control={<StaticControl value="Native styles" />} />
+          ) : null}
+
+          {activeSection === 'Data Integrity' ? (
+            <>
+              <SettingsRow compact={compact} title="Sync queue state" description="Refresh pending and blocked change counts from the local database." control={<Pressable disabled={busyPreference} onPress={() => runPreference(onRefresh)} style={styles.smallAction}><Text style={styles.smallActionText}>Refresh state</Text></Pressable>} />
+              <SettingsRow compact={compact} title="Current queue" description="Blocked items can be resolved from Desktop Sync with Keep tablet or Use desktop." control={<StaticControl value={String(overview.pendingChangeCount) + ' pending · ' + String(overview.blockedChangeCount) + ' blocked'} />} />
+            </>
           ) : null}
 
           {supportState === 'loading' ? (
@@ -744,7 +781,7 @@ function SettingsSidebar({
   active: string;
   onSelect: (value: string) => void;
 }) {
-  const theme = useRuntimeTheme();
+  const { theme, styles } = useSettingsStyles();
   if (compact) {
     return (
       <View style={[styles.sidebarCompact, { backgroundColor: theme.ui.bar, borderBottomColor: theme.ui.hairline }]}>
@@ -793,7 +830,7 @@ function SidebarItem({
   compact?: boolean;
   onPress: () => void;
 }) {
-  const theme = useRuntimeTheme();
+  const { theme, styles } = useSettingsStyles();
   return (
     <Pressable
       onPress={onPress}
@@ -820,7 +857,7 @@ function SettingsRow({
   description: string;
   control: React.ReactNode;
 }) {
-  const theme = useRuntimeTheme();
+  const { theme, styles } = useSettingsStyles();
   return (
     <View style={[styles.settingsRow, { borderBottomColor: theme.ui.hairline }, compact && styles.settingsRowCompact]}>
       <View style={styles.settingsCopy}>
@@ -833,7 +870,7 @@ function SettingsRow({
 }
 
 function StaticControl({ value }: { value: string }) {
-  const theme = useRuntimeTheme();
+  const { theme, styles } = useSettingsStyles();
   return (
     <View style={[styles.staticControl, { borderColor: theme.ui.hairline, backgroundColor: theme.ui.soft, borderRadius: theme.radius.global }]}>
       <Text style={[styles.staticControlText, { color: theme.ui.textSecondary }]}>{value}</Text>
@@ -852,7 +889,7 @@ function ChoiceControl({
   disabled: boolean;
   onChange: (value: string) => void;
 }) {
-  const theme = useRuntimeTheme();
+  const { theme, styles } = useSettingsStyles();
   return (
     <View style={[styles.choiceControl, disabled && styles.disabled]}>
       {values.map(([id, label]) => (
@@ -888,7 +925,7 @@ function NumberStepper({
   suffix: string;
   onChange: (value: number) => void;
 }) {
-  const theme = useRuntimeTheme();
+  const { theme, styles } = useSettingsStyles();
   return (
     <View style={[styles.numberStepper, { borderColor: theme.ui.hairline, borderRadius: theme.radius.global }, disabled && styles.disabled]}>
       <Pressable disabled={disabled} onPress={() => onChange(Math.max(min, value - 1))} style={[styles.numberButton, { backgroundColor: theme.ui.soft }]}><Text style={[styles.numberButtonText, { color: theme.ui.text }]}>−</Text></Pressable>
@@ -915,7 +952,7 @@ function DecimalStepper({
   suffix: string;
   onChange: (value: number) => void;
 }) {
-  const theme = useRuntimeTheme();
+  const { theme, styles } = useSettingsStyles();
   const clamp = (next: number) => Math.max(min, Math.min(max, Math.round(next * 100) / 100));
   return (
     <View style={[styles.numberStepper, { borderColor: theme.ui.hairline, borderRadius: theme.radius.global }, disabled && styles.disabled]}>
@@ -926,7 +963,9 @@ function DecimalStepper({
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(theme: RuntimeThemeContextValue) {
+  const { ui } = theme;
+  return StyleSheet.create({
   shell: { flex: 1, flexDirection: 'row', backgroundColor: ui.background },
   shellCompact: { flexDirection: 'column' },
   syncPane: { flex: 1, minWidth: 0, backgroundColor: ui.background },
@@ -935,7 +974,7 @@ const styles = StyleSheet.create({
     minWidth: 250,
     borderRightWidth: 1,
     borderRightColor: ui.hairline,
-    backgroundColor: 'rgba(15,23,42,0.76)',
+    backgroundColor: ui.bar,
   },
   sidebarHeader: {
     paddingHorizontal: 22,
@@ -969,7 +1008,7 @@ const styles = StyleSheet.create({
     minHeight: 102,
     borderBottomWidth: 1,
     borderBottomColor: ui.hairline,
-    backgroundColor: 'rgba(15,23,42,0.76)',
+    backgroundColor: ui.bar,
     paddingTop: 12,
   },
   compactHeader: { paddingHorizontal: 18, paddingBottom: 9 },
@@ -1058,7 +1097,7 @@ const styles = StyleSheet.create({
     padding: 16,
     borderWidth: 1,
     borderColor: ui.hairline,
-    backgroundColor: 'rgba(0,0,0,0.20)',
+    backgroundColor: ui.soft,
     gap: 8,
   },
   cardOverrideTitle: { color: ui.text, fontSize: 14, fontWeight: '800', textTransform: 'capitalize' },
@@ -1088,7 +1127,7 @@ const styles = StyleSheet.create({
   },
   iconChoicePressed: { transform: [{ translateY: -1 }] },
   iconPreview: { width: 58, height: 58, alignItems: 'center', justifyContent: 'center' },
-  busyOverlay: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(15,23,42,0.75)' },
+  busyOverlay: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, alignItems: 'center', justifyContent: 'center', backgroundColor: theme.base.overlay },
   iconLabel: { color: ui.textSecondary, fontSize: 9, fontWeight: '700' },
   iconLabelActive: { color: ui.text },
   disabled: { opacity: 0.45 },
@@ -1104,4 +1143,5 @@ const styles = StyleSheet.create({
     backgroundColor: ui.soft,
   },
   noticeText: { color: ui.textSecondary, fontSize: 9 },
-});
+  });
+}

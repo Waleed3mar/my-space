@@ -469,7 +469,7 @@ export async function scanStorageSource(
   return { mediaFound: prepared.length, errors: scan.errors, scannedEntries: scan.scannedEntries };
 }
 
-export async function listGalleryMedia(limit = 2000): Promise<GalleryMedia[]> {
+export async function listGalleryMedia(limit?: number): Promise<GalleryMedia[]> {
   const rows = await withDatabase((db) => db.getAllAsync<GalleryRow>(
     `SELECT a.asset_id, a.kind, a.display_name, a.metadata_json, a.updated_at,
             r.uri, r.size_bytes, r.availability, r.device_id, s.name AS source_name
@@ -485,7 +485,7 @@ export async function listGalleryMedia(limit = 2000): Promise<GalleryMedia[]> {
      WHERE a.deleted_at IS NULL
      ORDER BY a.updated_at DESC
      LIMIT ?`,
-    limit,
+    limit ?? -1,
   ));
 
   const media = rows.map((row) => {
