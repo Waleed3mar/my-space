@@ -12,7 +12,9 @@
     "start:backend": "powershell -NoProfile -ExecutionPolicy Bypass -File backend/start_backend.ps1",
     "start:servers": "concurrently \"npm run start:backend\" \"npm run start:frontend\"",
     "mobile:start": "npm run start --prefix mobile",
-    "mobile:typecheck": "npm run typecheck --prefix mobile"
+    "mobile:typecheck": "npm run typecheck --prefix mobile",
+    "clean:workspace": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/clean_workspace.ps1",
+    "clean:workspace:dry": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/clean_workspace.ps1 -DryRun"
   },
   "devDependencies": {
     "concurrently": "^8.2.0",

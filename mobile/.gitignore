@@ -6,6 +6,7 @@ node_modules/
 # Expo
 .expo/
 dist/
+dist-test/
 web-build/
 expo-env.d.ts
 
@@ -35,6 +36,12 @@ yarn-error.*
 
 # typescript
 *.tsbuildinfo
+
+# Local QA captures and scratch files
+/.tmp*
+/*.png
+/*.xml
+*.apk
 
 # generated native folders
 /ios

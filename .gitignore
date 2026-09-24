@@ -21,6 +21,15 @@ frontend/dist/
 *.log
 *.rar
 *.zip
+*.apk
+*.bak
 .worktrees/
 test_media/Media-Test-Dataset/
 test_media/Video-Test-Dataset/
+
+# Local build / QA artifacts
+artifacts/
+.tmp-*
+backend/sync_imports/
+backend/sync_thumbnails/
+backend/test_result.txt
