@@ -87,6 +87,7 @@ export default function App() {
     desktopHomeAvailable: false,
   });
   const [error, setError] = useState('');
+  const [desktopConnected, setDesktopConnected] = useState(false);
   const syncInFlightRef = useRef(false);
   const runtimeTheme = useMemo(
     () => resolveRuntimeTheme(preferences.presentation),
@@ -99,9 +100,14 @@ export default function App() {
 
   async function probePairedDesktop() {
     const peers = await listSyncPeers();
-    if (!peers.length) return false;
+    if (!peers.length) {
+      setDesktopConnected(false);
+      return false;
+    }
     const probes = await Promise.all(peers.map((peer) => probePeerConnection(peer)));
-    return probes.some((probe) => probe.online);
+    const connected = probes.some((probe) => probe.online);
+    setDesktopConnected(connected);
+    return connected;
   }
 
   async function runAutomaticSync() {
@@ -109,13 +115,18 @@ export default function App() {
     syncInFlightRef.current = true;
     try {
       const peers = await listSyncPeers();
-      if (!peers.length) return;
+      if (!peers.length) {
+        setDesktopConnected(false);
+        return;
+      }
       await syncAllPeers();
+      setDesktopConnected(true);
       await Promise.all([
         refreshOverview(),
         loadResolvedPreferences({ refreshDesktop: true }).then(setPreferences),
       ]);
     } catch {
+      setDesktopConnected(false);
       // My Space remains local-first when the paired desktop is temporarily unavailable.
     } finally {
       syncInFlightRef.current = false;
@@ -440,6 +451,9 @@ export default function App() {
           galleryStats={galleryStats}
           overview={overview}
           galleryPresentation={preferences.presentation.gallerySettings}
+          appReady={bootState === 'ready'}
+          desktopConnected={desktopConnected}
+          onOpenNotifications={() => activateSurface('settings')}
         />
       ) : null}
     </SafeAreaView>
@@ -636,13 +650,20 @@ function DesktopActivityBar({
   galleryStats,
   overview,
   galleryPresentation,
+  appReady,
+  desktopConnected,
+  onOpenNotifications,
 }: {
   surface: AppSurface;
   galleryStats: GalleryStats;
   overview: SyncOverview;
   galleryPresentation: typeof DEFAULT_PRESENTATION.gallerySettings;
+  appReady: boolean;
+  desktopConnected: boolean;
+  onOpenNotifications: () => void;
 }) {
   const theme = useRuntimeTheme();
+  const notificationCount = overview.pendingChangeCount + overview.blockedChangeCount;
   return (
     <View
       style={[
@@ -686,11 +707,27 @@ function DesktopActivityBar({
         ) : null}
         <ActivityMetric label="PENDING:" value={String(overview.pendingChangeCount)} />
         <ActivityMetric label="BLOCKED:" value={String(overview.blockedChangeCount)} />
-        <View style={styles.activityOperation}>
-          <View style={styles.activityOperationDot} />
-          <View>
-            <Text style={styles.activityOperationTitle}>IDLE</Text>
-            <Text style={styles.activityOperationSub}>ready</Text>
+        <Pressable
+          onPress={onOpenNotifications}
+          accessibilityRole="button"
+          accessibilityLabel={`${notificationCount} sync notifications`}
+          style={({ pressed }) => [styles.activityNotificationButton, pressed && styles.activityNotificationButtonPressed]}
+        >
+          <Text style={styles.activityNotificationText}>N</Text>
+          {notificationCount > 0 ? (
+            <View style={styles.activityNotificationBadge}>
+              <Text style={styles.activityNotificationBadgeText}>{notificationCount > 9 ? '9+' : notificationCount}</Text>
+            </View>
+          ) : null}
+        </Pressable>
+        <View
+          accessible
+          accessibilityRole="text"
+          accessibilityLabel={`App runtime ${appReady ? 'connected' : 'disconnected'}; PC to tablet ${desktopConnected ? 'connected' : 'disconnected'}`}
+          style={styles.activityConnectionIndicator}
+        >
+          <View style={[styles.activityConnectionOuter, appReady && styles.activityConnectionOuterOnline]}>
+            <View style={[styles.activityConnectionInner, desktopConnected && styles.activityConnectionInnerOnline]} />
           </View>
         </View>
       </ScrollView>
@@ -803,20 +840,56 @@ const styles = StyleSheet.create({
   activityValue: { color: ui.textSecondary, fontSize: 8, fontWeight: '900', letterSpacing: 0.75 },
   activityDivider: { width: 1, height: 20, backgroundColor: ui.hairline },
   activityGrow: { flex: 1, minWidth: 8 },
-  activityOperation: {
-    minWidth: 112,
-    height: 34,
-    paddingHorizontal: 10,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
+  activityNotificationButton: {
+    width: 32,
+    height: 32,
     borderWidth: 1,
     borderColor: ui.hairline,
     backgroundColor: ui.soft,
+    alignItems: 'center',
+    justifyContent: 'center',
+    position: 'relative',
   },
-  activityOperationDot: { width: 7, height: 7, backgroundColor: ui.textMuted },
-  activityOperationTitle: { color: ui.textSecondary, fontSize: 8, fontWeight: '900', letterSpacing: 0.7 },
-  activityOperationSub: { color: ui.textMuted, fontSize: 7, marginTop: 1 },
+  activityNotificationButtonPressed: { opacity: 0.72 },
+  activityNotificationText: { color: ui.textSecondary, fontSize: 10, fontWeight: '900' },
+  activityNotificationBadge: {
+    position: 'absolute',
+    top: -4,
+    right: -4,
+    minWidth: 14,
+    height: 14,
+    borderRadius: 7,
+    paddingHorizontal: 3,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: ui.error,
+    borderWidth: 1,
+    borderColor: ui.bar,
+  },
+  activityNotificationBadgeText: { color: '#ffffff', fontSize: 7, fontWeight: '900' },
+  activityConnectionIndicator: {
+    width: 32,
+    height: 32,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  activityConnectionOuter: {
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    borderWidth: 2,
+    borderColor: ui.textMuted,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  activityConnectionInner: {
+    width: 7,
+    height: 7,
+    borderRadius: 4,
+    backgroundColor: ui.textMuted,
+  },
+  activityConnectionOuterOnline: { borderColor: ui.success },
+  activityConnectionInnerOnline: { backgroundColor: ui.success },
   centerState: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24, gap: 10 },
   centerTitle: { color: ui.text, fontSize: 18, fontWeight: '900' },
   centerText: { color: ui.textSecondary, textAlign: 'center', fontSize: 11 },
