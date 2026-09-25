@@ -342,7 +342,7 @@ function RemoteStage({
   const styles = useMemo(() => createStyles(theme), [theme]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [previewing, setPreviewing] = useState(false);
+  const [available, setAvailable] = useState<boolean | null>(null);
 
   async function download() {
     setBusy(true);
@@ -357,25 +357,30 @@ function RemoteStage({
     }
   }
 
-  if (previewing) return <StreamStage media={media} onBack={() => setPreviewing(false)} />;
-
   return (
-    <View style={styles.remoteStage}>
-      <Text style={styles.remoteIcon}>↓</Text>
-      <Text style={styles.remoteTitle}>Available on your PC</Text>
-      <Text style={styles.remoteBody}>Stream it instantly over USB or Wi-Fi, or keep a copy on this device.</Text>
-      <Pressable disabled={busy} onPress={() => setPreviewing(true)} style={styles.previewButton}>
-        <Text style={styles.previewText}>Preview without downloading</Text>
-      </Pressable>
-      <Pressable disabled={busy} onPress={download} style={[styles.downloadButton, busy && styles.disabled]}>
-        {busy ? <ActivityIndicator color={theme.ui.backgroundDeep} /> : <Text style={styles.downloadText}>Download to device</Text>}
-      </Pressable>
-      {error ? <Text style={styles.downloadError}>{error}</Text> : null}
+    <View style={styles.remoteViewerStage}>
+      <StreamStage media={media} onAvailabilityChange={setAvailable} />
+      {available ? (
+        <Pressable disabled={busy} onPress={download} style={[styles.offlineSaveButton, busy && styles.disabled]}>
+          {busy ? (
+            <ActivityIndicator color={theme.ui.backgroundDeep} />
+          ) : (
+            <Text style={styles.downloadText}>Save offline</Text>
+          )}
+        </Pressable>
+      ) : null}
+      {error ? <Text style={styles.offlineSaveError}>{error}</Text> : null}
     </View>
   );
 }
 
-function StreamStage({ media, onBack }: { media: GalleryMedia; onBack: () => void }) {
+function StreamStage({
+  media,
+  onAvailabilityChange,
+}: {
+  media: GalleryMedia;
+  onAvailabilityChange?: (available: boolean) => void;
+}) {
   const theme = useRuntimeTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
   const [source, setSource] = useState<{ url: string; headers: Record<string, string> } | null>(null);
@@ -383,23 +388,45 @@ function StreamStage({ media, onBack }: { media: GalleryMedia; onBack: () => voi
 
   useEffect(() => {
     let cancelled = false;
-    getRemoteFileUrl(media)
-      .then((next) => {
-        if (!cancelled) setSource(next);
-      })
-      .catch((sourceError) => {
-        if (!cancelled) setError(sourceError instanceof Error ? sourceError.message : String(sourceError));
-      });
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 4500);
+    setSource(null);
+    setError('');
+    onAvailabilityChange?.(false);
+    (async () => {
+      try {
+        const next = await getRemoteFileUrl(media);
+        const response = await fetch(next.url, {
+          method: 'HEAD',
+          headers: next.headers,
+          signal: controller.signal,
+        });
+        if (!response.ok) throw new Error(`Remote media check failed (${response.status})`);
+        if (!cancelled) {
+          setSource(next);
+          onAvailabilityChange?.(true);
+        }
+      } catch {
+        if (!cancelled) {
+          setError('This media is not available for viewing right now. Connect this device to the PC over USB or Wi-Fi and try again.');
+          onAvailabilityChange?.(false);
+        }
+      } finally {
+        clearTimeout(timeout);
+      }
+    })();
     return () => {
       cancelled = true;
+      clearTimeout(timeout);
+      controller.abort();
     };
-  }, [media]);
+  }, [media, onAvailabilityChange]);
 
   if (error) {
     return (
       <View style={styles.remoteStage}>
+        <Text style={styles.remoteTitle}>Unavailable right now</Text>
         <Text style={styles.downloadError}>{error}</Text>
-        <Pressable onPress={onBack} style={styles.previewButton}><Text style={styles.previewText}>Back</Text></Pressable>
       </View>
     );
   }
@@ -554,6 +581,7 @@ function createStyles(theme: RuntimeThemeContextValue) {
   actualVertical: { minWidth: '100%', minHeight: '100%', alignItems: 'center', justifyContent: 'center' },
   video: { width: '100%', height: '100%', maxWidth: 1280, maxHeight: 760, backgroundColor: ui.backgroundDeep },
   videoExpanded: { maxWidth: '100%', maxHeight: '100%' },
+  remoteViewerStage: { width: '100%', height: '100%', alignItems: 'center', justifyContent: 'center' },
   remoteStage: { alignItems: 'center', justifyContent: 'center', padding: 28, maxWidth: 520 },
   remoteIcon: { color: section.gallery, fontSize: 50, fontWeight: '300' },
   remoteTitle: { color: ui.text, fontSize: 20, fontWeight: '900', marginTop: 8 },
@@ -561,6 +589,31 @@ function createStyles(theme: RuntimeThemeContextValue) {
   previewButton: { minHeight: 40, marginTop: 18, paddingHorizontal: 18, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: withAlpha(ui.accent, 0.72), backgroundColor: ui.soft },
   previewText: { color: section.gallery, fontWeight: '900', fontSize: 10 },
   downloadButton: { minHeight: 40, marginTop: 10, paddingHorizontal: 18, alignItems: 'center', justifyContent: 'center', backgroundColor: ui.accent },
+  offlineSaveButton: {
+    position: 'absolute',
+    right: 18,
+    bottom: 16,
+    minHeight: 38,
+    minWidth: 112,
+    paddingHorizontal: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: theme.radius.global,
+    backgroundColor: ui.accent,
+  },
+  offlineSaveError: {
+    position: 'absolute',
+    right: 18,
+    bottom: 60,
+    maxWidth: 360,
+    color: ui.error,
+    backgroundColor: withAlpha(ui.backgroundDeep, 0.88),
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: theme.radius.global,
+    fontSize: 10,
+    textAlign: 'right',
+  },
   downloadText: { color: ui.backgroundDeep, fontWeight: '900', fontSize: 10 },
   downloadError: { color: ui.error, marginTop: 10, textAlign: 'center', fontSize: 11 },
   disabled: { opacity: 0.45 },

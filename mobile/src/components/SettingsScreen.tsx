@@ -62,6 +62,7 @@ type SettingsScreenProps = {
   onRefreshHome: () => Promise<void>;
   onLocalGlobalSettingsChange: (patch: Record<string, unknown>) => Promise<void>;
   onLocalSectionViewSettingsChange: (sectionId: string, patch: Record<string, unknown>) => Promise<void>;
+  onSectionSwipeNavigationChange: (enabled: boolean) => Promise<void>;
 };
 
 export function SettingsScreen({
@@ -75,6 +76,7 @@ export function SettingsScreen({
   onRefreshHome,
   onLocalGlobalSettingsChange,
   onLocalSectionViewSettingsChange,
+  onSectionSwipeNavigationChange,
 }: SettingsScreenProps) {
   const { width } = useWindowDimensions();
   const { theme, styles } = useSettingsStyles();
@@ -314,6 +316,20 @@ export function SettingsScreen({
                 title="Page transition"
                 description="Animate the full section view according to its position in navigation."
                 control={<ChoiceControl value={String(globalSettings.pageTransitionAnimation || 'slide')} values={[['none', 'None'], ['fade', 'Fade'], ['slide', 'Directional slide']]} disabled={appearanceSynced || busyPreference} onChange={(pageTransitionAnimation) => runPreference(() => onLocalGlobalSettingsChange({ pageTransitionAnimation }))} />}
+              />
+              <SettingsRow
+                compact={compact}
+                title="Swipe between sections"
+                description="Swipe left or right across the current section to move through the main My Space sections. This tablet/phone preference stays independent from desktop appearance sync."
+                control={(
+                  <Switch
+                    value={preferences.sectionSwipeNavigationEnabled}
+                    disabled={busyPreference}
+                    onValueChange={(enabled) => runPreference(() => onSectionSwipeNavigationChange(enabled))}
+                    trackColor={{ false: ui.stroke, true: withAlpha(ui.accent, 0.55) }}
+                    thumbColor={preferences.sectionSwipeNavigationEnabled ? ui.accent : ui.textSecondary}
+                  />
+                )}
               />
               <SettingsRow
                 compact={compact}

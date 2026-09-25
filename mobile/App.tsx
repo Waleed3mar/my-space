@@ -4,6 +4,7 @@ import {
   Animated,
   AppState,
   Easing,
+  PanResponder,
   Platform,
   Pressable,
   SafeAreaView,
@@ -33,6 +34,7 @@ import {
   saveLocalHome,
   setAppearancePreferenceMode,
   setHomePreferenceMode,
+  setSectionSwipeNavigationEnabled,
   type PreferenceMode,
   type ResolvedPreferences,
 } from './src/services/devicePreferencesService';
@@ -78,6 +80,7 @@ export default function App() {
   const [preferences, setPreferences] = useState<ResolvedPreferences>({
     appearanceMode: 'local',
     homeMode: 'local',
+    sectionSwipeNavigationEnabled: true,
     presentation: DEFAULT_PRESENTATION,
     home: DEFAULT_HOME_CONFIG,
     desktopPresentationAvailable: false,
@@ -194,6 +197,11 @@ export default function App() {
     await reloadPreferences(false);
   }
 
+  async function changeSectionSwipeNavigation(enabled: boolean) {
+    await setSectionSwipeNavigationEnabled(enabled);
+    await reloadPreferences(false);
+  }
+
   async function saveTabletHome(nextHome: typeof preferences.home) {
     await saveLocalHome(nextHome);
     await reloadPreferences(false);
@@ -245,6 +253,25 @@ export default function App() {
       });
     });
   }
+
+  const sectionSwipeResponder = PanResponder.create({
+    onMoveShouldSetPanResponder: (_event, gesture) => {
+      if (!preferences.sectionSwipeNavigationEnabled || previousSurface) return false;
+      const horizontal = Math.abs(gesture.dx);
+      const vertical = Math.abs(gesture.dy);
+      return horizontal >= 32 && horizontal > vertical * 1.35;
+    },
+    onPanResponderRelease: (_event, gesture) => {
+      if (!preferences.sectionSwipeNavigationEnabled || previousSurface) return;
+      const horizontal = Math.abs(gesture.dx);
+      if (horizontal < 72 || (Math.abs(gesture.vx) < 0.15 && horizontal < 110)) return;
+      const currentIndex = NAV_ITEMS.findIndex((item) => item.id === surface);
+      const targetIndex = gesture.dx < 0 ? currentIndex + 1 : currentIndex - 1;
+      const target = NAV_ITEMS[targetIndex];
+      if (target) activateSurface(target.id);
+    },
+    onPanResponderTerminationRequest: () => true,
+  });
 
   const renderSurface = (target: AppSurface) => {
     if (!device) return null;
@@ -306,6 +333,7 @@ export default function App() {
         }}
         onLocalGlobalSettingsChange={updateTabletGlobalSettings}
         onLocalSectionViewSettingsChange={updateTabletSectionViewSettings}
+        onSectionSwipeNavigationChange={changeSectionSwipeNavigation}
       />
     );
   };
@@ -375,7 +403,7 @@ export default function App() {
       ) : null}
 
       {bootState === 'ready' && device ? (
-        <View style={styles.content}>
+        <View style={styles.content} {...sectionSwipeResponder.panHandlers}>
           {previousSurface ? (
             <Animated.View
               pointerEvents="none"

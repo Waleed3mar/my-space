@@ -32,6 +32,19 @@ import { ensureLocalDevice } from './deviceService';
 const PEER_TOKEN_PREFIX = 'myspace.peer-token.';
 export const MY_SPACE_API_PORT = 18472;
 export const USB_SYNC_ENDPOINT = `http://127.0.0.1:${MY_SPACE_API_PORT}`;
+const activeUploadTasks = new Map<string, ReturnType<typeof FileSystem.createUploadTask>>();
+
+export type TransferJob = {
+  jobId: string;
+  assetId: string;
+  sourceDeviceId: string;
+  targetDeviceId: string;
+  state: 'queued' | 'running' | 'done' | 'failed' | 'canceled';
+  bytesTotal: number | null;
+  bytesDone: number;
+  createdAt: string;
+  updatedAt: string;
+};
 
 function normalizeEndpoint(endpoint: string) {
   return endpoint.trim().replace(/\/+$/, '');
@@ -674,6 +687,53 @@ async function applyRemoteChange(change: RemoteSyncChange, localDeviceId: string
     );
   }
 
+  if (change.entityType === 'media_studio') {
+    const payload = change.payload;
+    const assetId = typeof payload.assetId === 'string' ? payload.assetId : change.entityId;
+    const studioId = typeof payload.studioId === 'string' ? payload.studioId : '';
+    const relationId = change.entityId;
+    const asset = await db.getFirstAsync<{ metadata_json: string }>('SELECT metadata_json FROM media_assets WHERE asset_id = ?', assetId);
+    if (!asset) return;
+    let metadata: Record<string, unknown> = {};
+    try {
+      const parsed = JSON.parse(asset.metadata_json || '{}');
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) metadata = parsed as Record<string, unknown>;
+    } catch {
+      metadata = {};
+    }
+    if (change.operation === 'delete') {
+      await db.runAsync(
+        'UPDATE media_studios SET revision = ?, updated_at = ?, deleted_at = ? WHERE relation_id = ?',
+        revision,
+        updatedAt,
+        deletedAt,
+        relationId,
+      );
+      delete metadata.studioId;
+      delete metadata.studio_id;
+      delete metadata.studio;
+      delete metadata.studioName;
+    } else {
+      if (!studioId) return;
+      await db.runAsync(
+        `INSERT INTO media_studios(relation_id, asset_id, studio_id, revision, updated_at, deleted_at)
+         VALUES (?, ?, ?, ?, ?, NULL)
+         ON CONFLICT(relation_id) DO UPDATE SET asset_id = excluded.asset_id, studio_id = excluded.studio_id,
+           revision = excluded.revision, updated_at = excluded.updated_at, deleted_at = NULL`,
+        relationId,
+        assetId,
+        studioId,
+        revision,
+        updatedAt,
+      );
+      metadata.studioId = studioId;
+      metadata.studioName = typeof payload.studioName === 'string' ? payload.studioName : '';
+      delete metadata.studio_id;
+      delete metadata.studio;
+    }
+    await db.runAsync('UPDATE media_assets SET metadata_json = ?, updated_at = ? WHERE asset_id = ?', JSON.stringify(metadata), updatedAt, assetId);
+  }
+
   if (change.entityType === 'character_media') {
     const payload = change.payload;
     const characterId = typeof payload.characterId === 'string' ? payload.characterId : '';
@@ -721,6 +781,8 @@ async function setLocalEntityRevision(
     await db.runAsync('UPDATE media_tags SET revision = ? WHERE relation_id = ?', outcome.revision, outcome.entityId);
   } else if (outcome.entityType === 'media_album') {
     await db.runAsync('UPDATE media_albums SET revision = ? WHERE relation_id = ?', outcome.revision, outcome.entityId);
+  } else if (outcome.entityType === 'media_studio') {
+    await db.runAsync('UPDATE media_studios SET revision = ? WHERE relation_id = ?', outcome.revision, outcome.entityId);
   } else if (outcome.entityType === 'character_media') {
     await db.runAsync('UPDATE character_media SET revision = ? WHERE relation_id = ?', outcome.revision, outcome.entityId);
   }
@@ -855,6 +917,7 @@ async function bootstrapDesktopLibrary(peer: SyncPeer) {
 export async function syncWithPeer(peer: SyncPeer) {
   await helloPeer(peer);
   const pushResult = await pushPendingChanges(peer);
+  const transfers = await uploadLocalFilesToPeer(peer);
   const pulled = await pullChanges(peer);
   const libraryItems = peer.platform === 'windows' ? await bootstrapDesktopLibrary(peer) : 0;
   await withDatabase(async (db) => {
@@ -863,6 +926,7 @@ export async function syncWithPeer(peer: SyncPeer) {
   return {
     pushed: pushResult.applied,
     blocked: pushResult.blocked,
+    transfers,
     pulled,
     libraryItems,
   };
@@ -874,6 +938,7 @@ export async function syncAllPeers() {
     peer: SyncPeer;
     pushed: number;
     blocked: SyncBlockedOutcome[];
+    transfers: { uploaded: number; skipped: number; failed: number };
     pulled: number;
     libraryItems: number;
   }>;
@@ -1048,6 +1113,184 @@ async function peerAuthHeaders(peer: Pick<SyncPeer, 'deviceId' | 'endpoint' | 'w
     'X-MySpace-Peer-Id': localDevice.deviceId,
     'X-MySpace-Peer-Token': token,
   };
+}
+
+export async function listTransferJobs(): Promise<TransferJob[]> {
+  return withDatabase(async (db) => {
+    const rows = await db.getAllAsync<{
+      job_id: string;
+      asset_id: string;
+      source_device_id: string;
+      target_device_id: string;
+      state: TransferJob['state'];
+      bytes_total: number | null;
+      bytes_done: number;
+      created_at: string;
+      updated_at: string;
+    }>('SELECT * FROM transfer_jobs ORDER BY updated_at DESC');
+    return rows.map((row) => ({
+      jobId: row.job_id,
+      assetId: row.asset_id,
+      sourceDeviceId: row.source_device_id,
+      targetDeviceId: row.target_device_id,
+      state: row.state,
+      bytesTotal: row.bytes_total,
+      bytesDone: Number(row.bytes_done || 0),
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    }));
+  });
+}
+
+export async function cancelTransferJob(jobId: string) {
+  const task = activeUploadTasks.get(jobId);
+  if (task) await task.cancelAsync();
+  await withDatabase(async (db) => {
+    await db.runAsync(
+      "UPDATE transfer_jobs SET state = 'canceled', updated_at = ? WHERE job_id = ?",
+      new Date().toISOString(),
+      jobId,
+    );
+  });
+}
+
+export async function retryTransferJob(jobId: string) {
+  await withDatabase(async (db) => {
+    await db.runAsync(
+      "UPDATE transfer_jobs SET state = 'queued', bytes_done = 0, updated_at = ? WHERE job_id = ?",
+      new Date().toISOString(),
+      jobId,
+    );
+  });
+}
+
+async function uploadLocalFilesToPeer(peer: SyncPeer) {
+  if (peer.platform !== 'windows') return { uploaded: 0, skipped: 0, failed: 0 };
+  const localDevice = await ensureLocalDevice();
+  const rows = await withDatabase(async (db) => db.getAllAsync<{
+    asset_id: string;
+    uri: string;
+    size_bytes: number | null;
+    display_name: string | null;
+  }>(
+    `SELECT r.asset_id, r.uri, r.size_bytes, a.display_name
+     FROM media_replicas r
+     JOIN media_assets a ON a.asset_id = r.asset_id
+     WHERE r.device_id = ? AND r.availability = 'local' AND a.deleted_at IS NULL`,
+    localDevice.deviceId,
+  ));
+  let uploaded = 0;
+  let skipped = 0;
+  let failed = 0;
+
+  for (const row of rows) {
+    const path = `/api/sync/media/${encodeURIComponent(row.asset_id)}/file`;
+    const existing = await authenticatedFetch(peer, path, { method: 'HEAD' });
+    if (existing.ok) {
+      skipped += 1;
+      continue;
+    }
+    if (existing.status !== 404) {
+      failed += 1;
+      continue;
+    }
+
+    const jobId = `${peer.deviceId}:${row.asset_id}`;
+    const existingJob = await withDatabase(async (db) => db.getFirstAsync<{ state: TransferJob['state'] }>(
+      'SELECT state FROM transfer_jobs WHERE job_id = ?',
+      jobId,
+    ));
+    if (existingJob?.state === 'canceled') {
+      skipped += 1;
+      continue;
+    }
+
+    let uploadUri = row.uri;
+    let stagedUri: string | null = null;
+    try {
+      if (uploadUri.startsWith('content://')) {
+        stagedUri = await resolvePlayableUri(uploadUri);
+        uploadUri = stagedUri;
+      }
+      const info = await FileSystem.getInfoAsync(uploadUri);
+      if (!info.exists) {
+        failed += 1;
+        continue;
+      }
+      const bytesTotal = row.size_bytes ?? (typeof info.size === 'number' ? info.size : null);
+      const now = new Date().toISOString();
+      await withDatabase(async (db) => {
+        await db.runAsync(
+          `INSERT INTO transfer_jobs(job_id, asset_id, source_device_id, target_device_id, state, bytes_total, bytes_done, created_at, updated_at)
+           VALUES (?, ?, ?, ?, 'running', ?, 0, ?, ?)
+           ON CONFLICT(job_id) DO UPDATE SET state = 'running', bytes_total = excluded.bytes_total, bytes_done = 0, updated_at = excluded.updated_at`,
+          jobId,
+          row.asset_id,
+          localDevice.deviceId,
+          peer.deviceId,
+          bytesTotal,
+          now,
+          now,
+        );
+      });
+      const headers: Record<string, string> = await peerAuthHeaders(peer);
+      if (bytesTotal != null) headers['X-MySpace-File-Size'] = String(bytesTotal);
+      headers['Content-Type'] = guessMimeType(row.display_name || row.uri);
+      let lastProgressWrite = 0;
+      const task = FileSystem.createUploadTask(
+        `${endpointForPeer(peer)}${path}`,
+        uploadUri,
+        {
+          httpMethod: 'PUT',
+          uploadType: FileSystem.FileSystemUploadType.BINARY_CONTENT,
+          headers,
+        },
+        (progress) => {
+          const stamp = Date.now();
+          if (stamp - lastProgressWrite < 300 && progress.totalBytesSent < progress.totalBytesExpectedToSend) return;
+          lastProgressWrite = stamp;
+          void withDatabase(async (db) => {
+            await db.runAsync(
+              'UPDATE transfer_jobs SET bytes_done = ?, bytes_total = ?, updated_at = ? WHERE job_id = ?',
+              progress.totalBytesSent,
+              progress.totalBytesExpectedToSend || bytesTotal,
+              new Date().toISOString(),
+              jobId,
+            );
+          });
+        },
+      );
+      activeUploadTasks.set(jobId, task);
+      const result = await task.uploadAsync();
+      if (!result) {
+        await withDatabase(async (db) => db.runAsync(
+          "UPDATE transfer_jobs SET state = 'canceled', updated_at = ? WHERE job_id = ?",
+          new Date().toISOString(),
+          jobId,
+        ));
+        skipped += 1;
+        continue;
+      }
+      if (result.status < 200 || result.status >= 300) throw new Error(`Upload failed (${result.status})`);
+      await withDatabase(async (db) => db.runAsync(
+        "UPDATE transfer_jobs SET state = 'done', bytes_done = COALESCE(bytes_total, bytes_done), updated_at = ? WHERE job_id = ?",
+        new Date().toISOString(),
+        jobId,
+      ));
+      uploaded += 1;
+    } catch {
+      failed += 1;
+      await withDatabase(async (db) => db.runAsync(
+        "UPDATE transfer_jobs SET state = 'failed', updated_at = ? WHERE job_id = ?",
+        new Date().toISOString(),
+        jobId,
+      )).catch(() => undefined);
+    } finally {
+      activeUploadTasks.delete(jobId);
+      if (stagedUri) await FileSystem.deleteAsync(stagedUri, { idempotent: true }).catch(() => undefined);
+    }
+  }
+  return { uploaded, skipped, failed };
 }
 
 export async function getRemoteFileUrl(media: GalleryMedia) {

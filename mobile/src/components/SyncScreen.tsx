@@ -8,9 +8,12 @@ import {
   type DownloadLocation,
   type LastSyncReceipt,
   type PeerConnectionProbe,
+  type TransferJob,
+  cancelTransferJob,
   getDownloadLocation,
   getLastSyncReceipt,
   listBlockedChanges,
+  listTransferJobs,
   listSyncPeers,
   pairWithDesktop,
   probePeerConnection,
@@ -18,6 +21,7 @@ import {
   setDownloadLocationSaf,
   setPeerTransport,
   resolveBlockedChange,
+  retryTransferJob,
   syncAllPeers,
 } from '../services/syncService';
 import {
@@ -59,6 +63,8 @@ export function SyncScreen({
   const [connectionStatus, setConnectionStatus] = useState<Record<string, PeerConnectionProbe & { checking?: boolean }>>({});
   const [lastSyncReceipt, setLastSyncReceipt] = useState<LastSyncReceipt | null>(null);
   const [blockedChanges, setBlockedChanges] = useState<Awaited<ReturnType<typeof listBlockedChanges>>>([]);
+  const [transferJobs, setTransferJobs] = useState<TransferJob[]>([]);
+  const [transferBusy, setTransferBusy] = useState('');
   const [resolutionBusy, setResolutionBusy] = useState('');
   const compactDeviceId = useMemo(
     () => `${device.deviceId.slice(0, 8)}…${device.deviceId.slice(-4)}`,
@@ -81,6 +87,10 @@ export function SyncScreen({
 
   const refreshBlockedChanges = useCallback(async () => {
     setBlockedChanges(await listBlockedChanges());
+  }, []);
+
+  const refreshTransferJobs = useCallback(async () => {
+    setTransferJobs(await listTransferJobs());
   }, []);
 
   const checkConnections = useCallback(async (items: SyncPeer[]) => {
@@ -113,7 +123,14 @@ export function SyncScreen({
     refreshDownloadLocation().catch(() => undefined);
     refreshLastSyncReceipt().catch(() => undefined);
     refreshBlockedChanges().catch(() => undefined);
-  }, [refreshPeers, refreshDownloadLocation, refreshLastSyncReceipt, refreshBlockedChanges, checkConnections]);
+    refreshTransferJobs().catch(() => undefined);
+  }, [refreshPeers, refreshDownloadLocation, refreshLastSyncReceipt, refreshBlockedChanges, refreshTransferJobs, checkConnections]);
+
+  useEffect(() => {
+    if (!syncBusy) return undefined;
+    const timer = setInterval(() => refreshTransferJobs().catch(() => undefined), 500);
+    return () => clearInterval(timer);
+  }, [syncBusy, refreshTransferJobs]);
 
   useEffect(() => {
     if (!peers.length) return undefined;
@@ -221,18 +238,43 @@ export function SyncScreen({
       const pushed = results.reduce((sum, result) => sum + result.pushed, 0);
       const blocked = results.reduce((sum, result) => sum + result.blocked.length, 0);
       const pulled = results.reduce((sum, result) => sum + result.pulled, 0);
+      const uploaded = results.reduce((sum, result) => sum + result.transfers.uploaded, 0);
+      const failedTransfers = results.reduce((sum, result) => sum + result.transfers.failed, 0);
       const firstBlocked = results.flatMap((result) => result.blocked)[0];
       setSyncMessage(
         blocked
-          ? `${libraryItems} library items · ${pushed} pushed · ${pulled} pulled · ${blocked} blocked · ${firstBlocked?.reason || 'review the blocked local change'}`
-          : `${libraryItems} library items · ${pushed} pushed · ${pulled} pulled`,
+          ? `${libraryItems} library items · ${pushed} pushed · ${pulled} pulled · ${uploaded} files uploaded · ${blocked} blocked · ${firstBlocked?.reason || 'review the blocked local change'}`
+          : `${libraryItems} library items · ${pushed} pushed · ${pulled} pulled · ${uploaded} files uploaded${failedTransfers ? ` · ${failedTransfers} file transfers failed` : ''}`,
       );
-      const [, nextPeers] = await Promise.all([onRefresh(), refreshPeers(), refreshLastSyncReceipt(), refreshBlockedChanges()]);
+      const [, nextPeers] = await Promise.all([onRefresh(), refreshPeers(), refreshLastSyncReceipt(), refreshBlockedChanges(), refreshTransferJobs()]);
       await checkConnections(nextPeers);
     } catch (error) {
       setSyncMessage(error instanceof Error ? error.message : String(error));
     } finally {
       setSyncBusy(false);
+    }
+  }
+
+  async function handleTransferCancel(job: TransferJob) {
+    if (transferBusy) return;
+    setTransferBusy(job.jobId);
+    try {
+      await cancelTransferJob(job.jobId);
+      await refreshTransferJobs();
+    } finally {
+      setTransferBusy('');
+    }
+  }
+
+  async function handleTransferRetry(job: TransferJob) {
+    if (transferBusy || syncBusy) return;
+    setTransferBusy(job.jobId);
+    try {
+      await retryTransferJob(job.jobId);
+      await refreshTransferJobs();
+      await handleSync();
+    } finally {
+      setTransferBusy('');
     }
   }
 
@@ -258,6 +300,7 @@ export function SyncScreen({
 
   const onlinePeers = peers.filter((peer) => connectionStatus[peer.deviceId]?.online);
   const anyChecking = peers.some((peer) => connectionStatus[peer.deviceId]?.checking);
+  const recentTransferJobs = transferJobs.slice(0, 6);
   const liveState: 'online' | 'checking' | 'offline' | 'unpaired' = !peers.length
     ? 'unpaired'
     : onlinePeers.length
@@ -390,6 +433,33 @@ export function SyncScreen({
             </Text>
           </View>
         </View>
+        {recentTransferJobs.length ? (
+          <View style={styles.transferList}>
+            <Text style={styles.panelKicker}>FILE TRANSFERS</Text>
+            {recentTransferJobs.map((job) => {
+              const total = job.bytesTotal || 0;
+              const progress = total > 0 ? Math.min(100, Math.round((job.bytesDone / total) * 100)) : (job.state === 'done' ? 100 : 0);
+              return (
+                <View key={job.jobId} style={styles.transferRow}>
+                  <View style={styles.transferText}>
+                    <Text style={styles.transferTitle}>{job.state.toUpperCase()} · {progress}%</Text>
+                    <Text style={styles.transferDetail}>{formatBytes(job.bytesDone)} / {total ? formatBytes(total) : 'unknown size'} · {job.assetId.slice(0, 12)}</Text>
+                    <View style={styles.transferTrack}><View style={[styles.transferFill, { width: `${progress}%` }]} /></View>
+                  </View>
+                  {job.state === 'running' ? (
+                    <Pressable disabled={transferBusy === job.jobId} onPress={() => handleTransferCancel(job)} style={styles.miniTransport}>
+                      <Text style={styles.miniTransportText}>Cancel</Text>
+                    </Pressable>
+                  ) : job.state === 'failed' || job.state === 'canceled' ? (
+                    <Pressable disabled={Boolean(transferBusy) || syncBusy} onPress={() => handleTransferRetry(job)} style={[styles.miniTransport, styles.miniTransportActive]}>
+                      <Text style={[styles.miniTransportText, styles.miniTransportTextActive]}>Retry</Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+              );
+            })}
+          </View>
+        ) : null}
         {blockedChanges.length ? (
           <View style={styles.blockedList}>
             <Text style={styles.panelKicker}>NEEDS REVIEW</Text>
@@ -556,6 +626,14 @@ function formatDateTime(value: string) {
   return date.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 }
 
+function formatBytes(value: number) {
+  if (!Number.isFinite(value) || value <= 0) return '0 B';
+  if (value < 1024) return `${Math.round(value)} B`;
+  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
+  if (value < 1024 * 1024 * 1024) return `${(value / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(value / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
 function describeSafDirectory(uri: string) {
   let decoded = uri;
   try {
@@ -642,6 +720,13 @@ function createStyles(theme: RuntimeThemeContextValue) {
   wifiEditRow: { flexDirection: 'row', gap: 6, marginTop: 7, alignItems: 'center' },
   wifiInput: { flex: 1, height: 38 },
   syncReceipt: { minHeight: 54, paddingHorizontal: 11, paddingVertical: 9, borderRadius: radius.md, backgroundColor: ui.backgroundDeep, borderWidth: 1, borderColor: ui.hairline, flexDirection: 'row', alignItems: 'center', gap: 9 },
+  transferList: { gap: 7, marginTop: 4 },
+  transferRow: { minHeight: 58, paddingHorizontal: 10, paddingVertical: 8, borderRadius: radius.md, backgroundColor: ui.soft, borderWidth: 1, borderColor: ui.hairline, flexDirection: 'row', alignItems: 'center', gap: 10 },
+  transferText: { flex: 1, minWidth: 0 },
+  transferTitle: { color: ui.text, fontSize: 9, fontWeight: '900' },
+  transferDetail: { color: ui.textMuted, fontSize: 8, marginTop: 3 },
+  transferTrack: { height: 4, borderRadius: 99, overflow: 'hidden', backgroundColor: ui.backgroundDeep, marginTop: 6 },
+  transferFill: { height: '100%', borderRadius: 99, backgroundColor: section.sync },
   blockedList: { gap: 8, marginTop: 4 },
   blockedRow: { padding: 11, borderRadius: radius.md, borderWidth: 1, borderColor: withAlpha(ui.warning, 0.42), backgroundColor: withAlpha(ui.warning, 0.07), gap: 9 },
   blockedText: { minWidth: 0 },

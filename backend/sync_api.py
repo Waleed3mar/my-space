@@ -745,6 +745,32 @@ def _reconcile_desktop_relationships(conn) -> int:
                 missing_operation="delete",
             )
 
+        studio_links = []
+        if "studio_id" in columns:
+            for row in conn.execute(
+                "SELECT id, studio_id FROM media_assets WHERE studio_id IS NOT NULL ORDER BY id"
+            ).fetchall():
+                media_id = str(row["id"])
+                studio_id = str(row["studio_id"])
+                studio_row = conn.execute("SELECT name FROM studios WHERE id = ?", (studio_id,)).fetchone() if _table_exists(conn, "studios") else None
+                studio_links.append(
+                    {
+                        "local_id": media_id,
+                        "payload": {
+                            "assetId": _get_or_create_sync_id_conn(conn, "media_asset", media_id),
+                            "studioId": _get_or_create_sync_id_conn(conn, "studio", studio_id),
+                            "studioName": studio_row["name"] if studio_row is not None else "",
+                        },
+                    }
+                )
+            published += _reconcile_local_relation_rows(
+                conn,
+                entity_type="media_studio",
+                rows=studio_links,
+                present_operation="upsert",
+                missing_operation="delete",
+            )
+
     if _table_exists(conn, "character_media"):
         character_links = []
         for row in conn.execute(
@@ -1460,6 +1486,42 @@ def _apply_media_album_change(conn, change: IncomingChange, peer: Dict[str, Any]
     }
 
 
+def _apply_media_studio_change(conn, change: IncomingChange, peer: Dict[str, Any], new_revision: int) -> Dict[str, Any]:
+    if not (_table_exists(conn, "media_assets") and _table_exists(conn, "studios")):
+        raise SyncApplyError("Desktop media-studio relationships are unavailable")
+    columns = {row["name"] for row in conn.execute("PRAGMA table_info(media_assets)").fetchall()}
+    if "studio_id" not in columns:
+        raise SyncApplyError("Desktop media-studio relationships are unavailable")
+    if change.operation not in {"upsert", "delete"}:
+        raise SyncApplyError("media_studio supports only upsert/delete operations")
+    payload = dict(change.payload or {})
+    media_id = _require_mapped_local_int(conn, "media_asset", payload.get("assetId"), "assetId")
+    if media_id is None:
+        mapped_relation = _mapped_local_id(conn, "media_studio", change.entityId)
+        media_id = int(mapped_relation) if mapped_relation is not None else None
+    if media_id is None or conn.execute("SELECT 1 FROM media_assets WHERE id = ?", (media_id,)).fetchone() is None:
+        raise SyncApplyError("media_studio asset is not available on this PC")
+    if change.operation == "delete":
+        conn.execute("UPDATE media_assets SET studio_id = NULL WHERE id = ?", (media_id,))
+        _bind_sync_id(conn, "media_studio", str(media_id), change.entityId)
+        payload["revision"] = new_revision
+        payload["deletedAt"] = _utc_now()
+        return payload
+    studio_id = _require_mapped_local_int(conn, "studio", payload.get("studioId"), "studioId")
+    if studio_id is None or conn.execute("SELECT 1 FROM studios WHERE id = ?", (studio_id,)).fetchone() is None:
+        raise SyncApplyError("media_studio studio is not available on this PC")
+    conn.execute("UPDATE media_assets SET studio_id = ? WHERE id = ?", (studio_id, media_id))
+    _bind_sync_id(conn, "media_studio", str(media_id), change.entityId)
+    return {
+        "assetId": payload.get("assetId"),
+        "studioId": payload.get("studioId"),
+        "studioName": payload.get("studioName") or "",
+        "revision": new_revision,
+        "updatedAt": str(payload.get("updatedAt") or change.createdAt or _utc_now()),
+        "deletedAt": None,
+    }
+
+
 def _apply_character_media_change(conn, change: IncomingChange, peer: Dict[str, Any], new_revision: int) -> Dict[str, Any]:
     if not (_table_exists(conn, "character_media") and _table_exists(conn, "characters") and _table_exists(conn, "media_assets")):
         raise SyncApplyError("Desktop character-media relationships are unavailable")
@@ -1529,6 +1591,8 @@ def _apply_incoming_change(conn, change: IncomingChange, peer: Dict[str, Any]) -
         normalized_payload = _apply_media_tag_change(conn, change, peer, new_revision)
     elif change.entityType == "media_album":
         normalized_payload = _apply_media_album_change(conn, change, peer, new_revision)
+    elif change.entityType == "media_studio":
+        normalized_payload = _apply_media_studio_change(conn, change, peer, new_revision)
     elif change.entityType == "character_media":
         normalized_payload = _apply_character_media_change(conn, change, peer, new_revision)
     else:
@@ -2015,6 +2079,119 @@ def _resolve_sync_media_path(asset_sync_id: str) -> tuple:
         return row["file_path"], row["file_name"] or os.path.basename(row["file_path"]), file_type or ""
     finally:
         conn.close()
+
+
+def _sync_import_dir(peer_device_id: str) -> str:
+    root = os.environ.get("MY_SPACE_SYNC_IMPORT_DIR") or os.path.join(
+        os.path.dirname(os.path.abspath(DB_NAME)), "sync_imports"
+    )
+    safe_peer = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in peer_device_id)[:80] or "peer"
+    target = os.path.join(root, safe_peer)
+    os.makedirs(target, exist_ok=True)
+    return target
+
+
+def _safe_sync_file_name(value: str, fallback: str) -> str:
+    base = os.path.basename(str(value or "").strip())
+    safe = "".join("_" if ch in '<>:"/\\|?*' or ord(ch) < 32 else ch for ch in base).strip(" .")
+    return (safe or fallback)[:180]
+
+
+@router.put("/media/{asset_sync_id}/file")
+async def upload_media_file(asset_sync_id: str, request: Request):
+    peer = _require_peer(request)
+    conn = get_db_connection()
+    try:
+        remote = conn.execute(
+            """
+            SELECT origin_device_id, payload_json, deleted_at
+            FROM sync_remote_entities
+            WHERE entity_type = 'media_asset' AND entity_sync_id = ?
+            """,
+            (asset_sync_id,),
+        ).fetchone()
+        if remote is None or remote["deleted_at"] is not None:
+            raise HTTPException(status_code=404, detail="Media item is unknown or deleted")
+        if remote["origin_device_id"] != peer["device_id"]:
+            raise HTTPException(status_code=403, detail="Peer does not own this media item")
+        payload = json.loads(remote["payload_json"] or "{}") if remote is not None else {}
+    finally:
+        conn.close()
+
+    display_name = str(payload.get("displayName") or f"{asset_sync_id}.bin")
+    file_name = _safe_sync_file_name(display_name, f"{asset_sync_id}.bin")
+    target_dir = _sync_import_dir(peer["device_id"])
+    target_path = os.path.join(target_dir, f"{asset_sync_id}-{file_name}")
+    temp_path = target_path + ".part"
+    expected_size = request.headers.get("X-MySpace-File-Size")
+    expected_bytes = None
+    if expected_size:
+        try:
+            expected_bytes = int(expected_size)
+            if expected_bytes < 0:
+                raise ValueError()
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid file size header") from exc
+
+    bytes_written = 0
+    try:
+        with open(temp_path, "wb") as handle:
+            async for chunk in request.stream():
+                if not chunk:
+                    continue
+                handle.write(chunk)
+                bytes_written += len(chunk)
+        if expected_bytes is not None and bytes_written != expected_bytes:
+            raise HTTPException(status_code=400, detail="Uploaded file size does not match the declared size")
+        os.replace(temp_path, target_path)
+    except Exception:
+        try:
+            os.remove(temp_path)
+        except OSError:
+            pass
+        raise
+
+    kind = str(payload.get("kind") or "other").strip().lower()
+    if kind not in {"image", "video", "gif", "other"}:
+        kind = "other"
+    conn = get_db_connection()
+    try:
+        mapping = conn.execute(
+            "SELECT local_id FROM sync_entity_ids WHERE entity_type = 'media_asset' AND sync_id = ?",
+            (asset_sync_id,),
+        ).fetchone()
+        if mapping is None:
+            cursor = conn.execute(
+                "INSERT INTO media_assets(file_path, file_type, file_name, source_domain) VALUES (?, ?, ?, ?)",
+                (target_path, kind, file_name, f"sync:{peer['device_id']}"),
+            )
+            local_id = str(cursor.lastrowid)
+            _bind_sync_id(conn, "media_asset", local_id, asset_sync_id)
+        else:
+            local_id = str(mapping["local_id"])
+            row = conn.execute("SELECT id FROM media_assets WHERE id = ?", (local_id,)).fetchone()
+            if row is None:
+                raise HTTPException(status_code=409, detail="Media sync identity points to a missing local row")
+            conn.execute(
+                "UPDATE media_assets SET file_path = ?, file_type = ?, file_name = ? WHERE id = ?",
+                (target_path, kind, file_name, local_id),
+            )
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(media_assets)").fetchall()}
+        if "size" in columns:
+            conn.execute("UPDATE media_assets SET size = ? WHERE id = ?", (bytes_written, local_id))
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+    return {
+        "assetId": asset_sync_id,
+        "localId": local_id,
+        "fileName": file_name,
+        "bytes": bytes_written,
+    }
 
 
 @router.api_route("/media/{asset_sync_id}/file", methods=["GET", "HEAD"])

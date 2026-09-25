@@ -45,6 +45,7 @@ export type HomeConfig = {
 export type ResolvedPreferences = {
   appearanceMode: PreferenceMode;
   homeMode: PreferenceMode;
+  sectionSwipeNavigationEnabled: boolean;
   presentation: PresentationSnapshot;
   home: HomeConfig;
   desktopPresentationAvailable: boolean;
@@ -57,6 +58,7 @@ const PRESENTATION_DESKTOP_CACHE_KEY = 'preferences.presentation.desktop_cache.v
 const HOME_MODE_KEY = 'preferences.home.mode.v1';
 const HOME_LOCAL_KEY = 'preferences.home.local.v1';
 const HOME_DESKTOP_CACHE_KEY = 'preferences.home.desktop_cache.v1';
+const SECTION_SWIPE_NAVIGATION_KEY = 'preferences.navigation.section_swipe.v1';
 
 export const DEFAULT_PRESENTATION: PresentationSnapshot = {
   globalSettings: {
@@ -249,6 +251,14 @@ export async function setHomePreferenceMode(mode: PreferenceMode) {
   await setMeta(HOME_MODE_KEY, mode);
 }
 
+export async function setSectionSwipeNavigationEnabled(enabled: boolean) {
+  await setMeta(SECTION_SWIPE_NAVIGATION_KEY, enabled ? '1' : '0');
+}
+
+async function loadSectionSwipeNavigationEnabled() {
+  return (await getMeta(SECTION_SWIPE_NAVIGATION_KEY)) !== '0';
+}
+
 export async function refreshDesktopHome() {
   const remote = await getDesktopSetting('home_config');
   const parsed = parseJson<HomeConfig | null>(remote.value, null);
@@ -259,9 +269,10 @@ export async function refreshDesktopHome() {
 }
 
 export async function loadResolvedPreferences(options?: { refreshDesktop?: boolean }): Promise<ResolvedPreferences> {
-  const [appearanceMode, homeMode, localPresentation, localHome] = await Promise.all([
+  const [appearanceMode, homeMode, sectionSwipeNavigationEnabled, localPresentation, localHome] = await Promise.all([
     readMode(PRESENTATION_MODE_KEY),
     readMode(HOME_MODE_KEY),
+    loadSectionSwipeNavigationEnabled(),
     loadLocalPresentation(),
     loadLocalHome(),
   ]);
@@ -293,6 +304,7 @@ export async function loadResolvedPreferences(options?: { refreshDesktop?: boole
   return {
     appearanceMode,
     homeMode,
+    sectionSwipeNavigationEnabled,
     presentation: appearanceMode === 'desktop' && desktopPresentationAvailable ? desktopPresentation : localPresentation,
     home: homeMode === 'desktop' && desktopHomeAvailable ? desktopHome : localHome,
     desktopPresentationAvailable,

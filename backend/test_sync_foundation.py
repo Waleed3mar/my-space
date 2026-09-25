@@ -465,12 +465,18 @@ class SyncFoundationTests(unittest.TestCase):
                     id INTEGER PRIMARY KEY,
                     name TEXT NOT NULL
                 );
+                CREATE TABLE studios (
+                    id INTEGER PRIMARY KEY,
+                    name TEXT UNIQUE NOT NULL,
+                    is_active INTEGER DEFAULT 1
+                );
                 CREATE TABLE media_assets (
                     id INTEGER PRIMARY KEY,
                     file_path TEXT UNIQUE NOT NULL,
                     file_type TEXT NOT NULL,
                     file_name TEXT NOT NULL,
-                    album_id INTEGER
+                    album_id INTEGER,
+                    studio_id INTEGER
                 );
                 CREATE TABLE media_tags (
                     media_id INTEGER NOT NULL,
@@ -485,8 +491,9 @@ class SyncFoundationTests(unittest.TestCase):
                 INSERT INTO tags(id, name) VALUES (1, 'Portrait');
                 INSERT INTO albums(id, name) VALUES (2, 'Main');
                 INSERT INTO characters(id, name) VALUES (3, 'Ava');
-                INSERT INTO media_assets(id, file_path, file_type, file_name, album_id)
-                    VALUES (10, 'D:/media/a.jpg', 'image', 'a.jpg', 2);
+                INSERT INTO studios(id, name) VALUES (4, 'Studio A');
+                INSERT INTO media_assets(id, file_path, file_type, file_name, album_id, studio_id)
+                    VALUES (10, 'D:/media/a.jpg', 'image', 'a.jpg', 2, 4);
                 INSERT INTO media_tags(media_id, tag_id) VALUES (10, 1);
                 INSERT INTO character_media(character_id, media_asset_id) VALUES (3, 10);
                 """
@@ -517,18 +524,20 @@ class SyncFoundationTests(unittest.TestCase):
         relation_changes = {
             change["entityType"]: change
             for change in first["changes"]
-            if change["entityType"] in {"media_tag", "media_album", "character_media"}
+            if change["entityType"] in {"media_tag", "media_album", "media_studio", "character_media"}
         }
-        self.assertEqual(set(relation_changes), {"media_tag", "media_album", "character_media"})
+        self.assertEqual(set(relation_changes), {"media_tag", "media_album", "media_studio", "character_media"})
         self.assertEqual(relation_changes["media_tag"]["operation"], "link")
         self.assertEqual(relation_changes["character_media"]["operation"], "link")
         self.assertEqual(relation_changes["media_album"]["operation"], "upsert")
+        self.assertEqual(relation_changes["media_studio"]["operation"], "upsert")
         first_latest = first["latestSequence"]
 
         conn = sync_api.get_db_connection()
         try:
             conn.execute("DELETE FROM media_tags WHERE media_id = 10 AND tag_id = 1")
             conn.execute("UPDATE media_assets SET album_id = NULL WHERE id = 10")
+            conn.execute("UPDATE media_assets SET studio_id = NULL WHERE id = 10")
             conn.execute("DELETE FROM character_media WHERE character_id = 3 AND media_asset_id = 10")
             conn.commit()
         finally:
@@ -540,7 +549,7 @@ class SyncFoundationTests(unittest.TestCase):
         relation_changes = {
             change["entityType"]: change
             for change in second["changes"]
-            if change["entityType"] in {"media_tag", "media_album", "character_media"}
+            if change["entityType"] in {"media_tag", "media_album", "media_studio", "character_media"}
         }
         self.assertEqual(relation_changes["media_tag"]["operation"], "unlink")
         self.assertEqual(relation_changes["media_tag"]["revision"], 2)
@@ -548,6 +557,8 @@ class SyncFoundationTests(unittest.TestCase):
         self.assertEqual(relation_changes["character_media"]["revision"], 2)
         self.assertEqual(relation_changes["media_album"]["operation"], "delete")
         self.assertEqual(relation_changes["media_album"]["revision"], 2)
+        self.assertEqual(relation_changes["media_studio"]["operation"], "delete")
+        self.assertEqual(relation_changes["media_studio"]["revision"], 2)
 
     def test_mixed_push_batch_isolates_applied_conflict_and_rejected_results(self):
         pairing = self.client.get("/api/sync/pairing-info").json()
@@ -1083,6 +1094,7 @@ class SyncFoundationTests(unittest.TestCase):
                     file_path TEXT UNIQUE NOT NULL,
                     file_type TEXT NOT NULL,
                     file_name TEXT NOT NULL,
+                    source_domain TEXT,
                     size INTEGER,
                     created_at TEXT
                 )
@@ -1130,11 +1142,67 @@ class SyncFoundationTests(unittest.TestCase):
         denied = self.client.get(f"/api/sync/media/{asset_sync_id}/file")
         self.assertEqual(denied.status_code, 401)
 
+        remote_asset_id = "tablet-upload-asset"
+        created = self.client.post(
+            "/api/sync/changes",
+            headers=headers,
+            json={"changes": [{
+                "changeId": "tablet-upload-asset-create",
+                "entityType": "media_asset",
+                "entityId": remote_asset_id,
+                "operation": "upsert",
+                "payload": {"kind": "image", "displayName": "tablet.jpg", "metadata": {}},
+                "baseRevision": 0,
+            }]},
+        )
+        self.assertEqual(created.json()["results"][0]["status"], "applied")
+        upload_body = b"tablet-upload-bytes"
+        uploaded = self.client.put(
+            f"/api/sync/media/{remote_asset_id}/file",
+            headers={**headers, "X-MySpace-File-Size": str(len(upload_body)), "Content-Type": "image/jpeg"},
+            content=upload_body,
+        )
+        self.assertEqual(uploaded.status_code, 200)
+        self.assertEqual(uploaded.json()["bytes"], len(upload_body))
+        round_trip = self.client.get(f"/api/sync/media/{remote_asset_id}/file", headers=headers)
+        self.assertEqual(round_trip.content, upload_body)
+
+        second_pairing = self.client.get("/api/sync/pairing-info").json()
+        second_device = {
+            "deviceId": "tablet-test-download-other",
+            "name": "Other Download Tablet",
+            "deviceType": "tablet",
+            "platform": "android",
+            "capabilities": ["local_media", "file_transfer"],
+            "protocolVersion": sync_api.SYNC_PROTOCOL_VERSION,
+        }
+        second_paired = self.client.post(
+            "/api/sync/pair",
+            json={"pairingCode": second_pairing["pairingCode"], "device": second_device},
+        )
+        second_headers = {
+            "X-MySpace-Peer-Id": second_device["deviceId"],
+            "X-MySpace-Peer-Token": second_paired.json()["authToken"],
+            "X-MySpace-File-Size": str(len(upload_body)),
+            "Content-Type": "image/jpeg",
+        }
+        hijack = self.client.put(
+            f"/api/sync/media/{remote_asset_id}/file",
+            headers=second_headers,
+            content=b"malicious-overwrite",
+        )
+        self.assertEqual(hijack.status_code, 403)
+        unchanged = self.client.get(f"/api/sync/media/{remote_asset_id}/file", headers=headers)
+        self.assertEqual(unchanged.content, upload_body)
+
+        upload_denied = self.client.put(f"/api/sync/media/{remote_asset_id}/file", content=upload_body)
+        self.assertEqual(upload_denied.status_code, 401)
+
         conn = sync_api.get_db_connection()
         try:
             conn.executemany(
                 "INSERT INTO media_assets(id, file_path, file_type, file_name) VALUES (?, ?, 'image', ?)",
-                ((i, os.path.join(self.temp_dir.name, f'{i}.jpg'), f'{i}.jpg') for i in range(2, 10002)),
+                ((i, os.path.join(self.temp_dir.name, f'{i}.jpg'), f'{i}.jpg') for i in range(3, 10003)),
             )
             conn.commit()
         finally:
@@ -1146,11 +1214,15 @@ class SyncFoundationTests(unittest.TestCase):
         last_page = self.client.get(
             '/api/sync/library?limit=10000&afterId=10000', headers=headers,
         ).json()
-        self.assertEqual(len(last_page['items']), 1)
-        self.assertEqual(last_page['items'][0]['metadata']['desktopLocalId'], '10001')
+        self.assertEqual(len(last_page['items']), 2)
+        self.assertEqual(
+            [item['metadata']['desktopLocalId'] for item in last_page['items']],
+            ['10001', '10002'],
+        )
         self.assertIsNone(last_page['nextAfterId'])
-        self.assertNotIn(last_page['items'][0]['assetId'], {item['assetId'] for item in first_page['items']})
-        empty_page = self.client.get('/api/sync/library?afterId=10001', headers=headers).json()
+        first_page_ids = {item['assetId'] for item in first_page['items']}
+        self.assertTrue(all(item['assetId'] not in first_page_ids for item in last_page['items']))
+        empty_page = self.client.get('/api/sync/library?afterId=10002', headers=headers).json()
         self.assertEqual(empty_page['items'], [])
         self.assertIsNone(empty_page['nextAfterId'])
 

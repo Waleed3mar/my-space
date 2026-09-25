@@ -175,6 +175,15 @@ export async function initializeDatabase() {
       deleted_at TEXT
     );
 
+    CREATE TABLE IF NOT EXISTS media_studios (
+      relation_id TEXT PRIMARY KEY,
+      asset_id TEXT NOT NULL UNIQUE,
+      studio_id TEXT NOT NULL,
+      revision INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL,
+      deleted_at TEXT
+    );
+
     CREATE TABLE IF NOT EXISTS character_media (
       relation_id TEXT PRIMARY KEY,
       character_id TEXT NOT NULL,
@@ -256,6 +265,8 @@ export async function initializeDatabase() {
       ON media_tags(tag_id, deleted_at);
     CREATE INDEX IF NOT EXISTS idx_media_albums_asset
       ON media_albums(asset_id, deleted_at);
+    CREATE INDEX IF NOT EXISTS idx_media_studios_studio
+      ON media_studios(studio_id, deleted_at);
     CREATE INDEX IF NOT EXISTS idx_character_media_character
       ON character_media(character_id, deleted_at);
     CREATE INDEX IF NOT EXISTS idx_character_media_asset
