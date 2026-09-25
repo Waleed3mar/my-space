@@ -1,17 +1,21 @@
 import * as SecureStore from 'expo-secure-store';
 import * as Crypto from 'expo-crypto';
 import * as FileSystem from 'expo-file-system/legacy';
+import * as Network from 'expo-network';
 import type { SQLiteDatabase } from 'expo-sqlite';
 
 import type { GalleryMedia } from '../domain/media';
 import type {
   DesktopLibraryManifest,
   DeviceDescriptor,
+  DevicePresenceState,
   PairingResult,
+  RelayedDevice,
   RemoteSyncChange,
   SyncOverview,
   SyncPeer,
   SyncTransport,
+  SyncTransportPreference,
 } from '../domain/sync';
 import {
   type BlockedSyncChange,
@@ -28,11 +32,41 @@ import {
   withDatabase,
 } from '../storage/database';
 import { ensureLocalDevice } from './deviceService';
+import { buildLocalPresenceState } from './lanPresenceService';
 
 const PEER_TOKEN_PREFIX = 'myspace.peer-token.';
+const PENDING_AUTO_PAIR_KEY = 'myspace.pending-auto-pair';
+const LAST_DISCOVERY_ENDPOINT_KEY = 'sync.last-discovery-endpoint';
+const TRANSPORT_PREFERENCE_KEY = 'sync.transport-preference';
+const RELAYED_DEVICES_KEY = 'sync.relayed-devices';
 export const MY_SPACE_API_PORT = 18472;
 export const USB_SYNC_ENDPOINT = `http://127.0.0.1:${MY_SPACE_API_PORT}`;
 const activeUploadTasks = new Map<string, ReturnType<typeof FileSystem.createUploadTask>>();
+let automaticConnectionPromise: Promise<AutomaticConnectionResult> | null = null;
+let discoveryCache: { at: number; preference: SyncTransportPreference; results: DiscoveredDesktop[] } | null = null;
+
+export type DiscoveredDesktop = {
+  endpoint: string;
+  transport: SyncTransport;
+  localDevice: DeviceDescriptor;
+  pairingEnabled: boolean;
+  protocolVersion: number;
+};
+
+export type AutomaticConnectionResult = {
+  status: 'connected' | 'awaiting_approval' | 'not_found' | 'offline' | 'rejected' | 'blacklisted' | 'disabled';
+  message: string;
+  peer?: SyncPeer;
+  desktop?: DiscoveredDesktop;
+};
+
+type PendingAutoPair = {
+  requestId: string;
+  requestSecret: string;
+  endpoint: string;
+  transport: SyncTransport;
+  desktopDevice: DeviceDescriptor;
+};
 
 export type TransferJob = {
   jobId: string;
@@ -50,6 +84,240 @@ function normalizeEndpoint(endpoint: string) {
   return endpoint.trim().replace(/\/+$/, '');
 }
 
+async function fetchWithTimeout(url: string, init?: RequestInit, timeoutMs = 700) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function apiError(response: Response, fallback: string) {
+  try {
+    const payload = await response.json() as { detail?: string };
+    return payload.detail || fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+async function probeDiscoveryEndpoint(
+  endpoint: string,
+  transport: SyncTransport,
+  timeoutMs = 650,
+): Promise<DiscoveredDesktop | null> {
+  const normalized = normalizeEndpoint(endpoint);
+  try {
+    const response = await fetchWithTimeout(`${normalized}/api/sync/discovery`, { cache: 'no-store' }, timeoutMs);
+    if (!response.ok) return null;
+    const payload = await response.json() as {
+      service?: string;
+      localDevice?: DeviceDescriptor;
+      protocolVersion?: number;
+      pairingEnabled?: boolean;
+    };
+    if (payload.service !== 'my-space' || !payload.localDevice?.deviceId) return null;
+    return {
+      endpoint: normalized,
+      transport,
+      localDevice: payload.localDevice,
+      pairingEnabled: payload.pairingEnabled !== false,
+      protocolVersion: Number(payload.protocolVersion || payload.localDevice.protocolVersion || 0),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function subnetCandidates(ipAddress: string) {
+  const match = ipAddress.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (!match) return [];
+  const octets = match.slice(1).map(Number);
+  if (octets.some((value) => value < 0 || value > 255)) return [];
+  const prefix = `${octets[0]}.${octets[1]}.${octets[2]}`;
+  const ownHost = octets[3];
+  const preferred = [1, 2, 10, 20, 50, 100, 101, 200, 254];
+  const rest = Array.from({ length: 254 }, (_, index) => index + 1);
+  const ordered = [...new Set([...preferred, ...rest])];
+  return ordered
+    .filter((host) => host !== ownHost)
+    .map((host) => `http://${prefix}.${host}:${MY_SPACE_API_PORT}`);
+}
+
+async function scanLanForDesktops(targetDeviceId?: string) {
+  let ipAddress = '';
+  try {
+    ipAddress = await Network.getIpAddressAsync();
+  } catch {
+    return [] as DiscoveredDesktop[];
+  }
+  const candidates = subnetCandidates(ipAddress);
+  if (!candidates.length) return [] as DiscoveredDesktop[];
+
+  const found = new Map<string, DiscoveredDesktop>();
+  const batchSize = 28;
+  for (let offset = 0; offset < candidates.length; offset += batchSize) {
+    const batch = candidates.slice(offset, offset + batchSize);
+    const results = await Promise.all(batch.map((endpoint) => probeDiscoveryEndpoint(endpoint, 'wifi', 320)));
+    for (const result of results) {
+      if (!result) continue;
+      found.set(result.localDevice.deviceId, result);
+      if (targetDeviceId && result.localDevice.deviceId === targetDeviceId) return [result];
+    }
+    if (!targetDeviceId && found.size) return [...found.values()];
+  }
+  return [...found.values()];
+}
+
+export async function getSyncTransportPreference(): Promise<SyncTransportPreference> {
+  const saved = await getMeta(TRANSPORT_PREFERENCE_KEY).catch(() => null);
+  return saved === 'wifi' || saved === 'usb' ? saved : 'auto';
+}
+
+async function enforceFixedTransportPreference(preference: SyncTransportPreference) {
+  if (preference === 'auto') return;
+  await withDatabase(async (db) => {
+    if (preference === 'usb') {
+      await db.runAsync(
+        "UPDATE sync_peers SET transport = 'usb', endpoint = ?",
+        USB_SYNC_ENDPOINT,
+      );
+      return;
+    }
+    await db.runAsync(
+      `UPDATE sync_peers
+       SET transport = 'wifi',
+           endpoint = CASE
+             WHEN COALESCE(wifi_endpoint, '') <> '' THEN wifi_endpoint
+             ELSE ''
+           END`,
+    );
+  });
+}
+
+export async function setSyncTransportPreference(preference: SyncTransportPreference) {
+  await setMeta(TRANSPORT_PREFERENCE_KEY, preference);
+  await enforceFixedTransportPreference(preference);
+  discoveryCache = null;
+}
+
+export async function discoverDesktops(options?: { force?: boolean; targetDeviceId?: string; preference?: SyncTransportPreference }) {
+  const now = Date.now();
+  const preference = options?.preference ?? await getSyncTransportPreference();
+  if (!options?.force && discoveryCache && discoveryCache.preference === preference && now - discoveryCache.at < 8_000) {
+    const cached = options?.targetDeviceId
+      ? discoveryCache.results.filter((item) => item.localDevice.deviceId === options.targetDeviceId)
+      : discoveryCache.results;
+    if (cached.length) return cached;
+  }
+
+  const discovered = new Map<string, DiscoveredDesktop>();
+  if (preference !== 'wifi') {
+    const usb = await probeDiscoveryEndpoint(USB_SYNC_ENDPOINT, 'usb', 450);
+    if (usb) {
+      discovered.set(usb.localDevice.deviceId, usb);
+      if (!options?.targetDeviceId || usb.localDevice.deviceId === options.targetDeviceId) {
+        discoveryCache = { at: now, preference, results: [...discovered.values()] };
+        return [...discovered.values()];
+      }
+    }
+    if (preference === 'usb') {
+      discoveryCache = { at: now, preference, results: [...discovered.values()] };
+      return [...discovered.values()];
+    }
+  }
+
+  const priorityEndpoints = new Set<string>();
+  const peers = await listSyncPeers().catch(() => [] as SyncPeer[]);
+  for (const peer of peers) {
+    if (peer.wifiEndpoint) priorityEndpoints.add(peer.wifiEndpoint);
+    if (peer.transport === 'wifi' && peer.endpoint) priorityEndpoints.add(peer.endpoint);
+  }
+  const lastEndpoint = await getMeta(LAST_DISCOVERY_ENDPOINT_KEY).catch(() => null);
+  if (lastEndpoint) priorityEndpoints.add(lastEndpoint);
+
+  for (const endpoint of priorityEndpoints) {
+    const result = await probeDiscoveryEndpoint(endpoint, 'wifi', 550);
+    if (!result) continue;
+    discovered.set(result.localDevice.deviceId, result);
+    if (!options?.targetDeviceId || result.localDevice.deviceId === options.targetDeviceId) {
+      await setMeta(LAST_DISCOVERY_ENDPOINT_KEY, result.endpoint);
+      discoveryCache = { at: now, preference, results: [...discovered.values()] };
+      return [...discovered.values()];
+    }
+  }
+
+  const lanResults = await scanLanForDesktops(options?.targetDeviceId);
+  for (const result of lanResults) {
+    discovered.set(result.localDevice.deviceId, result);
+    await setMeta(LAST_DISCOVERY_ENDPOINT_KEY, result.endpoint);
+  }
+  discoveryCache = { at: now, preference, results: [...discovered.values()] };
+  return [...discovered.values()];
+}
+
+async function savePendingAutoPair(value: PendingAutoPair | null) {
+  if (!value) {
+    await SecureStore.deleteItemAsync(PENDING_AUTO_PAIR_KEY);
+    return;
+  }
+  await SecureStore.setItemAsync(PENDING_AUTO_PAIR_KEY, JSON.stringify(value));
+}
+
+async function loadPendingAutoPair(): Promise<PendingAutoPair | null> {
+  const raw = await SecureStore.getItemAsync(PENDING_AUTO_PAIR_KEY);
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as PendingAutoPair;
+  } catch {
+    await SecureStore.deleteItemAsync(PENDING_AUTO_PAIR_KEY);
+    return null;
+  }
+}
+
+async function persistPairedDesktop(
+  result: PairingResult,
+  endpoint: string,
+  transport: SyncTransport,
+  wifiEndpoint?: string | null,
+) {
+  await SecureStore.setItemAsync(`${PEER_TOKEN_PREFIX}${result.localDevice.deviceId}`, result.authToken);
+  const normalizedWifi = wifiEndpoint ? normalizeEndpoint(wifiEndpoint) : null;
+  const effectiveEndpoint = transport === 'usb' ? USB_SYNC_ENDPOINT : normalizeEndpoint(endpoint);
+  const now = new Date().toISOString();
+  await withDatabase(async (db) => {
+    await db.runAsync(
+      `INSERT INTO sync_peers
+        (device_id, name, endpoint, wifi_endpoint, transport, device_type, platform, capabilities_json, protocol_version, paired_at, last_seen_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(device_id) DO UPDATE SET
+         name = excluded.name,
+         endpoint = excluded.endpoint,
+         wifi_endpoint = COALESCE(excluded.wifi_endpoint, sync_peers.wifi_endpoint),
+         transport = excluded.transport,
+         device_type = excluded.device_type,
+         platform = excluded.platform,
+         capabilities_json = excluded.capabilities_json,
+         protocol_version = excluded.protocol_version,
+         last_seen_at = excluded.last_seen_at`,
+      result.localDevice.deviceId,
+      result.localDevice.name,
+      effectiveEndpoint,
+      normalizedWifi,
+      transport,
+      result.localDevice.deviceType,
+      result.localDevice.platform,
+      JSON.stringify(result.localDevice.capabilities),
+      result.localDevice.protocolVersion,
+      now,
+      now,
+    );
+  });
+  if (transport === 'wifi') await setMeta(LAST_DISCOVERY_ENDPOINT_KEY, effectiveEndpoint);
+}
+
 async function getPeerToken(deviceId: string) {
   const token = await SecureStore.getItemAsync(`${PEER_TOKEN_PREFIX}${deviceId}`);
   if (!token) throw new Error('Peer token is missing. Pair this device again.');
@@ -58,7 +326,9 @@ async function getPeerToken(deviceId: string) {
 
 function endpointForPeer(peer: Pick<SyncPeer, 'endpoint' | 'wifiEndpoint' | 'transport'>) {
   if (peer.transport === 'usb') return USB_SYNC_ENDPOINT;
-  return normalizeEndpoint(peer.wifiEndpoint || peer.endpoint);
+  const candidate = peer.wifiEndpoint || (peer.endpoint && peer.endpoint !== USB_SYNC_ENDPOINT ? peer.endpoint : '');
+  if (!candidate) throw new Error('Wi-Fi is selected, but this PC has no saved Wi-Fi endpoint yet.');
+  return normalizeEndpoint(candidate);
 }
 
 async function authenticatedFetch(peer: Pick<SyncPeer, 'deviceId' | 'endpoint' | 'wifiEndpoint' | 'transport'>, path: string, init?: RequestInit) {
@@ -125,50 +395,206 @@ export async function pairWithDesktop(
   }
 
   const result = (await response.json()) as PairingResult;
-  await SecureStore.setItemAsync(`${PEER_TOKEN_PREFIX}${result.localDevice.deviceId}`, result.authToken);
-
-  const now = new Date().toISOString();
-  await withDatabase(async (db) => {
-    await db.runAsync(
-      `INSERT INTO sync_peers
-        (device_id, name, endpoint, wifi_endpoint, transport, device_type, platform, capabilities_json, protocol_version, paired_at, last_seen_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(device_id) DO UPDATE SET
-         name = excluded.name,
-         endpoint = excluded.endpoint,
-         wifi_endpoint = COALESCE(excluded.wifi_endpoint, sync_peers.wifi_endpoint),
-         transport = excluded.transport,
-         device_type = excluded.device_type,
-         platform = excluded.platform,
-         capabilities_json = excluded.capabilities_json,
-         protocol_version = excluded.protocol_version,
-         last_seen_at = excluded.last_seen_at`,
-      result.localDevice.deviceId,
-      result.localDevice.name,
-      effectiveEndpoint,
-      wifiEndpoint,
-      transport,
-      result.localDevice.deviceType,
-      result.localDevice.platform,
-      JSON.stringify(result.localDevice.capabilities),
-      result.localDevice.protocolVersion,
-      now,
-      now,
-    );
-  });
+  await persistPairedDesktop(result, effectiveEndpoint, transport, wifiEndpoint);
 
   return result;
 }
 
+async function requestAutomaticPair(desktop: DiscoveredDesktop): Promise<AutomaticConnectionResult> {
+  if (!desktop.pairingEnabled) {
+    return {
+      status: 'disabled',
+      desktop,
+      message: `${desktop.localDevice.name} is not accepting new device requests right now.`,
+    };
+  }
+  const localDevice = await ensureLocalDevice();
+  const requestSecret = `${Crypto.randomUUID()}-${Crypto.randomUUID()}`;
+  const response = await fetchWithTimeout(`${desktop.endpoint}/api/sync/pairing-requests`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      requestSecret,
+      transport: desktop.transport,
+      wifiEndpoint: desktop.transport === 'wifi' ? desktop.endpoint : null,
+      device: localDevice,
+    }),
+  }, 2_500);
+  if (!response.ok) {
+    const message = await apiError(response, `Connection request failed (${response.status}).`);
+    return {
+      status: response.status === 403 && message.toLowerCase().includes('blocked') ? 'blacklisted' : 'offline',
+      desktop,
+      message,
+    };
+  }
+  const payload = await response.json() as { requestId: string };
+  const pending: PendingAutoPair = {
+    requestId: payload.requestId,
+    requestSecret,
+    endpoint: desktop.endpoint,
+    transport: desktop.transport,
+    desktopDevice: desktop.localDevice,
+  };
+  await savePendingAutoPair(pending);
+  return {
+    status: 'awaiting_approval',
+    desktop,
+    message: `Connection request sent to ${desktop.localDevice.name}. Approve it once on the desktop.`,
+  };
+}
+
+async function pollAutomaticPair(pending: PendingAutoPair): Promise<AutomaticConnectionResult> {
+  let response: Response;
+  try {
+    response = await fetchWithTimeout(`${pending.endpoint}/api/sync/pairing-requests/${encodeURIComponent(pending.requestId)}`, {
+      headers: { 'X-MySpace-Pair-Request-Secret': pending.requestSecret },
+    }, 1_500);
+  } catch {
+    return {
+      status: 'awaiting_approval',
+      message: `Waiting for ${pending.desktopDevice.name}. The request will resume automatically when it is reachable.`,
+    };
+  }
+  if (response.status === 404) {
+    await savePendingAutoPair(null);
+    return { status: 'not_found', message: 'The previous connection request expired. Discovery will retry automatically.' };
+  }
+  if (!response.ok) {
+    const message = await apiError(response, `Could not check the connection request (${response.status}).`);
+    return { status: 'offline', message };
+  }
+  const payload = await response.json() as {
+    status: string;
+    authToken?: string;
+    localDevice: DeviceDescriptor;
+    pairedDeviceId: string;
+  };
+  if (payload.status === 'approved' && payload.authToken) {
+    const result: PairingResult = {
+      protocolVersion: payload.localDevice.protocolVersion,
+      authToken: payload.authToken,
+      localDevice: payload.localDevice,
+      pairedDeviceId: payload.pairedDeviceId,
+    };
+    await persistPairedDesktop(
+      result,
+      pending.endpoint,
+      pending.transport,
+      pending.transport === 'wifi' ? pending.endpoint : null,
+    );
+    await savePendingAutoPair(null);
+    const peer = (await listSyncPeers()).find((item) => item.deviceId === payload.localDevice.deviceId);
+    return {
+      status: 'connected',
+      peer,
+      message: `Trusted connection saved for ${payload.localDevice.name}.`,
+    };
+  }
+  if (payload.status === 'rejected' || payload.status === 'blacklisted') {
+    await savePendingAutoPair(null);
+    return {
+      status: payload.status === 'blacklisted' ? 'blacklisted' : 'rejected',
+      message: payload.status === 'blacklisted'
+        ? `${pending.desktopDevice.name} blocked this device.`
+        : `${pending.desktopDevice.name} rejected the connection request.`,
+    };
+  }
+  return {
+    status: 'awaiting_approval',
+    message: `Waiting for approval on ${pending.desktopDevice.name}.`,
+  };
+}
+
+async function ensureAutomaticDesktopConnectionInternal(forceDiscovery = false): Promise<AutomaticConnectionResult> {
+  const preference = await getSyncTransportPreference();
+  await enforceFixedTransportPreference(preference);
+  const peers = await listSyncPeers();
+  for (const peer of peers) {
+    const discovered = await discoverDesktops({ force: forceDiscovery, targetDeviceId: peer.deviceId, preference });
+    const match = discovered.find((item) => item.localDevice.deviceId === peer.deviceId);
+    if (!match) continue;
+    await setPeerTransport(peer.deviceId, match.transport, match.transport === 'wifi' ? match.endpoint : peer.wifiEndpoint || undefined);
+    const refreshed = (await listSyncPeers()).find((item) => item.deviceId === peer.deviceId);
+    if (!refreshed) continue;
+    const probe = await probePeerConnection(refreshed, 1_800);
+    if (probe.online) return { status: 'connected', peer: refreshed, desktop: match, message: `Connected to ${peer.name}.` };
+  }
+
+  if (peers.length) {
+    const routeLabel = preference === 'auto' ? 'USB or Wi-Fi' : preference === 'usb' ? 'USB' : 'Wi-Fi';
+    return {
+      status: 'offline',
+      peer: peers[0],
+      message: `Trusted desktop saved, but it is not reachable over ${routeLabel} right now.`,
+    };
+  }
+
+  const pending = await loadPendingAutoPair();
+  if (pending) {
+    const checked = await pollAutomaticPair(pending);
+    if (checked.status !== 'not_found') return checked;
+  }
+
+  const discovered = await discoverDesktops({ force: forceDiscovery, preference });
+  const desktop = discovered.find((item) => item.transport === 'usb') || discovered[0];
+  if (!desktop) {
+    const routeLabel = preference === 'auto' ? 'USB or this Wi-Fi network' : preference === 'usb' ? 'USB' : 'this Wi-Fi network';
+    return {
+      status: 'not_found',
+      message: `No My Space desktop was found over ${routeLabel}.`,
+    };
+  }
+  return requestAutomaticPair(desktop);
+}
+
+export async function ensureAutomaticDesktopConnection(options?: { forceDiscovery?: boolean }) {
+  if (automaticConnectionPromise) return automaticConnectionPromise;
+  automaticConnectionPromise = ensureAutomaticDesktopConnectionInternal(Boolean(options?.forceDiscovery));
+  try {
+    return await automaticConnectionPromise;
+  } finally {
+    automaticConnectionPromise = null;
+  }
+}
+
+export async function disconnectSyncPeer(deviceId: string) {
+  await SecureStore.deleteItemAsync(`${PEER_TOKEN_PREFIX}${deviceId}`);
+  await withDatabase(async (db) => {
+    await db.runAsync('DELETE FROM sync_peers WHERE device_id = ?', deviceId);
+    await db.runAsync('DELETE FROM sync_peer_pushes WHERE device_id = ?', deviceId);
+    await db.runAsync('DELETE FROM sync_peer_outcomes WHERE device_id = ?', deviceId);
+  });
+}
+
+async function rememberRelayedDevices(devices: RelayedDevice[] | undefined) {
+  if (!Array.isArray(devices)) return;
+  await setMeta(RELAYED_DEVICES_KEY, JSON.stringify(devices));
+}
+
+export async function listRelayedDevices(): Promise<RelayedDevice[]> {
+  const raw = await getMeta(RELAYED_DEVICES_KEY);
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed as RelayedDevice[] : [];
+  } catch {
+    return [];
+  }
+}
+
 export async function helloPeer(peer: Pick<SyncPeer, 'deviceId' | 'endpoint' | 'wifiEndpoint' | 'transport'>) {
   const localDevice = await ensureLocalDevice();
+  const state = await buildLocalPresenceState({ desktopSynced: true, syncState: 'idle' });
   const response = await authenticatedFetch(peer, '/api/sync/hello', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ device: localDevice }),
+    body: JSON.stringify({ device: localDevice, state, transport: peer.transport }),
   });
   if (!response.ok) throw new Error(`Peer hello failed (${response.status})`);
-  return response.json() as Promise<{ localDevice: DeviceDescriptor; serverTime: string }>;
+  const result = await response.json() as { localDevice: DeviceDescriptor; serverTime: string; devices?: RelayedDevice[] };
+  await rememberRelayedDevices(result.devices);
+  return result;
 }
 
 export type PeerConnectionProbe = {
@@ -188,14 +614,16 @@ export async function probePeerConnection(
   const checkedAt = new Date().toISOString();
   try {
     const localDevice = await ensureLocalDevice();
+    const state = await buildLocalPresenceState({ desktopSynced: true, syncState: 'idle' });
     const response = await authenticatedFetch(peer, '/api/sync/hello', {
       method: 'POST',
       signal: controller.signal,
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ device: localDevice }),
+      body: JSON.stringify({ device: localDevice, state, transport: peer.transport }),
     });
     if (!response.ok) throw new Error(`Connection check failed (${response.status})`);
-    const result = (await response.json()) as { localDevice: DeviceDescriptor; serverTime: string };
+    const result = (await response.json()) as { localDevice: DeviceDescriptor; serverTime: string; devices?: RelayedDevice[] };
+    await rememberRelayedDevices(result.devices);
     await withDatabase(async (db) => {
       await db.runAsync('UPDATE sync_peers SET last_seen_at = ? WHERE device_id = ?', checkedAt, peer.deviceId);
     });
@@ -933,6 +1361,8 @@ export async function syncWithPeer(peer: SyncPeer) {
 }
 
 export async function syncAllPeers() {
+  const preference = await getSyncTransportPreference();
+  await enforceFixedTransportPreference(preference);
   const peers = await listSyncPeers();
   const results = [] as Array<{
     peer: SyncPeer;
@@ -946,6 +1376,7 @@ export async function syncAllPeers() {
     try {
       results.push({ peer, ...(await syncWithPeer(peer)) });
     } catch (primaryError) {
+      if (preference !== 'auto') throw primaryError;
       const fallbackTransport: SyncTransport = peer.transport === 'usb' ? 'wifi' : 'usb';
       const canTryFallback = fallbackTransport === 'usb' || Boolean(peer.wifiEndpoint);
       if (!canTryFallback) throw primaryError;

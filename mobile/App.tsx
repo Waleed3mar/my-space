@@ -38,7 +38,18 @@ import {
   type PreferenceMode,
   type ResolvedPreferences,
 } from './src/services/devicePreferencesService';
-import { getSyncOverview, listSyncPeers, probePeerConnection, syncAllPeers } from './src/services/syncService';
+import {
+  ensureAutomaticDesktopConnection,
+  getSyncOverview,
+  listSyncPeers,
+  syncAllPeers,
+} from './src/services/syncService';
+import {
+  buildLocalPresenceState,
+  startLanPresence,
+  stopLanPresence,
+  updateLanPresence,
+} from './src/services/lanPresenceService';
 import { initializeDatabase } from './src/storage/database';
 import { RuntimeThemeProvider, useRuntimeTheme } from './src/ui/RuntimeThemeProvider';
 import { resolveRuntimeTheme } from './src/ui/runtimeTheme';
@@ -99,13 +110,8 @@ export default function App() {
   }
 
   async function probePairedDesktop() {
-    const peers = await listSyncPeers();
-    if (!peers.length) {
-      setDesktopConnected(false);
-      return false;
-    }
-    const probes = await Promise.all(peers.map((peer) => probePeerConnection(peer)));
-    const connected = probes.some((probe) => probe.online);
+    const connection = await ensureAutomaticDesktopConnection();
+    const connected = connection.status === 'connected';
     setDesktopConnected(connected);
     return connected;
   }
@@ -114,6 +120,11 @@ export default function App() {
     if (syncInFlightRef.current) return;
     syncInFlightRef.current = true;
     try {
+      const connection = await ensureAutomaticDesktopConnection();
+      if (connection.status !== 'connected') {
+        setDesktopConnected(false);
+        return;
+      }
       const peers = await listSyncPeers();
       if (!peers.length) {
         setDesktopConnected(false);
@@ -131,6 +142,15 @@ export default function App() {
     } finally {
       syncInFlightRef.current = false;
     }
+  }
+
+  async function publishLanPresence(syncState?: 'idle' | 'syncing' | 'offline' | 'pending_approval' | 'unknown') {
+    if (!device) return;
+    const state = await buildLocalPresenceState({
+      desktopSynced: desktopConnected,
+      syncState: syncState || (syncInFlightRef.current ? 'syncing' : desktopConnected ? 'idle' : 'offline'),
+    });
+    updateLanPresence(state);
   }
 
   useEffect(() => {
@@ -161,14 +181,40 @@ export default function App() {
   useEffect(() => {
     if (bootState !== 'ready' || !device) return undefined;
 
+    let stopped = false;
+    buildLocalPresenceState({ desktopSynced: desktopConnected })
+      .then((state) => {
+        if (!stopped) return startLanPresence(device, state);
+        return false;
+      })
+      .catch(() => false);
+    return () => {
+      stopped = true;
+      stopLanPresence();
+    };
+  }, [bootState, device]);
+
+  useEffect(() => {
+    if (bootState !== 'ready' || !device) return;
+    publishLanPresence().catch(() => undefined);
+  }, [bootState, device, desktopConnected, overview]);
+
+  useEffect(() => {
+    if (bootState !== 'ready' || !device) return undefined;
+
     let alive = true;
     const heartbeat = () => {
       if (!alive) return;
-      probePairedDesktop().catch(() => undefined);
+      probePairedDesktop()
+        .then(() => publishLanPresence())
+        .catch(() => undefined);
     };
     const syncNow = () => {
       if (!alive) return;
-      runAutomaticSync().catch(() => undefined);
+      publishLanPresence('syncing').catch(() => undefined);
+      runAutomaticSync()
+        .then(() => publishLanPresence())
+        .catch(() => undefined);
     };
 
     heartbeat();
@@ -179,6 +225,8 @@ export default function App() {
       if (nextState === 'active') {
         heartbeat();
         syncNow();
+      } else {
+        publishLanPresence().catch(() => undefined);
       }
     });
 
@@ -188,7 +236,7 @@ export default function App() {
       clearInterval(syncTimer);
       appStateSubscription.remove();
     };
-  }, [bootState, device]);
+  }, [bootState, device, desktopConnected]);
 
   async function reloadPreferences(refreshDesktop = false) {
     const next = await loadResolvedPreferences({ refreshDesktop });
@@ -197,14 +245,26 @@ export default function App() {
   }
 
   async function changeAppearanceMode(mode: PreferenceMode) {
-    if (mode === 'desktop') await refreshDesktopPresentation();
     await setAppearancePreferenceMode(mode);
+    if (mode === 'desktop') {
+      try {
+        await refreshDesktopPresentation();
+      } catch {
+        // Keep the chosen mode; the automatic sync loop refreshes the desktop cache when it reconnects.
+      }
+    }
     await reloadPreferences(false);
   }
 
   async function changeHomeMode(mode: PreferenceMode) {
-    if (mode === 'desktop') await refreshDesktopHome();
     await setHomePreferenceMode(mode);
+    if (mode === 'desktop') {
+      try {
+        await refreshDesktopHome();
+      } catch {
+        // The mode itself is local state and must remain selectable while the desktop is offline.
+      }
+    }
     await reloadPreferences(false);
   }
 

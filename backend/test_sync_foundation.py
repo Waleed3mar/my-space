@@ -1366,6 +1366,117 @@ class SyncFoundationTests(unittest.TestCase):
         self.assertEqual(revoked.status_code, 200)
         self.assertEqual(self.client.get("/api/sync/desktop-status").json()["peers"], [])
 
+    def test_auto_pair_request_is_approved_once_and_presence_is_visible(self):
+        discovery = self.client.get("/api/sync/discovery")
+        self.assertEqual(discovery.status_code, 200)
+        self.assertEqual(discovery.json()["service"], "my-space")
+
+        device = {
+            "deviceId": "phone-auto-pair",
+            "name": "Auto Phone",
+            "deviceType": "phone",
+            "platform": "android",
+            "capabilities": ["local_media", "background_sync"],
+            "protocolVersion": sync_api.SYNC_PROTOCOL_VERSION,
+        }
+        secret = "auto-pair-secret-1234567890abcdef"
+        requested = self.client.post(
+            "/api/sync/pairing-requests",
+            json={
+                "requestSecret": secret,
+                "transport": "wifi",
+                "wifiEndpoint": "http://192.168.1.20:18472",
+                "device": device,
+            },
+        )
+        self.assertEqual(requested.status_code, 200)
+        request_id = requested.json()["requestId"]
+
+        pending = self.client.get("/api/sync/desktop-status").json()["pendingRequests"]
+        self.assertEqual([item["deviceId"] for item in pending], [device["deviceId"]])
+
+        approved = self.client.post(
+            f"/api/sync/pairing-requests/{request_id}/decision",
+            json={"decision": "approve"},
+        )
+        self.assertEqual(approved.status_code, 200)
+
+        polled = self.client.get(
+            f"/api/sync/pairing-requests/{request_id}",
+            headers={"X-MySpace-Pair-Request-Secret": secret},
+        )
+        self.assertEqual(polled.status_code, 200)
+        token = polled.json()["authToken"]
+        self.assertTrue(token)
+
+        headers = {
+            "X-MySpace-Peer-Id": device["deviceId"],
+            "X-MySpace-Peer-Token": token,
+        }
+        hello = self.client.post(
+            "/api/sync/hello",
+            headers=headers,
+            json={
+                "device": device,
+                "transport": "wifi",
+                "state": {
+                    "appState": "active",
+                    "desktopSynced": True,
+                    "syncState": "idle",
+                    "pairedDesktopCount": 1,
+                    "pendingChanges": 2,
+                    "blockedChanges": 0,
+                    "lastSyncAt": None,
+                    "media": {"local": 12, "remote": 8, "missing": 1, "transfers": 0},
+                },
+            },
+        )
+        self.assertEqual(hello.status_code, 200)
+
+        status = self.client.get("/api/sync/desktop-status").json()
+        self.assertEqual(status["pendingRequests"], [])
+        self.assertEqual(status["peers"][0]["presence"]["state"]["media"]["local"], 12)
+        self.assertTrue(status["peers"][0]["presence"]["state"]["desktopSynced"])
+
+    def test_blacklisted_device_cannot_request_connection_until_unblocked(self):
+        device = {
+            "deviceId": "tablet-blacklist",
+            "name": "Blocked Tablet",
+            "deviceType": "tablet",
+            "platform": "android",
+            "capabilities": ["local_media"],
+            "protocolVersion": sync_api.SYNC_PROTOCOL_VERSION,
+        }
+        secret = "blacklist-request-secret-123456789"
+        requested = self.client.post(
+            "/api/sync/pairing-requests",
+            json={"requestSecret": secret, "transport": "usb", "device": device},
+        )
+        self.assertEqual(requested.status_code, 200)
+        request_id = requested.json()["requestId"]
+
+        blocked = self.client.post(
+            f"/api/sync/pairing-requests/{request_id}/decision",
+            json={"decision": "blacklist"},
+        )
+        self.assertEqual(blocked.status_code, 200)
+        self.assertEqual(blocked.json()["status"], "blacklisted")
+
+        denied = self.client.post(
+            "/api/sync/pairing-requests",
+            json={"requestSecret": secret, "transport": "usb", "device": device},
+        )
+        self.assertEqual(denied.status_code, 403)
+        self.assertEqual(self.client.get("/api/sync/desktop-status").json()["blacklist"][0]["deviceId"], device["deviceId"])
+
+        unblocked = self.client.delete(f"/api/sync/blacklist/{device['deviceId']}")
+        self.assertEqual(unblocked.status_code, 200)
+        retried = self.client.post(
+            "/api/sync/pairing-requests",
+            json={"requestSecret": secret, "transport": "usb", "device": device},
+        )
+        self.assertEqual(retried.status_code, 200)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -44,6 +44,19 @@ class PairRequest(BaseModel):
 
 class HelloRequest(BaseModel):
     device: DevicePayload
+    state: Optional[Dict[str, Any]] = None
+    transport: Optional[str] = None
+
+
+class AutoPairRequest(BaseModel):
+    requestSecret: str = Field(min_length=24, max_length=512)
+    transport: str = "wifi"
+    wifiEndpoint: Optional[str] = None
+    device: DevicePayload
+
+
+class PairingDecision(BaseModel):
+    decision: str
 
 
 class IncomingChange(BaseModel):
@@ -105,6 +118,43 @@ def ensure_sync_schema() -> None:
                 auth_token_hash TEXT NOT NULL,
                 paired_at TEXT NOT NULL,
                 last_seen_at TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS sync_pair_requests (
+                request_id TEXT PRIMARY KEY,
+                device_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                device_type TEXT NOT NULL,
+                platform TEXT NOT NULL,
+                capabilities_json TEXT NOT NULL,
+                protocol_version INTEGER NOT NULL,
+                request_secret_hash TEXT NOT NULL,
+                transport TEXT NOT NULL,
+                wifi_endpoint TEXT,
+                client_host TEXT,
+                status TEXT NOT NULL DEFAULT 'pending',
+                issued_auth_token TEXT,
+                requested_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_sync_pair_requests_device
+                ON sync_pair_requests(device_id);
+
+            CREATE TABLE IF NOT EXISTS sync_device_blacklist (
+                device_id TEXT PRIMARY KEY,
+                name TEXT,
+                device_type TEXT,
+                platform TEXT,
+                blocked_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS sync_peer_presence (
+                device_id TEXT PRIMARY KEY,
+                transport TEXT,
+                client_host TEXT,
+                state_json TEXT NOT NULL DEFAULT '{}',
+                updated_at TEXT NOT NULL
             );
 
             CREATE TABLE IF NOT EXISTS sync_entity_ids (
@@ -1634,6 +1684,112 @@ def _wire_peer(row: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _wire_pair_request(row: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "requestId": row["request_id"],
+        "deviceId": row["device_id"],
+        "name": row["name"],
+        "deviceType": row["device_type"],
+        "platform": row["platform"],
+        "capabilities": json.loads(row.get("capabilities_json") or "[]"),
+        "protocolVersion": int(row["protocol_version"]),
+        "transport": row.get("transport") or "wifi",
+        "wifiEndpoint": row.get("wifi_endpoint"),
+        "clientHost": row.get("client_host"),
+        "status": row.get("status") or "pending",
+        "requestedAt": row.get("requested_at"),
+        "updatedAt": row.get("updated_at"),
+    }
+
+
+def _wire_blacklist(row: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "deviceId": row["device_id"],
+        "name": row.get("name"),
+        "deviceType": row.get("device_type"),
+        "platform": row.get("platform"),
+        "blockedAt": row.get("blocked_at"),
+    }
+
+
+def _presence_by_device(conn) -> Dict[str, Dict[str, Any]]:
+    rows = conn.execute("SELECT * FROM sync_peer_presence").fetchall()
+    result: Dict[str, Dict[str, Any]] = {}
+    for raw in rows:
+        row = dict(raw)
+        try:
+            state = json.loads(row.get("state_json") or "{}")
+        except (TypeError, json.JSONDecodeError):
+            state = {}
+        result[row["device_id"]] = {
+            "transport": row.get("transport"),
+            "clientHost": row.get("client_host"),
+            "state": state if isinstance(state, dict) else {},
+            "updatedAt": row.get("updated_at"),
+        }
+    return result
+
+
+def _record_peer_presence(conn, device_id: str, *, transport: Optional[str], client_host: Optional[str], state: Optional[Dict[str, Any]]) -> None:
+    now = _utc_now()
+    conn.execute(
+        """
+        INSERT INTO sync_peer_presence(device_id, transport, client_host, state_json, updated_at)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(device_id) DO UPDATE SET
+            transport = excluded.transport,
+            client_host = excluded.client_host,
+            state_json = excluded.state_json,
+            updated_at = excluded.updated_at
+        """,
+        (
+            device_id,
+            str(transport or "unknown")[:32],
+            str(client_host or "")[:128] or None,
+            json.dumps(state or {}),
+            now,
+        ),
+    )
+
+
+def _is_blacklisted(conn, device_id: str) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM sync_device_blacklist WHERE device_id = ?",
+        (device_id,),
+    ).fetchone() is not None
+
+
+def _upsert_peer_from_request(conn, row: Dict[str, Any], auth_token: str) -> None:
+    now = _utc_now()
+    conn.execute(
+        """
+        INSERT INTO sync_peers (
+            device_id, name, device_type, platform, capabilities_json,
+            protocol_version, auth_token_hash, paired_at, last_seen_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(device_id) DO UPDATE SET
+            name = excluded.name,
+            device_type = excluded.device_type,
+            platform = excluded.platform,
+            capabilities_json = excluded.capabilities_json,
+            protocol_version = excluded.protocol_version,
+            auth_token_hash = excluded.auth_token_hash,
+            last_seen_at = excluded.last_seen_at
+        """,
+        (
+            row["device_id"],
+            row["name"],
+            row["device_type"],
+            row["platform"],
+            row["capabilities_json"],
+            int(row["protocol_version"]),
+            _token_hash(auth_token),
+            now,
+            now,
+        ),
+    )
+
+
 def _require_local_request(request: Request) -> None:
     host = request.client.host if request.client else ""
     if not is_local_client_host(host):
@@ -1657,7 +1813,7 @@ def _local_ipv4_addresses() -> List[str]:
 
 
 def _run_adb(args: List[str], timeout: float = 3.0) -> Dict[str, Any]:
-    adb = shutil.which("adb")
+    adb = _resolve_adb_executable()
     if not adb:
         return {"ok": False, "stdout": "", "stderr": "ADB executable was not found in PATH"}
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
@@ -1679,9 +1835,29 @@ def _run_adb(args: List[str], timeout: float = 3.0) -> Dict[str, Any]:
     }
 
 
+def _resolve_adb_executable() -> Optional[str]:
+    executable = "adb.exe" if os.name == "nt" else "adb"
+    candidates = [
+        os.environ.get("MY_SPACE_ADB"),
+        os.path.join(os.environ["ANDROID_SDK_ROOT"], "platform-tools", executable)
+        if os.environ.get("ANDROID_SDK_ROOT")
+        else None,
+        os.path.join(os.environ["ANDROID_HOME"], "platform-tools", executable)
+        if os.environ.get("ANDROID_HOME")
+        else None,
+        os.path.join(os.environ["LOCALAPPDATA"], "Android", "Sdk", "platform-tools", executable)
+        if os.environ.get("LOCALAPPDATA")
+        else None,
+    ]
+    for candidate in candidates:
+        if candidate and os.path.isfile(candidate):
+            return candidate
+    return shutil.which("adb")
+
+
 def _usb_sync_status() -> Dict[str, Any]:
     api_port = int(os.environ.get("MY_SPACE_API_PORT", "18472"))
-    adb_available = shutil.which("adb") is not None
+    adb_available = _resolve_adb_executable() is not None
     if not adb_available:
         return {
             "adbAvailable": False,
@@ -1753,6 +1929,226 @@ def _require_peer(request: Request) -> Dict[str, Any]:
     )
 
 
+@router.get("/discovery")
+def discovery_info():
+    local = ensure_local_device()
+    return {
+        "service": "my-space",
+        "localDevice": _wire_device(local),
+        "protocolVersion": SYNC_PROTOCOL_VERSION,
+        "apiPort": int(os.environ.get("MY_SPACE_API_PORT", "18472")),
+        "pairingEnabled": bool(local.get("pairing_enabled", 1)),
+    }
+
+
+@router.post("/pairing-requests")
+def create_pairing_request(payload: AutoPairRequest, request: Request):
+    if payload.device.protocolVersion != SYNC_PROTOCOL_VERSION:
+        raise HTTPException(status_code=409, detail="Sync protocol version mismatch")
+    local = ensure_local_device()
+    if not bool(local.get("pairing_enabled", 1)):
+        raise HTTPException(status_code=403, detail="New device requests are disabled on this PC")
+
+    transport = str(payload.transport or "wifi").strip().lower()
+    if transport not in {"usb", "wifi"}:
+        raise HTTPException(status_code=400, detail="Unsupported sync transport")
+    client_host = request.client.host if request.client else "unknown"
+    now = _utc_now()
+    conn = get_db_connection()
+    try:
+        if _is_blacklisted(conn, payload.device.deviceId):
+            raise HTTPException(status_code=403, detail="This device is blocked on the desktop")
+        existing = conn.execute(
+            "SELECT request_id FROM sync_pair_requests WHERE device_id = ?",
+            (payload.device.deviceId,),
+        ).fetchone()
+        request_id = existing["request_id"] if existing else str(uuid.uuid4())
+        conn.execute(
+            """
+            INSERT INTO sync_pair_requests(
+                request_id, device_id, name, device_type, platform,
+                capabilities_json, protocol_version, request_secret_hash,
+                transport, wifi_endpoint, client_host, status,
+                issued_auth_token, requested_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, ?, ?)
+            ON CONFLICT(device_id) DO UPDATE SET
+                name = excluded.name,
+                device_type = excluded.device_type,
+                platform = excluded.platform,
+                capabilities_json = excluded.capabilities_json,
+                protocol_version = excluded.protocol_version,
+                request_secret_hash = excluded.request_secret_hash,
+                transport = excluded.transport,
+                wifi_endpoint = excluded.wifi_endpoint,
+                client_host = excluded.client_host,
+                status = 'pending',
+                issued_auth_token = NULL,
+                updated_at = excluded.updated_at
+            """,
+            (
+                request_id,
+                payload.device.deviceId,
+                payload.device.name,
+                payload.device.deviceType,
+                payload.device.platform,
+                json.dumps(payload.device.capabilities),
+                payload.device.protocolVersion,
+                _token_hash(payload.requestSecret),
+                transport,
+                payload.wifiEndpoint,
+                client_host,
+                now,
+                now,
+            ),
+        )
+        conn.commit()
+        row = dict(conn.execute(
+            "SELECT * FROM sync_pair_requests WHERE device_id = ?",
+            (payload.device.deviceId,),
+        ).fetchone())
+    finally:
+        conn.close()
+    return {
+        **_wire_pair_request(row),
+        "localDevice": _wire_device(local),
+    }
+
+
+@router.get("/pairing-requests/{request_id}")
+def pairing_request_status(request_id: str, request: Request):
+    request_secret = request.headers.get("X-MySpace-Pair-Request-Secret")
+    if not request_secret:
+        raise HTTPException(status_code=401, detail="Pairing request secret is required")
+    conn = get_db_connection()
+    try:
+        raw = conn.execute(
+            "SELECT * FROM sync_pair_requests WHERE request_id = ?",
+            (request_id,),
+        ).fetchone()
+        if raw is None:
+            raise HTTPException(status_code=404, detail="Pairing request was not found")
+        row = dict(raw)
+        if not secrets.compare_digest(row["request_secret_hash"], _token_hash(request_secret)):
+            raise HTTPException(status_code=403, detail="Pairing request secret is invalid")
+        result = {
+            **_wire_pair_request(row),
+            "localDevice": _wire_device(ensure_local_device()),
+            "pairedDeviceId": row["device_id"],
+        }
+        if row.get("status") == "approved" and row.get("issued_auth_token"):
+            result["authToken"] = row["issued_auth_token"]
+        return result
+    finally:
+        conn.close()
+
+
+@router.get("/pairing-requests")
+def list_pairing_requests(request: Request):
+    _require_local_request(request)
+    conn = get_db_connection()
+    try:
+        rows = [dict(row) for row in conn.execute(
+            "SELECT * FROM sync_pair_requests WHERE status = 'pending' ORDER BY requested_at ASC"
+        ).fetchall()]
+    finally:
+        conn.close()
+    return {"requests": [_wire_pair_request(row) for row in rows]}
+
+
+@router.post("/pairing-requests/{request_id}/decision")
+def decide_pairing_request(request_id: str, payload: PairingDecision, request: Request):
+    _require_local_request(request)
+    decision = str(payload.decision or "").strip().lower()
+    if decision not in {"approve", "reject", "blacklist"}:
+        raise HTTPException(status_code=400, detail="Decision must be approve, reject, or blacklist")
+
+    conn = get_db_connection()
+    try:
+        raw = conn.execute(
+            "SELECT * FROM sync_pair_requests WHERE request_id = ?",
+            (request_id,),
+        ).fetchone()
+        if raw is None:
+            raise HTTPException(status_code=404, detail="Pairing request was not found")
+        row = dict(raw)
+        now = _utc_now()
+        if decision == "approve":
+            if _is_blacklisted(conn, row["device_id"]):
+                raise HTTPException(status_code=409, detail="Unblock this device before approving it")
+            auth_token = secrets.token_urlsafe(32)
+            _upsert_peer_from_request(conn, row, auth_token)
+            _record_peer_presence(
+                conn,
+                row["device_id"],
+                transport=row.get("transport"),
+                client_host=row.get("client_host"),
+                state={"connection": "approved", "desktopSynced": False},
+            )
+            conn.execute(
+                "UPDATE sync_pair_requests SET status = 'approved', issued_auth_token = ?, updated_at = ? WHERE request_id = ?",
+                (auth_token, now, request_id),
+            )
+        elif decision == "blacklist":
+            conn.execute(
+                """
+                INSERT INTO sync_device_blacklist(device_id, name, device_type, platform, blocked_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(device_id) DO UPDATE SET
+                    name = excluded.name,
+                    device_type = excluded.device_type,
+                    platform = excluded.platform,
+                    blocked_at = excluded.blocked_at
+                """,
+                (row["device_id"], row["name"], row["device_type"], row["platform"], now),
+            )
+            conn.execute("DELETE FROM sync_peers WHERE device_id = ?", (row["device_id"],))
+            conn.execute("DELETE FROM sync_peer_presence WHERE device_id = ?", (row["device_id"],))
+            conn.execute(
+                "UPDATE sync_pair_requests SET status = 'blacklisted', issued_auth_token = NULL, updated_at = ? WHERE request_id = ?",
+                (now, request_id),
+            )
+        else:
+            conn.execute(
+                "UPDATE sync_pair_requests SET status = 'rejected', issued_auth_token = NULL, updated_at = ? WHERE request_id = ?",
+                (now, request_id),
+            )
+        conn.commit()
+        updated = dict(conn.execute(
+            "SELECT * FROM sync_pair_requests WHERE request_id = ?",
+            (request_id,),
+        ).fetchone())
+    finally:
+        conn.close()
+    return _wire_pair_request(updated)
+
+
+@router.get("/blacklist")
+def list_blacklisted_devices(request: Request):
+    _require_local_request(request)
+    conn = get_db_connection()
+    try:
+        rows = [dict(row) for row in conn.execute(
+            "SELECT * FROM sync_device_blacklist ORDER BY blocked_at DESC"
+        ).fetchall()]
+    finally:
+        conn.close()
+    return {"devices": [_wire_blacklist(row) for row in rows]}
+
+
+@router.delete("/blacklist/{device_id}")
+def unblock_device(device_id: str, request: Request):
+    _require_local_request(request)
+    conn = get_db_connection()
+    try:
+        cursor = conn.execute("DELETE FROM sync_device_blacklist WHERE device_id = ?", (device_id,))
+        conn.commit()
+    finally:
+        conn.close()
+    if cursor.rowcount == 0:
+        raise HTTPException(status_code=404, detail="Blocked device was not found")
+    return {"message": "Device unblocked", "deviceId": device_id}
+
+
 @router.get("/pairing-info")
 def pairing_info(request: Request):
     _require_local_request(request)
@@ -1773,6 +2169,13 @@ def desktop_status(request: Request):
         peers = [dict(row) for row in conn.execute(
             "SELECT * FROM sync_peers ORDER BY paired_at DESC"
         ).fetchall()]
+        presence = _presence_by_device(conn)
+        pending_requests = [dict(row) for row in conn.execute(
+            "SELECT * FROM sync_pair_requests WHERE status = 'pending' ORDER BY requested_at ASC"
+        ).fetchall()]
+        blacklist = [dict(row) for row in conn.execute(
+            "SELECT * FROM sync_device_blacklist ORDER BY blocked_at DESC"
+        ).fetchall()]
     finally:
         conn.close()
     api_port = int(os.environ.get("MY_SPACE_API_PORT", "18472"))
@@ -1783,7 +2186,12 @@ def desktop_status(request: Request):
         "expiresAt": int(local["pairing_code_expires_at"]),
         "apiPort": api_port,
         "lanEndpoints": [f"http://{address}:{api_port}" for address in _local_ipv4_addresses()],
-        "peers": [_wire_peer(peer) for peer in peers],
+        "peers": [
+            {**_wire_peer(peer), "presence": presence.get(peer["device_id"])}
+            for peer in peers
+        ],
+        "pendingRequests": [_wire_pair_request(row) for row in pending_requests],
+        "blacklist": [_wire_blacklist(row) for row in blacklist],
         "protocolVersion": SYNC_PROTOCOL_VERSION,
     }
 
@@ -1848,6 +2256,8 @@ def revoke_peer(device_id: str, request: Request):
     conn = get_db_connection()
     try:
         cursor = conn.execute("DELETE FROM sync_peers WHERE device_id = ?", (device_id,))
+        conn.execute("DELETE FROM sync_peer_presence WHERE device_id = ?", (device_id,))
+        conn.execute("DELETE FROM sync_pair_requests WHERE device_id = ?", (device_id,))
         conn.commit()
     finally:
         conn.close()
@@ -1884,6 +2294,8 @@ def pair_device(payload: PairRequest, response: Response, request: Request):
     now = _utc_now()
     conn = get_db_connection()
     try:
+        if _is_blacklisted(conn, payload.device.deviceId):
+            raise HTTPException(status_code=403, detail="This device is blocked on the desktop")
         conn.execute(
             """
             INSERT INTO sync_peers (
@@ -1915,6 +2327,7 @@ def pair_device(payload: PairRequest, response: Response, request: Request):
             "UPDATE sync_local_device SET pairing_code = ?, pairing_code_expires_at = ?, updated_at = ? WHERE singleton_id = 1",
             (_new_pairing_code(), int(time.time()) + PAIRING_CODE_TTL_SECONDS, now),
         )
+        conn.execute("DELETE FROM sync_pair_requests WHERE device_id = ?", (payload.device.deviceId,))
         conn.commit()
     finally:
         conn.close()
@@ -1961,7 +2374,32 @@ def hello(payload: HelloRequest, request: Request):
         raise HTTPException(status_code=403, detail="Peer identity does not match the authenticated device")
     if payload.device.protocolVersion != SYNC_PROTOCOL_VERSION:
         raise HTTPException(status_code=409, detail="Sync protocol version mismatch")
-    return {"localDevice": _wire_device(ensure_local_device()), "serverTime": _utc_now()}
+    conn = get_db_connection()
+    try:
+        _record_peer_presence(
+            conn,
+            peer["device_id"],
+            transport=payload.transport,
+            client_host=request.client.host if request.client else None,
+            state=payload.state,
+        )
+        conn.execute("DELETE FROM sync_pair_requests WHERE device_id = ?", (peer["device_id"],))
+        peer_rows = [dict(row) for row in conn.execute(
+            "SELECT * FROM sync_peers WHERE device_id <> ? ORDER BY paired_at DESC",
+            (peer["device_id"],),
+        ).fetchall()]
+        presence = _presence_by_device(conn)
+        conn.commit()
+    finally:
+        conn.close()
+    return {
+        "localDevice": _wire_device(ensure_local_device()),
+        "serverTime": _utc_now(),
+        "devices": [
+            {**_wire_peer(row), "presence": presence.get(row["device_id"])}
+            for row in peer_rows
+        ],
+    }
 
 
 @router.get("/library")

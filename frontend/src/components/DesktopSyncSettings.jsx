@@ -57,7 +57,7 @@ export default function DesktopSyncSettings() {
 
     useEffect(() => {
         loadStatus();
-        const timer = window.setInterval(loadStatus, 15000);
+        const timer = window.setInterval(loadStatus, 5000);
         return () => window.clearInterval(timer);
     }, [loadStatus]);
 
@@ -156,6 +156,41 @@ export default function DesktopSyncSettings() {
         }
     };
 
+    const decideRequest = async (request, decision) => {
+        setBusyAction(`request:${request.requestId}`);
+        try {
+            await readApi(await fetch(`${API_BASE}/api/sync/pairing-requests/${encodeURIComponent(request.requestId)}/decision`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ decision }),
+            }), 'Could not update this connection request.');
+            await loadStatus();
+            notifyActivity({
+                level: decision === 'approve' ? 'success' : decision === 'blacklist' ? 'warning' : 'info',
+                source: 'Sync',
+                title: decision === 'approve' ? 'Device approved' : decision === 'blacklist' ? 'Device blocked' : 'Connection rejected',
+                message: request.name,
+            });
+        } catch (actionError) {
+            notifyActivity({ level: 'error', source: 'Sync', title: 'Device decision failed', message: actionError.message });
+        } finally {
+            setBusyAction('');
+        }
+    };
+
+    const unblockDevice = async (device) => {
+        setBusyAction(`unblock:${device.deviceId}`);
+        try {
+            await readApi(await fetch(`${API_BASE}/api/sync/blacklist/${encodeURIComponent(device.deviceId)}`, { method: 'DELETE' }), 'Could not unblock this device.');
+            await loadStatus();
+            notifyActivity({ level: 'success', source: 'Sync', title: 'Device unblocked', message: device.name || device.deviceId });
+        } catch (actionError) {
+            notifyActivity({ level: 'error', source: 'Sync', title: 'Unblock failed', message: actionError.message });
+        } finally {
+            setBusyAction('');
+        }
+    };
+
     if (loading) return <div className="settings-sync-loading" role="status">Loading desktop sync…</div>;
 
     return (
@@ -163,7 +198,7 @@ export default function DesktopSyncSettings() {
             <header className="settings-page-header">
                 <span>System</span>
                 <h3>Desktop Sync</h3>
-                <p>Pair trusted Android devices over USB or Wi-Fi, inspect the active endpoints, and control which devices can access this library.</p>
+                <p>My Space discovers Android devices over USB or Wi-Fi, asks once before trusting a new device, then reconnects automatically.</p>
             </header>
 
             {error && <div className="settings-sync-alert is-error">{error}</div>}
@@ -171,16 +206,19 @@ export default function DesktopSyncSettings() {
             <section className="settings-sync-grid">
                 <article className="settings-sync-card">
                     <div className="settings-sync-card__head">
-                        <div><span className="settings-sync-kicker">PAIRING</span><h4>New devices</h4></div>
+                        <div><span className="settings-sync-kicker">DISCOVERY</span><h4>New devices</h4></div>
                         <button type="button" className={`settings-sync-switch ${status?.pairingEnabled ? 'is-on' : ''}`} onClick={togglePairing} disabled={busyAction === 'pairing'} aria-pressed={Boolean(status?.pairingEnabled)}>
                             <span />{status?.pairingEnabled ? 'Allowed' : 'Closed'}
                         </button>
                     </div>
-                    <p>Keep pairing open only while adding a device. Existing paired devices continue to sync when this is closed.</p>
-                    <div className="settings-sync-code-row">
-                        <button type="button" className="settings-sync-code" onClick={() => copyText(status?.pairingCode || '', 'Pairing code')} title="Copy pairing code">{status?.pairingCode || '------'}</button>
-                        <button type="button" className="settings-sync-action" onClick={refreshCode} disabled={busyAction === 'code'}>New code</button>
-                    </div>
+                    <p>Leave this open to receive one-time approval requests. Trusted devices reconnect without another endpoint or code.</p>
+                    <details className="settings-sync-manual">
+                        <summary>Manual pairing fallback</summary>
+                        <div className="settings-sync-code-row">
+                            <button type="button" className="settings-sync-code" onClick={() => copyText(status?.pairingCode || '', 'Pairing code')} title="Copy pairing code">{status?.pairingCode || '------'}</button>
+                            <button type="button" className="settings-sync-action" onClick={refreshCode} disabled={busyAction === 'code'}>New code</button>
+                        </div>
+                    </details>
                 </article>
 
                 <article className="settings-sync-card">
@@ -195,28 +233,68 @@ export default function DesktopSyncSettings() {
 
                 <article className="settings-sync-card settings-sync-card--wide">
                     <div className="settings-sync-card__head">
-                        <div><span className="settings-sync-kicker">WI-FI LAN</span><h4>Network endpoints</h4></div>
+                        <div><span className="settings-sync-kicker">WI-FI LAN</span><h4>Automatic network discovery</h4></div>
                         <span className="settings-sync-status is-ready">Port {status?.apiPort || 18472}</span>
                     </div>
-                    <p>Use one of these addresses on the tablet while both devices are connected to the same local network.</p>
-                    <div className="settings-sync-endpoints">
-                        {endpoints.length ? endpoints.map(endpoint => (
-                            <button key={endpoint} type="button" onClick={() => copyText(endpoint, 'Wi-Fi endpoint')}><code>{endpoint}</code><span>Copy</span></button>
-                        )) : <span className="settings-sync-note">No LAN IPv4 address was detected. Check the active Windows network adapter.</span>}
-                    </div>
+                    <p>Android scans the local network automatically. Addresses stay available below only for diagnostics or manual fallback.</p>
+                    <details className="settings-sync-manual">
+                        <summary>Show LAN endpoints</summary>
+                        <div className="settings-sync-endpoints">
+                            {endpoints.length ? endpoints.map(endpoint => (
+                                <button key={endpoint} type="button" onClick={() => copyText(endpoint, 'Wi-Fi endpoint')}><code>{endpoint}</code><span>Copy</span></button>
+                            )) : <span className="settings-sync-note">No LAN IPv4 address was detected. Check the active Windows network adapter.</span>}
+                        </div>
+                    </details>
                 </article>
             </section>
 
+            {status?.pendingRequests?.length ? (
+                <section className="settings-sync-devices settings-sync-requests">
+                    <div className="settings-sync-section-head"><div><span className="settings-sync-kicker">AWAITING APPROVAL</span><h4>New connection requests</h4></div></div>
+                    {status.pendingRequests.map(request => (
+                        <div className="settings-sync-device settings-sync-request" key={request.requestId}>
+                            <span className="settings-sync-device__dot is-pending" />
+                            <div>
+                                <strong>{request.name}</strong>
+                                <small>{request.deviceType} · {request.platform} · {String(request.transport || 'wifi').toUpperCase()} · {request.clientHost || 'local network'}</small>
+                            </div>
+                            <div className="settings-sync-request-actions">
+                                <button type="button" disabled={busyAction === `request:${request.requestId}`} onClick={() => decideRequest(request, 'approve')}>Accept & save</button>
+                                <button type="button" disabled={busyAction === `request:${request.requestId}`} onClick={() => decideRequest(request, 'reject')}>Reject</button>
+                                <button type="button" className="is-danger" disabled={busyAction === `request:${request.requestId}`} onClick={() => decideRequest(request, 'blacklist')}>Blacklist</button>
+                            </div>
+                        </div>
+                    ))}
+                </section>
+            ) : null}
+
             <section className="settings-sync-devices">
-                <div className="settings-sync-section-head"><div><span className="settings-sync-kicker">TRUSTED DEVICES</span><h4>Paired tablets</h4></div><button type="button" className="settings-sync-action" onClick={loadStatus}>Refresh</button></div>
+                <div className="settings-sync-section-head"><div><span className="settings-sync-kicker">TRUSTED DEVICES</span><h4>Phones & tablets</h4></div><button type="button" className="settings-sync-action" onClick={loadStatus}>Refresh</button></div>
                 {status?.peers?.length ? status.peers.map(peer => (
                     <div className="settings-sync-device" key={peer.deviceId}>
                         <span className={`settings-sync-device__dot ${isRecentlySeen(peer.lastSeenAt) ? 'is-online' : ''}`} />
-                        <div><strong>{peer.name}</strong><small>{peer.platform} · {isRecentlySeen(peer.lastSeenAt) ? 'Connected now' : `Last seen ${formatSeen(peer.lastSeenAt)}`}</small></div>
+                        <div>
+                            <strong>{peer.name}</strong>
+                            <small>{peer.deviceType} · {peer.platform} · {isRecentlySeen(peer.lastSeenAt) ? 'Connected now' : `Last seen ${formatSeen(peer.lastSeenAt)}`}</small>
+                            {peer.presence?.state ? <small>{peer.presence.transport || 'auto'} · {peer.presence.state.desktopSynced ? 'desktop synced' : 'not synced'} · media {peer.presence.state.media?.local || 0} local / {peer.presence.state.media?.remote || 0} remote · {peer.presence.state.pendingChanges || 0} pending</small> : null}
+                        </div>
                         <button type="button" onClick={() => revokePeer(peer)}>Revoke</button>
                     </div>
                 )) : <div className="settings-sync-empty">No devices are paired with this PC yet.</div>}
             </section>
+
+            {status?.blacklist?.length ? (
+                <section className="settings-sync-devices">
+                    <div className="settings-sync-section-head"><div><span className="settings-sync-kicker">BLACKLIST</span><h4>Blocked devices</h4></div></div>
+                    {status.blacklist.map(device => (
+                        <div className="settings-sync-device" key={device.deviceId}>
+                            <span className="settings-sync-device__dot is-blocked" />
+                            <div><strong>{device.name || device.deviceId}</strong><small>{device.deviceType || 'device'} · blocked {formatSeen(device.blockedAt)}</small></div>
+                            <button type="button" disabled={busyAction === `unblock:${device.deviceId}`} onClick={() => unblockDevice(device)}>Unblock</button>
+                        </div>
+                    ))}
+                </section>
+            ) : null}
 
             <div className="settings-sync-alert">
                 Sync currently exchanges the media catalog, metadata changes, and on-demand files. Media stays local on each device until it is requested or downloaded there.

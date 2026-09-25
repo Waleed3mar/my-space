@@ -3,16 +3,21 @@ import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, 
 
 import * as FileSystem from 'expo-file-system/legacy';
 
-import type { DeviceDescriptor, SyncOverview, SyncPeer, SyncTransport } from '../domain/sync';
+import type { DeviceDescriptor, DevicePresenceState, NearbyDevice, RelayedDevice, SyncOverview, SyncPeer, SyncTransport, SyncTransportPreference } from '../domain/sync';
 import {
+  type AutomaticConnectionResult,
   type DownloadLocation,
   type LastSyncReceipt,
   type PeerConnectionProbe,
   type TransferJob,
   cancelTransferJob,
+  disconnectSyncPeer,
+  ensureAutomaticDesktopConnection,
   getDownloadLocation,
   getLastSyncReceipt,
+  getSyncTransportPreference,
   listBlockedChanges,
+  listRelayedDevices,
   listTransferJobs,
   listSyncPeers,
   pairWithDesktop,
@@ -20,10 +25,12 @@ import {
   setDownloadLocationInternal,
   setDownloadLocationSaf,
   setPeerTransport,
+  setSyncTransportPreference,
   resolveBlockedChange,
   retryTransferJob,
   syncAllPeers,
 } from '../services/syncService';
+import { subscribeNearbyDevices } from '../services/lanPresenceService';
 import {
   type RuntimeThemeContextValue,
   useRuntimeTheme,
@@ -48,11 +55,18 @@ export function SyncScreen({
   const [endpoint, setEndpoint] = useState('');
   const [pairingCode, setPairingCode] = useState('');
   const [transport, setTransport] = useState<SyncTransport>('usb');
+  const [transportPreference, setTransportPreferenceState] = useState<SyncTransportPreference>('auto');
+  const [transportPreferenceBusy, setTransportPreferenceBusy] = useState(false);
   const [busy, setBusy] = useState(false);
   const [syncBusy, setSyncBusy] = useState(false);
   const [message, setMessage] = useState('');
+  const [manualOpen, setManualOpen] = useState(false);
+  const [autoBusy, setAutoBusy] = useState(false);
+  const [autoConnection, setAutoConnection] = useState<AutomaticConnectionResult | null>(null);
   const [syncMessage, setSyncMessage] = useState('');
   const [peers, setPeers] = useState<SyncPeer[]>([]);
+  const [nearbyDevices, setNearbyDevices] = useState<NearbyDevice[]>([]);
+  const [relayedDevices, setRelayedDevices] = useState<RelayedDevice[]>([]);
   const [wifiEditFor, setWifiEditFor] = useState<string | null>(null);
   const [wifiValue, setWifiValue] = useState('');
   const [transportBusy, setTransportBusy] = useState('');
@@ -93,6 +107,10 @@ export function SyncScreen({
     setTransferJobs(await listTransferJobs());
   }, []);
 
+  const refreshRelayedDevices = useCallback(async () => {
+    setRelayedDevices(await listRelayedDevices());
+  }, []);
+
   const checkConnections = useCallback(async (items: SyncPeer[]) => {
     if (!items.length) {
       setConnectionStatus({});
@@ -124,7 +142,57 @@ export function SyncScreen({
     refreshLastSyncReceipt().catch(() => undefined);
     refreshBlockedChanges().catch(() => undefined);
     refreshTransferJobs().catch(() => undefined);
-  }, [refreshPeers, refreshDownloadLocation, refreshLastSyncReceipt, refreshBlockedChanges, refreshTransferJobs, checkConnections]);
+    refreshRelayedDevices().catch(() => undefined);
+    const unsubscribeNearby = subscribeNearbyDevices(setNearbyDevices);
+    return unsubscribeNearby;
+  }, [refreshPeers, refreshDownloadLocation, refreshLastSyncReceipt, refreshBlockedChanges, refreshTransferJobs, refreshRelayedDevices, checkConnections]);
+
+  useEffect(() => {
+    getSyncTransportPreference()
+      .then(setTransportPreferenceState)
+      .catch(() => undefined);
+  }, []);
+
+  const runAutoConnect = useCallback(async (forceDiscovery = false) => {
+    setAutoBusy(true);
+    try {
+      const result = await ensureAutomaticDesktopConnection({ forceDiscovery });
+      setAutoConnection(result);
+      const nextPeers = await refreshPeers();
+      await Promise.all([
+        onRefresh(),
+        checkConnections(nextPeers),
+        refreshRelayedDevices(),
+      ]);
+    } catch (error) {
+      setAutoConnection({
+        status: 'offline',
+        message: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      setAutoBusy(false);
+    }
+  }, [checkConnections, onRefresh, refreshPeers, refreshRelayedDevices]);
+
+  const handleTransportPreference = useCallback(async (next: SyncTransportPreference) => {
+    if (transportPreferenceBusy || next === transportPreference) return;
+    setTransportPreferenceBusy(true);
+    setTransportPreferenceState(next);
+    try {
+      await setSyncTransportPreference(next);
+      await runAutoConnect(true);
+    } catch (error) {
+      setTransportMessage(error instanceof Error ? error.message : String(error));
+    } finally {
+      setTransportPreferenceBusy(false);
+    }
+  }, [runAutoConnect, transportPreference, transportPreferenceBusy]);
+
+  useEffect(() => {
+    runAutoConnect(false).catch(() => undefined);
+    const timer = setInterval(() => runAutoConnect(false).catch(() => undefined), 8000);
+    return () => clearInterval(timer);
+  }, [runAutoConnect]);
 
   useEffect(() => {
     if (!syncBusy) return undefined;
@@ -189,6 +257,21 @@ export function SyncScreen({
       setMessage(error instanceof Error ? error.message : String(error));
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function handleDisconnect(peer: SyncPeer) {
+    setTransportBusy(peer.deviceId);
+    setTransportMessage('');
+    try {
+      await disconnectSyncPeer(peer.deviceId);
+      setAutoConnection({ status: 'not_found', message: `${peer.name} was disconnected from this device.` });
+      const nextPeers = await refreshPeers();
+      await Promise.all([onRefresh(), checkConnections(nextPeers)]);
+    } catch (error) {
+      setTransportMessage(error instanceof Error ? error.message : String(error));
+    } finally {
+      setTransportBusy('');
     }
   }
 
@@ -309,13 +392,32 @@ export function SyncScreen({
         ? 'checking'
         : 'offline';
   const livePeer = onlinePeers[0] ?? peers[0];
+  const nearbyIds = new Set(nearbyDevices.map((item) => item.device.deviceId));
+  const otherDevices = [
+    ...nearbyDevices.map((item) => ({
+      key: item.device.deviceId,
+      device: item.device,
+      state: item.state,
+      lastSeenAt: item.lastSeenAt,
+      source: 'LAN nearby' as const,
+    })),
+    ...relayedDevices
+      .filter((item) => item.deviceId !== device.deviceId && !nearbyIds.has(item.deviceId))
+      .map((item) => ({
+        key: item.deviceId,
+        device: item as DeviceDescriptor,
+        state: normalizePresenceState(item.presence?.state),
+        lastSeenAt: item.presence?.updatedAt || item.lastSeenAt || '',
+        source: 'Via desktop' as const,
+      })),
+  ];
 
   return (
     <ScrollView contentContainerStyle={[styles.page, { paddingHorizontal: layout.contentPadding }]}>
       <View>
         <Text style={styles.kicker}>DEVICE & SYNC</Text>
-        <Text style={styles.title}>Connect your library</Text>
-        <Text style={styles.subtitle}>This device stays fully local-first. Pairing adds trusted PC sync without making the PC a required server.</Text>
+        <Text style={styles.title}>Devices & sync</Text>
+        <Text style={styles.subtitle}>USB and Wi-Fi are discovered automatically. New devices only need one approval on the desktop.</Text>
       </View>
 
       <View style={styles.grid}>
@@ -335,7 +437,9 @@ export function SyncScreen({
         <View style={styles.connectionText}>
           <Text style={styles.connectionKicker}>LIVE CONNECTION</Text>
           <Text style={styles.connectionTitle}>
-            {liveState === 'online'
+            {autoConnection?.status === 'awaiting_approval'
+              ? 'Waiting for desktop approval'
+              : liveState === 'online'
               ? 'Connected to computer'
               : liveState === 'checking'
                 ? 'Checking computer connection…'
@@ -344,7 +448,9 @@ export function SyncScreen({
                   : 'No computer paired yet'}
           </Text>
           <Text style={styles.connectionDetail}>
-            {liveState === 'online' && livePeer
+            {autoConnection?.message
+              ? autoConnection.message
+              : liveState === 'online' && livePeer
               ? `${livePeer.name} · ${transportLabel(livePeer.transport)} · verified ${formatClock(connectionStatus[livePeer.deviceId]?.checkedAt)}`
               : liveState === 'offline' && livePeer
                 ? `${livePeer.name} · ${transportLabel(livePeer.transport)} · last check ${formatClock(connectionStatus[livePeer.deviceId]?.checkedAt)}`
@@ -353,19 +459,17 @@ export function SyncScreen({
                   : 'Pair the Windows app below to enable live sync.'}
           </Text>
         </View>
-        {peers.length ? (
-          <Pressable disabled={anyChecking} onPress={() => checkConnections(peers)} style={[styles.checkButton, anyChecking && styles.disabled]}>
-            {anyChecking ? <ActivityIndicator size="small" color={ui.backgroundDeep} /> : <Text style={styles.checkButtonText}>Check now</Text>}
-          </Pressable>
-        ) : null}
+        <Pressable disabled={autoBusy} onPress={() => runAutoConnect(true)} style={[styles.checkButton, autoBusy && styles.disabled]}>
+          {autoBusy ? <ActivityIndicator size="small" color={ui.backgroundDeep} /> : <Text style={styles.checkButtonText}>Scan now</Text>}
+        </Pressable>
       </View>
 
       <View style={styles.panel}>
         <View style={styles.syncHeaderRow}>
           <View style={styles.syncHeaderText}>
-            <Text style={styles.panelKicker}>SYNC NOW</Text>
-            <Text style={styles.panelTitle}>Refresh metadata and PC media</Text>
-            <Text style={styles.body}>Remote files appear in Gallery immediately. Download only the files you want stored offline on this device.</Text>
+            <Text style={styles.panelKicker}>SYNC</Text>
+            <Text style={styles.panelTitle}>Library status</Text>
+            <Text style={styles.body}>Metadata sync runs automatically; use Sync now when you want an immediate refresh.</Text>
           </View>
           <Pressable disabled={syncBusy || !peers.length} onPress={handleSync} style={[styles.button, (syncBusy || !peers.length) && styles.disabled]}>
             {syncBusy ? <ActivityIndicator color={ui.backgroundDeep} /> : <Text style={styles.buttonText}>Sync now</Text>}
@@ -392,16 +496,19 @@ export function SyncScreen({
                         ? `Connected now · ${transportLabel(peer.transport)}`
                         : `Not reachable · ${transportLabel(peer.transport)}`}
                   </Text>
-                  <View style={[styles.peerTransportRow, compact && styles.wrapRow]}>
+                  {manualOpen ? <View style={[styles.peerTransportRow, compact && styles.wrapRow]}>
                     <Pressable disabled={transportBusy === peer.deviceId} onPress={() => handleTransport(peer, 'usb')} style={[styles.miniTransport, peer.transport === 'usb' && styles.miniTransportActive]}>
                       <Text style={[styles.miniTransportText, peer.transport === 'usb' && styles.miniTransportTextActive]}>USB</Text>
                     </Pressable>
                     <Pressable disabled={transportBusy === peer.deviceId} onPress={() => handleTransport(peer, 'wifi')} style={[styles.miniTransport, peer.transport === 'wifi' && styles.miniTransportActive]}>
                       <Text style={[styles.miniTransportText, peer.transport === 'wifi' && styles.miniTransportTextActive]}>Wi-Fi</Text>
                     </Pressable>
+                    <Pressable disabled={transportBusy === peer.deviceId} onPress={() => handleDisconnect(peer)} style={styles.miniTransport}>
+                      <Text style={styles.miniTransportText}>Disconnect</Text>
+                    </Pressable>
                     {transportBusy === peer.deviceId ? <ActivityIndicator size="small" color={section.sync} /> : null}
-                  </View>
-                  {wifiEditFor === peer.deviceId ? (
+                  </View> : null}
+                  {manualOpen && wifiEditFor === peer.deviceId ? (
                     <View style={[styles.wifiEditRow, compact && styles.wrapRow]}>
                       <TextInput value={wifiValue} onChangeText={setWifiValue} autoCapitalize="none" autoCorrect={false} placeholder="http://192.168.1.12:18472" placeholderTextColor={ui.textMuted} style={[styles.input, styles.wifiInput]} />
                       <Pressable disabled={!wifiValue.trim()} onPress={() => handleWifiSave(peer)} style={[styles.miniTransport, styles.miniTransportActive]}>
@@ -419,8 +526,16 @@ export function SyncScreen({
             {transportMessage ? <Text style={styles.message}>{transportMessage}</Text> : null}
           </View>
         ) : (
-          <Text style={styles.body}>Pair a Windows PC first.</Text>
+          <Text style={styles.body}>No trusted desktop yet. Discovery runs automatically and will request approval when it finds one.</Text>
         )}
+        {otherDevices.length ? (
+          <View style={styles.transferList}>
+            <Text style={styles.panelKicker}>NEARBY DEVICES</Text>
+            {otherDevices.map((item) => (
+              <DeviceStateRow key={item.key} device={item.device} state={item.state} source={item.source} lastSeenAt={item.lastSeenAt} />
+            ))}
+          </View>
+        ) : null}
         {syncMessage ? <Text style={styles.message}>{syncMessage}</Text> : null}
         <View style={styles.syncReceipt}>
           <View style={[styles.receiptDot, lastSyncReceipt ? styles.connectionDotOnline : styles.receiptDotMuted]} />
@@ -545,43 +660,80 @@ export function SyncScreen({
         </View>
 
         <View style={[styles.panel, layout.isWide && styles.secondaryPanel]}>
-          <Text style={styles.panelKicker}>PAIR WINDOWS PC</Text>
-          <Text style={styles.panelTitle}>Enter the LAN endpoint and six-digit code</Text>
-          <Text style={styles.body}>The code is generated by the My Space backend on the desktop and expires automatically.</Text>
-          <View style={[styles.transportRow, compact && styles.wrapRow]}>
-            <Pressable onPress={() => setTransport('usb')} style={[styles.transportButton, transport === 'usb' && styles.transportActive]}><Text style={styles.buttonText}>USB cable</Text></Pressable>
-            <Pressable onPress={() => setTransport('wifi')} style={[styles.transportButton, transport === 'wifi' && styles.transportActive]}><Text style={styles.buttonText}>Wi-Fi LAN</Text></Pressable>
+          <Text style={styles.panelKicker}>CONNECTION</Text>
+          <Text style={styles.panelTitle}>Plug & play by default</Text>
+          <View style={styles.transportPreferenceRow}>
+            {([
+              ['auto', 'Auto'],
+              ['wifi', 'Wi-Fi'],
+              ['usb', 'USB'],
+            ] as const).map(([value, label]) => (
+              <Pressable
+                key={value}
+                disabled={transportPreferenceBusy}
+                onPress={() => handleTransportPreference(value)}
+                style={[
+                  styles.transportPreferenceButton,
+                  transportPreference === value && styles.transportPreferenceActive,
+                  transportPreferenceBusy && styles.disabled,
+                ]}
+              >
+                <Text style={[
+                  styles.transportPreferenceText,
+                  transportPreference === value && styles.transportPreferenceTextActive,
+                ]}>{label}</Text>
+              </Pressable>
+            ))}
           </View>
-          {transport === 'usb' ? (
-            <View style={styles.usbEndpointHint}>
-              <Text style={styles.usbEndpointText}>USB cable uses the local USB tunnel endpoint automatically.</Text>
+          <Text style={styles.body}>
+            {transportPreference === 'auto'
+              ? 'Auto prefers USB whenever it is available and falls back to Wi-Fi automatically.'
+              : transportPreference === 'usb'
+                ? 'USB only. The desktop prepares the ADB tunnel automatically when this device is connected.'
+                : 'Wi-Fi only. The app discovers the trusted desktop on the current LAN automatically.'}
+          </Text>
+          <Pressable onPress={() => setManualOpen((value) => !value)} style={[styles.miniTransport, styles.miniTransportTall]}>
+            <Text style={styles.miniTransportText}>{manualOpen ? 'Hide manual controls' : 'Manual controls / advanced'}</Text>
+          </Pressable>
+          {manualOpen ? (
+            <View style={styles.manualSection}>
+              <Text style={styles.panelKicker}>MANUAL PAIRING FALLBACK</Text>
+              <View style={[styles.transportRow, compact && styles.wrapRow]}>
+                <Pressable onPress={() => setTransport('usb')} style={[styles.transportButton, transport === 'usb' && styles.transportActive]}><Text style={styles.buttonText}>USB cable</Text></Pressable>
+                <Pressable onPress={() => setTransport('wifi')} style={[styles.transportButton, transport === 'wifi' && styles.transportActive]}><Text style={styles.buttonText}>Wi-Fi LAN</Text></Pressable>
+              </View>
+              {transport === 'usb' ? (
+                <View style={styles.usbEndpointHint}>
+                  <Text style={styles.usbEndpointText}>USB uses the local ADB tunnel automatically.</Text>
+                </View>
+              ) : (
+                <TextInput
+                  value={endpoint}
+                  onChangeText={setEndpoint}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  placeholder='http://192.168.1.2:18472'
+                  placeholderTextColor={ui.textMuted}
+                  style={styles.input}
+                />
+              )}
+              <View style={[styles.pairRow, compact && styles.wrapRow]}>
+                <TextInput
+                  value={pairingCode}
+                  onChangeText={setPairingCode}
+                  keyboardType="number-pad"
+                  maxLength={6}
+                  placeholder="000000"
+                  placeholderTextColor={ui.textMuted}
+                  style={[styles.input, styles.codeInput]}
+                />
+                <Pressable disabled={busy || pairingCode.length !== 6} onPress={handlePair} style={[styles.button, (busy || pairingCode.length !== 6) && styles.disabled]}>
+                  {busy ? <ActivityIndicator color={ui.backgroundDeep} /> : <Text style={styles.buttonText}>Pair manually</Text>}
+                </Pressable>
+              </View>
+              {message ? <Text style={styles.message}>{message}</Text> : null}
             </View>
-          ) : (
-            <TextInput
-              value={endpoint}
-              onChangeText={setEndpoint}
-              autoCapitalize="none"
-              autoCorrect={false}
-              placeholder='http://192.168.1.2:18472'
-              placeholderTextColor={ui.textMuted}
-              style={styles.input}
-            />
-          )}
-          <View style={[styles.pairRow, compact && styles.wrapRow]}>
-            <TextInput
-              value={pairingCode}
-              onChangeText={setPairingCode}
-              keyboardType="number-pad"
-              maxLength={6}
-              placeholder="000000"
-              placeholderTextColor={ui.textMuted}
-              style={[styles.input, styles.codeInput]}
-            />
-            <Pressable disabled={busy || pairingCode.length !== 6} onPress={handlePair} style={[styles.button, (busy || pairingCode.length !== 6) && styles.disabled]}>
-              {busy ? <ActivityIndicator color={ui.backgroundDeep} /> : <Text style={styles.buttonText}>Pair PC</Text>}
-            </Pressable>
-          </View>
-          {message ? <Text style={styles.message}>{message}</Text> : null}
+          ) : null}
         </View>
       </View>
 
@@ -605,6 +757,57 @@ function InfoCard({ label, value, detail }: { label: string; value: string; deta
       <Text style={styles.infoLabel}>{label}</Text>
       <Text style={styles.infoValue}>{value}</Text>
       <Text style={styles.infoDetail}>{detail}</Text>
+    </View>
+  );
+}
+
+function normalizePresenceState(value?: Partial<DevicePresenceState> | null): DevicePresenceState {
+  const media: Partial<DevicePresenceState['media']> = value?.media ?? {};
+  return {
+    appState: value?.appState === 'active' || value?.appState === 'background' ? value.appState : 'unknown',
+    desktopSynced: Boolean(value?.desktopSynced),
+    syncState: ['idle', 'syncing', 'offline', 'pending_approval'].includes(String(value?.syncState))
+      ? value!.syncState as DevicePresenceState['syncState']
+      : 'unknown',
+    pairedDesktopCount: Number(value?.pairedDesktopCount || 0),
+    pendingChanges: Number(value?.pendingChanges || 0),
+    blockedChanges: Number(value?.blockedChanges || 0),
+    lastSyncAt: value?.lastSyncAt || null,
+    media: {
+      local: Number(media.local || 0),
+      remote: Number(media.remote || 0),
+      missing: Number(media.missing || 0),
+      transfers: Number(media.transfers || 0),
+    },
+  };
+}
+
+function DeviceStateRow({
+  device,
+  state,
+  source,
+  lastSeenAt,
+}: {
+  device: DeviceDescriptor;
+  state: DevicePresenceState;
+  source: 'LAN nearby' | 'Via desktop';
+  lastSeenAt: string;
+}) {
+  const theme = useRuntimeTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
+  const live = Boolean(lastSeenAt) && Date.now() - Date.parse(lastSeenAt) < 20_000;
+  const syncLabel = state.desktopSynced ? 'Desktop synced' : state.pairedDesktopCount ? 'Desktop offline' : 'No desktop link';
+  return (
+    <View style={styles.peerRow}>
+      <View style={[styles.peerDot, live ? styles.connectionDotOnline : styles.connectionDotOffline]} />
+      <View style={styles.peerText}>
+        <Text style={styles.peerName}>{device.name}</Text>
+        <Text style={styles.peerEndpoint}>{device.deviceType} · {source} · {syncLabel} · {state.syncState}</Text>
+        <Text style={styles.peerEndpoint}>
+          Media {state.media.local} local · {state.media.remote} remote · {state.media.missing} missing · {state.pendingChanges} pending
+        </Text>
+      </View>
+      <Text style={styles.peerPlatform}>{state.appState}</Text>
     </View>
   );
 }
@@ -688,12 +891,18 @@ function createStyles(theme: RuntimeThemeContextValue) {
   secondaryPanel: { flex: 1, minWidth: 0 },
   panelKicker: { color: section.sync, fontWeight: '900', fontSize: 9, letterSpacing: 1.5 },
   panelTitle: { color: ui.text, fontSize: 16, fontWeight: '900' },
+  manualSection: { gap: 10, marginTop: 4, paddingTop: 10, borderTopWidth: 1, borderTopColor: ui.hairline },
   body: { color: ui.textSecondary, lineHeight: 17, fontSize: 10 },
   input: { height: 44, backgroundColor: ui.input, color: ui.text, borderWidth: 1, borderColor: ui.stroke, borderRadius: radius.md, paddingHorizontal: 12 },
   usbEndpointHint: { minHeight: 44, backgroundColor: ui.soft, borderWidth: 1, borderColor: ui.stroke, borderRadius: radius.md, justifyContent: 'center', paddingHorizontal: 12, paddingVertical: 8 },
   usbEndpointText: { color: ui.textSecondary, fontSize: 10 },
   pairRow: { flexDirection: 'row', gap: 9, alignItems: 'center' },
   transportRow: { flexDirection: 'row', gap: 8 },
+  transportPreferenceRow: { flexDirection: 'row', gap: 6, width: '100%' },
+  transportPreferenceButton: { flex: 1, minWidth: 0, height: 38, backgroundColor: ui.soft, borderWidth: 1, borderColor: ui.hairline, borderRadius: radius.sm, alignItems: 'center', justifyContent: 'center' },
+  transportPreferenceActive: { backgroundColor: section.sync, borderColor: section.sync },
+  transportPreferenceText: { color: ui.textSecondary, fontSize: 10, fontWeight: '900' },
+  transportPreferenceTextActive: { color: ui.backgroundDeep },
   wrapRow: { flexWrap: 'wrap' },
   transportButton: { minWidth: 90, height: 36, backgroundColor: ui.soft, borderWidth: 1, borderColor: ui.hairline, borderRadius: radius.sm, alignItems: 'center', justifyContent: 'center' },
   transportActive: { backgroundColor: section.sync, borderColor: section.sync },

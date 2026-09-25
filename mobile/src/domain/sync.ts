@@ -11,6 +11,7 @@ export type DeviceCapability =
 
 export type DeviceKind = 'desktop' | 'tablet' | 'phone' | 'unknown';
 export type SyncTransport = 'wifi' | 'usb';
+export type SyncTransportPreference = 'auto' | SyncTransport;
 
 export interface DeviceDescriptor {
   deviceId: string;
@@ -76,6 +77,41 @@ export interface SyncPeer {
   capabilities: string[];
   protocolVersion: number;
   lastSeenAt: string | null;
+}
+
+export interface DevicePresenceState {
+  appState: 'active' | 'background' | 'unknown';
+  desktopSynced: boolean;
+  syncState: 'idle' | 'syncing' | 'offline' | 'pending_approval' | 'unknown';
+  pairedDesktopCount: number;
+  pendingChanges: number;
+  blockedChanges: number;
+  lastSyncAt: string | null;
+  media: {
+    local: number;
+    remote: number;
+    missing: number;
+    transfers: number;
+  };
+}
+
+export interface NearbyDevice {
+  device: DeviceDescriptor;
+  state: DevicePresenceState;
+  address: string | null;
+  transport: 'lan';
+  lastSeenAt: string;
+}
+
+export interface RelayedDevice extends DeviceDescriptor {
+  pairedAt?: string | null;
+  lastSeenAt?: string | null;
+  presence?: {
+    transport?: string | null;
+    clientHost?: string | null;
+    updatedAt?: string | null;
+    state?: Partial<DevicePresenceState>;
+  } | null;
 }
 
 export interface RemoteSyncChange extends SyncChange {

@@ -95,7 +95,7 @@ export function HomeScreen({
     () => synced
       ? desktopAvailable
         ? 'Desktop Home is active. Your tablet Home remains saved separately.'
-        : 'Desktop mode is enabled; showing the last available desktop Home cache.'
+        : 'Desktop mode is saved. Connect once to refresh it; your tablet copy stays visible until a desktop Home is available.'
       : 'Tablet Home is active. Desktop Home is left unchanged.',
     [desktopAvailable, synced],
   );

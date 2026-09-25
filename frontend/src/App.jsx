@@ -6,6 +6,7 @@ import { APP_NAV_ITEMS } from './config/appSurfaces';
 import { getOpenSurfaceMode } from './utils/openSurfaceMotion';
 import { WindowCloseIcon, WindowMaximizeIcon, WindowMinimizeIcon, WindowRestoreIcon } from './components/icons/ToolbarIcons.jsx';
 import CommandPalette from './components/CommandPalette.jsx';
+import SyncPairingRequestPrompt from './components/SyncPairingRequestPrompt.jsx';
 import './index.css';
 
 const MediaGrid = lazy(() => import('./components/MediaGrid'));
@@ -759,6 +760,8 @@ function AppContent() {
         onOpenMetadata={openPaletteMetadata}
         onOpenAlbum={openPaletteAlbum}
       />
+
+      <SyncPairingRequestPrompt />
 
       {/* Global Status Bar */}
       <Suspense fallback={null}>

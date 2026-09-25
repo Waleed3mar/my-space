@@ -1,5 +1,6 @@
 const { app, BrowserWindow, Menu, ipcMain, dialog } = require('electron');
 const path = require('path');
+const fs = require('fs');
 const { spawn, spawnSync, execFile } = require('child_process');
 const http = require('http');
 const os = require('os');
@@ -8,12 +9,30 @@ const os = require('os');
 // be closed automatically when the JavaScript object is garbage collected.
 let mainWindow;
 let pythonProcess;
+let usbTunnelTimer;
+let usbTunnelSweepRunning = false;
 
 const BACKEND_HOST = '127.0.0.1';
 const BACKEND_PORT = Number(process.env.MY_SPACE_API_PORT || 18472);
 const FRONTEND_PORT = Number(process.env.MY_SPACE_FRONTEND_PORT || 18473);
 const BACKEND_STATUS_PATH = '/api/status';
 const USB_LOCAL_PORT = 18472;
+
+function resolveAdbExecutable() {
+  const executable = process.platform === 'win32' ? 'adb.exe' : 'adb';
+  const candidates = [
+    process.env.MY_SPACE_ADB,
+    process.env.ANDROID_SDK_ROOT && path.join(process.env.ANDROID_SDK_ROOT, 'platform-tools', executable),
+    process.env.ANDROID_HOME && path.join(process.env.ANDROID_HOME, 'platform-tools', executable),
+    process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Android', 'Sdk', 'platform-tools', executable),
+  ];
+  for (const candidate of candidates) {
+    if (candidate && fs.existsSync(candidate)) return candidate;
+  }
+  return executable;
+}
+
+const ADB_EXECUTABLE = resolveAdbExecutable();
 
 const APP_ICON_PATHS = {
   transparent: path.join(__dirname, 'assets', 'transpIco.png'),
@@ -121,7 +140,6 @@ function createWindow() {
 }
 
 function startPythonBackend() {
-  const fs = require('fs');
   const isWin = process.platform === 'win32';
   const backendPath = path.join(__dirname, '..', 'backend');
   
@@ -152,7 +170,8 @@ function startPythonBackend() {
     env: {
       ...process.env,
       MY_SPACE_NODE_EXECUTABLE: process.execPath,
-      MY_SPACE_NODE_IS_ELECTRON: '1'
+      MY_SPACE_NODE_IS_ELECTRON: '1',
+      MY_SPACE_ADB: ADB_EXECUTABLE,
     }
   });
 
@@ -223,9 +242,9 @@ async function ensurePythonBackend() {
   return waitForBackend();
 }
 
-function runUsbAdb(args) {
+function runAdb(args) {
   return new Promise((resolve) => {
-    execFile('adb', ['-d', ...args], {
+    execFile(ADB_EXECUTABLE, args, {
       windowsHide: true,
       encoding: 'utf8',
       timeout: 2000,
@@ -235,20 +254,66 @@ function runUsbAdb(args) {
   });
 }
 
-async function isUsbSyncTunnelReady() {
-  const output = await runUsbAdb(['reverse', '--list']);
+async function listUsbDeviceSerials() {
+  const output = await runAdb(['devices']);
+  if (output === null) return [];
+  return output.split(/\r?\n/)
+    .slice(1)
+    .map((line) => line.trim().split(/\s+/))
+    .filter(([serial, state]) => serial && state === 'device' && !serial.includes(':') && !serial.startsWith('emulator-'))
+    .map(([serial]) => serial);
+}
+
+async function hasUsbSyncTunnel(serial) {
+  const output = await runAdb(['-s', serial, 'reverse', '--list']);
   return output !== null && output.split(/\r?\n/).some((line) => {
-    const [, local, remote] = line.trim().split(/\s+/);
+    const parts = line.trim().split(/\s+/);
+    const local = parts.at(-2);
+    const remote = parts.at(-1);
     return local === `tcp:${USB_LOCAL_PORT}` && remote === `tcp:${BACKEND_PORT}`;
   });
 }
 
-async function setupUsbSyncTunnel() {
-  const output = await runUsbAdb(['reverse', `tcp:${USB_LOCAL_PORT}`, `tcp:${BACKEND_PORT}`]);
-  const ready = output !== null && await isUsbSyncTunnelReady();
-  if (ready) console.log(`USB sync tunnel ready: ${USB_LOCAL_PORT} -> ${BACKEND_PORT}.`);
-  else console.warn('USB sync tunnel unavailable. Connect a USB device with debugging enabled and retry.');
+async function isUsbSyncTunnelReady() {
+  const serials = await listUsbDeviceSerials();
+  for (const serial of serials) {
+    if (await hasUsbSyncTunnel(serial)) return true;
+  }
+  return false;
+}
+
+async function setupUsbSyncTunnel({ quiet = false } = {}) {
+  const serials = await listUsbDeviceSerials();
+  if (!serials.length) {
+    if (!quiet) console.warn('USB sync tunnel unavailable. Connect an Android device with USB debugging enabled and retry.');
+    return false;
+  }
+
+  let readyCount = 0;
+  for (const serial of serials) {
+    if (await hasUsbSyncTunnel(serial)) {
+      readyCount += 1;
+      continue;
+    }
+    const output = await runAdb(['-s', serial, 'reverse', `tcp:${USB_LOCAL_PORT}`, `tcp:${BACKEND_PORT}`]);
+    if (output !== null && await hasUsbSyncTunnel(serial)) readyCount += 1;
+  }
+  const ready = readyCount > 0;
+  if (!quiet) {
+    if (ready) console.log(`USB sync tunnel ready on ${readyCount}/${serials.length} device(s): ${USB_LOCAL_PORT} -> ${BACKEND_PORT}.`);
+    else console.warn('USB sync tunnel unavailable. Connect an Android device with USB debugging enabled and retry.');
+  }
   return ready;
+}
+
+async function maintainUsbSyncTunnels() {
+  if (usbTunnelSweepRunning) return;
+  usbTunnelSweepRunning = true;
+  try {
+    await setupUsbSyncTunnel({ quiet: true });
+  } finally {
+    usbTunnelSweepRunning = false;
+  }
 }
 
 function killPythonBackend() {
@@ -261,7 +326,8 @@ function killPythonBackend() {
 
 app.whenReady().then(async () => {
   const backendReady = await ensurePythonBackend();
-  void setupUsbSyncTunnel();
+  void maintainUsbSyncTunnels();
+  usbTunnelTimer = setInterval(() => void maintainUsbSyncTunnels(), 6000);
   if (!backendReady) {
     console.error('My Space backend did not become ready before the startup timeout.');
   }
@@ -281,5 +347,6 @@ app.on('activate', function () {
 });
 
 app.on('will-quit', () => {
+    if (usbTunnelTimer) clearInterval(usbTunnelTimer);
     killPythonBackend();
 });

@@ -3834,6 +3834,23 @@ html.gallery-is-active .app-brand.is-animated::after {
   gap: 10px;
 }
 
+.settings-sync-manual {
+  margin-top: 12px;
+  color: var(--ui-text-secondary);
+}
+
+.settings-sync-manual > summary {
+  width: fit-content;
+  cursor: pointer;
+  color: var(--ui-accent);
+  font-size: 10px;
+  font-weight: 780;
+}
+
+.settings-sync-manual[open] > summary {
+  margin-bottom: 10px;
+}
+
 .settings-sync-code {
   min-width: 154px;
   padding: 10px 18px;
@@ -3918,6 +3935,15 @@ html.gallery-is-active .app-brand.is-animated::after {
   box-shadow: 0 0 9px color-mix(in srgb, var(--ui-success) 65%, transparent);
 }
 
+.settings-sync-device__dot.is-pending {
+  background: var(--ui-warning);
+  box-shadow: 0 0 9px color-mix(in srgb, var(--ui-warning) 60%, transparent);
+}
+
+.settings-sync-device__dot.is-blocked {
+  background: var(--ui-error);
+}
+
 .settings-sync-device strong,
 .settings-sync-device small {
   display: block;
@@ -3932,6 +3958,38 @@ html.gallery-is-active .app-brand.is-animated::after {
   margin-top: 2px;
   color: var(--ui-text-muted);
   font-size: 9px;
+}
+
+.settings-sync-request {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+}
+
+.settings-sync-request-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.settings-sync-request-actions > button {
+  min-height: 30px;
+  padding: 0 10px;
+  color: var(--ui-text-secondary);
+  background: var(--ui-surface-raised);
+  border: 1px solid var(--ui-stroke);
+  border-radius: var(--ui-radius-global);
+  font-size: 9px;
+  font-weight: 780;
+}
+
+.settings-sync-request-actions > button:first-child {
+  color: var(--ui-success);
+  border-color: color-mix(in srgb, var(--ui-success) 45%, var(--ui-stroke));
+}
+
+.settings-sync-request-actions > button.is-danger {
+  color: var(--ui-error);
+  border-color: color-mix(in srgb, var(--ui-error) 38%, var(--ui-stroke));
 }
 
 .settings-sync-alert {
@@ -3950,9 +4008,91 @@ html.gallery-is-active .app-brand.is-animated::after {
   border-color: color-mix(in srgb, var(--ui-error) 32%, var(--ui-hairline));
 }
 
+.sync-pairing-prompt {
+  position: fixed;
+  z-index: 1200;
+  right: 18px;
+  bottom: 50px;
+  display: grid;
+  grid-template-columns: auto minmax(220px, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  width: min(680px, calc(100vw - 36px));
+  padding: 13px 14px;
+  color: var(--ui-text);
+  background: color-mix(in srgb, var(--ui-surface-raised) 94%, transparent);
+  border: 1px solid color-mix(in srgb, var(--ui-accent) 30%, var(--ui-stroke));
+  border-radius: var(--ui-radius-global);
+  box-shadow: 0 18px 46px rgba(0, 0, 0, .34);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+}
+
+.sync-pairing-prompt__dot {
+  width: 9px;
+  height: 9px;
+  background: var(--ui-warning);
+  border-radius: var(--ui-radius-pill);
+  box-shadow: 0 0 11px color-mix(in srgb, var(--ui-warning) 62%, transparent);
+}
+
+.sync-pairing-prompt__body span,
+.sync-pairing-prompt__body strong,
+.sync-pairing-prompt__body small {
+  display: block;
+}
+
+.sync-pairing-prompt__body span {
+  color: var(--ui-warning);
+  font-size: 8px;
+  font-weight: 850;
+  letter-spacing: .14em;
+}
+
+.sync-pairing-prompt__body strong {
+  margin-top: 2px;
+  font-size: 12px;
+}
+
+.sync-pairing-prompt__body small {
+  margin-top: 3px;
+  color: var(--ui-text-muted);
+  font-size: 9px;
+}
+
+.sync-pairing-prompt__actions {
+  display: flex;
+  gap: 6px;
+}
+
+.sync-pairing-prompt__actions button {
+  min-height: 32px;
+  padding: 0 10px;
+  color: var(--ui-text-secondary);
+  background: var(--ui-surface-soft);
+  border: 1px solid var(--ui-stroke);
+  border-radius: var(--ui-radius-global);
+  font-size: 9px;
+  font-weight: 800;
+}
+
+.sync-pairing-prompt__actions button.is-primary {
+  color: var(--ui-success);
+  border-color: color-mix(in srgb, var(--ui-success) 45%, var(--ui-stroke));
+}
+
+.sync-pairing-prompt__actions button.is-danger {
+  color: var(--ui-error);
+  border-color: color-mix(in srgb, var(--ui-error) 42%, var(--ui-stroke));
+}
+
 @media (max-width: 760px) {
   .settings-sync-grid { grid-template-columns: 1fr; }
   .settings-sync-card--wide { grid-column: auto; }
+  .settings-sync-request { grid-template-columns: auto minmax(0, 1fr); }
+  .settings-sync-request-actions { grid-column: 2; }
+  .sync-pairing-prompt { grid-template-columns: auto minmax(0, 1fr); }
+  .sync-pairing-prompt__actions { grid-column: 2; flex-wrap: wrap; }
 }
 
 [data-theme="apple_glass"] .settings-sidebar {
