@@ -11,6 +11,44 @@ $backendPort = 18472
 $env:MY_SPACE_FRONTEND_PORT = [string]$frontendPort
 $env:MY_SPACE_API_PORT = [string]$backendPort
 
+function Resolve-NpmCommand {
+    $npm = Get-Command npm.cmd -ErrorAction SilentlyContinue
+    if (-not $npm) {
+        $npm = Get-Command npm -ErrorAction SilentlyContinue
+    }
+
+    if (-not $npm) {
+        $candidates = @(
+            @(
+                (Join-Path $env:ProgramFiles 'nodejs\npm.cmd'),
+                (Join-Path ${env:ProgramFiles(x86)} 'nodejs\npm.cmd'),
+                (Join-Path $env:LOCALAPPDATA 'Programs\nodejs\npm.cmd'),
+                (Join-Path $env:APPDATA 'npm\npm.cmd')
+            ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
+        )
+
+        if ($candidates.Count -gt 0) {
+            $npmPath = $candidates[0]
+            $nodeDir = Split-Path -Parent $npmPath
+            if (($env:Path -split ';') -notcontains $nodeDir) {
+                $env:Path = "$nodeDir;$env:Path"
+            }
+            return $npmPath
+        }
+
+        throw 'Node.js/npm is installed or configured incorrectly. npm.cmd could not be found in PATH or the standard Node.js install locations.'
+    }
+
+    $npmPath = $npm.Source
+    $nodeDir = Split-Path -Parent $npmPath
+    if ($nodeDir -and (($env:Path -split ';') -notcontains $nodeDir)) {
+        $env:Path = "$nodeDir;$env:Path"
+    }
+    return $npmPath
+}
+
+$npmCommand = Resolve-NpmCommand
+
 function Test-TcpPort {
     param([int]$Port)
 
@@ -94,12 +132,12 @@ if ($frontendState -eq 'conflict') {
 if ($Mode -eq 'Desktop') {
     if ($frontendState -eq 'my-space') {
         Write-Host "[desktop] Reusing the existing My Space frontend on port ${frontendPort}."
-        & npm run start:electron
+        & $npmCommand run start:electron
         exit $LASTEXITCODE
     }
 
     Write-Host '[desktop] Starting My Space frontend and Electron shell.'
-    & npm start
+    & $npmCommand start
     exit $LASTEXITCODE
 }
 
@@ -119,16 +157,16 @@ if ($frontendState -eq 'my-space' -and $backendState -eq 'my-space') {
 
 if ($frontendState -eq 'my-space') {
     Write-Host '[browser] Reusing frontend; starting backend only.'
-    & npm run start:backend
+    & $npmCommand run start:backend
     exit $LASTEXITCODE
 }
 
 if ($backendState -eq 'my-space') {
     Write-Host '[browser] Reusing backend; starting frontend only.'
-    & npm run start:frontend
+    & $npmCommand run start:frontend
     exit $LASTEXITCODE
 }
 
 Write-Host '[browser] Starting backend and frontend.'
-& npm run start:servers
+& $npmCommand run start:servers
 exit $LASTEXITCODE
