@@ -156,28 +156,6 @@ export default function DesktopSyncSettings() {
         }
     };
 
-    const decideRequest = async (request, decision) => {
-        setBusyAction(`request:${request.requestId}`);
-        try {
-            await readApi(await fetch(`${API_BASE}/api/sync/pairing-requests/${encodeURIComponent(request.requestId)}/decision`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ decision }),
-            }), 'Could not update this connection request.');
-            await loadStatus();
-            notifyActivity({
-                level: decision === 'approve' ? 'success' : decision === 'blacklist' ? 'warning' : 'info',
-                source: 'Sync',
-                title: decision === 'approve' ? 'Device approved' : decision === 'blacklist' ? 'Device blocked' : 'Connection rejected',
-                message: request.name,
-            });
-        } catch (actionError) {
-            notifyActivity({ level: 'error', source: 'Sync', title: 'Device decision failed', message: actionError.message });
-        } finally {
-            setBusyAction('');
-        }
-    };
-
     const unblockDevice = async (device) => {
         setBusyAction(`unblock:${device.deviceId}`);
         try {
@@ -247,26 +225,6 @@ export default function DesktopSyncSettings() {
                     </details>
                 </article>
             </section>
-
-            {status?.pendingRequests?.length ? (
-                <section className="settings-sync-devices settings-sync-requests">
-                    <div className="settings-sync-section-head"><div><span className="settings-sync-kicker">AWAITING APPROVAL</span><h4>New connection requests</h4></div></div>
-                    {status.pendingRequests.map(request => (
-                        <div className="settings-sync-device settings-sync-request" key={request.requestId}>
-                            <span className="settings-sync-device__dot is-pending" />
-                            <div>
-                                <strong>{request.name}</strong>
-                                <small>{request.deviceType} · {request.platform} · {String(request.transport || 'wifi').toUpperCase()} · {request.clientHost || 'local network'}</small>
-                            </div>
-                            <div className="settings-sync-request-actions">
-                                <button type="button" disabled={busyAction === `request:${request.requestId}`} onClick={() => decideRequest(request, 'approve')}>Accept & save</button>
-                                <button type="button" disabled={busyAction === `request:${request.requestId}`} onClick={() => decideRequest(request, 'reject')}>Reject</button>
-                                <button type="button" className="is-danger" disabled={busyAction === `request:${request.requestId}`} onClick={() => decideRequest(request, 'blacklist')}>Blacklist</button>
-                            </div>
-                        </div>
-                    ))}
-                </section>
-            ) : null}
 
             <section className="settings-sync-devices">
                 <div className="settings-sync-section-head"><div><span className="settings-sync-kicker">TRUSTED DEVICES</span><h4>Phones & tablets</h4></div><button type="button" className="settings-sync-action" onClick={loadStatus}>Refresh</button></div>

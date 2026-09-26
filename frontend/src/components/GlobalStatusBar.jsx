@@ -23,6 +23,9 @@ const Trash2Icon = () => <svg viewBox="0 0 24 24" fill="none" className="w-4 h-4
 const OctagonIcon = () => <svg viewBox="0 0 24 24" fill="none" className="w-4 h-4" stroke="currentColor" strokeWidth="2.5"><polygon points="7.86 2 16.14 2 22 7.86 22 16.14 16.14 22 7.86 22 2 16.14 2 7.86 7.86 2" /><line x1="15" y1="9" x2="9" y2="15" /><line x1="9" y1="9" x2="15" y2="15" /></svg>;
 const InfoIcon = () => <svg viewBox="0 0 24 24" fill="none" className="w-4 h-4" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="9" /><line x1="12" y1="11" x2="12" y2="16" /><circle cx="12" cy="8" r="0.7" fill="currentColor" stroke="none" /></svg>;
 const ActivityIcon = () => <svg viewBox="0 0 24 24" fill="none" className="w-4 h-4" stroke="currentColor" strokeWidth="2"><path strokeLinecap="round" strokeLinejoin="round" d="M4 12h3l2-5 4 10 2-5h5" /></svg>;
+const LinkIcon = () => <svg viewBox="0 0 24 24" fill="none" className="w-4 h-4" stroke="currentColor" strokeWidth="2"><path strokeLinecap="round" strokeLinejoin="round" d="M10.5 13.5l3-3" /><path strokeLinecap="round" strokeLinejoin="round" d="M7.2 15.8l-1.5 1.5a3.5 3.5 0 01-5-5l3-3a3.5 3.5 0 014.9 0" transform="translate(4 0)" /><path strokeLinecap="round" strokeLinejoin="round" d="M16.8 8.2l1.5-1.5a3.5 3.5 0 015 5l-3 3a3.5 3.5 0 01-4.9 0" transform="translate(-4 0)" /></svg>;
+const UsbIcon = () => <svg viewBox="0 0 24 24" fill="none" className="w-4 h-4" stroke="currentColor" strokeWidth="2"><path strokeLinecap="round" strokeLinejoin="round" d="M12 3v13m0-13l-2 2m2-2l2 2M12 10l-4-3v4m4 2l4-3v4" /><circle cx="8" cy="13" r="1.5" /><rect x="14.5" y="14" width="3" height="3" rx=".5" /><path strokeLinecap="round" d="M12 16v2a3 3 0 01-3 3" /></svg>;
+const WifiIcon = () => <svg viewBox="0 0 24 24" fill="none" className="w-4 h-4" stroke="currentColor" strokeWidth="2"><path strokeLinecap="round" d="M4 9a12 12 0 0116 0M7 12a8 8 0 0110 0M10 15a4 4 0 014 0" /><circle cx="12" cy="18" r="1" fill="currentColor" stroke="none" /></svg>;
 
 const formatClock = (value) => new Date(value).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
@@ -65,6 +68,15 @@ export function GlobalStatusBar({ inFlow = false }) {
     const [activeTask, setActiveTask] = useState(null);
     const [isConnected, setIsConnected] = useState(false);
     const [isDeviceConnected, setIsDeviceConnected] = useState(false);
+    const [syncSnapshot, setSyncSnapshot] = useState({
+        usbTunnelReady: false,
+        usbDeviceConnected: false,
+        usbError: '',
+        peers: [],
+        pendingRequests: [],
+        apiPort: 18472,
+    });
+    const [pairingBusy, setPairingBusy] = useState('');
     const [queueData, setQueueData] = useState({ queue: [], active: 0, current_task: null, is_paused: false });
 
     const [activeDrawer, setActiveDrawer] = useState(null);
@@ -76,6 +88,10 @@ export function GlobalStatusBar({ inFlow = false }) {
     const noticeTimerRef = useRef(null);
     const noticeDeadlineRef = useRef(0);
     const noticeRemainingRef = useRef(0);
+    const deviceConnectionRef = useRef(null);
+    const backendConnectionRef = useRef(null);
+    const usbErrorRef = useRef('');
+    const pairingRequestIdsRef = useRef(new Set());
 
     const unreadCount = useMemo(() => notifications.reduce((count, item) => count + (item.read ? 0 : 1), 0), [notifications]);
     const operationCount = queueData.queue.length + (queueData.current_task ? 1 : 0);
@@ -139,21 +155,28 @@ export function GlobalStatusBar({ inFlow = false }) {
 
     const fetchDeviceConnection = useCallback(async () => {
         let usbTunnelReady = false;
+        let usbDeviceConnected = false;
+        let usbError = '';
         let recentlySeenPeer = false;
+        let desktopStatus = null;
 
         try {
             const transport = await (window.electronAPI?.sync?.getDesktopTransport?.() ?? Promise.resolve(null));
             usbTunnelReady = Boolean(transport?.usbTunnelReady);
+            usbDeviceConnected = Boolean(transport?.usbDeviceConnected);
+            usbError = transport?.usbError || '';
         } catch {
             usbTunnelReady = false;
         }
 
-        if (!usbTunnelReady) {
+        if (!usbTunnelReady || !usbDeviceConnected || usbError) {
             try {
                 const response = await fetch(`${API_BASE}/api/sync/usb-status`, { cache: 'no-store' });
                 if (response.ok) {
                     const status = await response.json();
                     usbTunnelReady = Boolean(status?.ready);
+                    usbDeviceConnected = Boolean(status?.deviceConnected);
+                    usbError = status?.error || '';
                 }
             } catch {
                 usbTunnelReady = false;
@@ -164,6 +187,7 @@ export function GlobalStatusBar({ inFlow = false }) {
             const response = await fetch(`${API_BASE}/api/sync/desktop-status`, { cache: 'no-store' });
             if (response.ok) {
                 const status = await response.json();
+                desktopStatus = status;
                 const now = Date.now();
                 recentlySeenPeer = (status?.peers || []).some((peer) => {
                     const lastSeen = Date.parse(peer?.lastSeenAt || '');
@@ -174,12 +198,61 @@ export function GlobalStatusBar({ inFlow = false }) {
             recentlySeenPeer = false;
         }
 
-        setIsDeviceConnected(usbTunnelReady || recentlySeenPeer);
-    }, []);
+        const deviceConnected = usbTunnelReady || recentlySeenPeer;
+        const previousDeviceConnected = deviceConnectionRef.current;
+        if (previousDeviceConnected !== null && previousDeviceConnected !== deviceConnected) {
+            pushNotification({
+                level: deviceConnected ? 'success' : 'warning',
+                source: 'Sync',
+                title: deviceConnected ? 'Device connection restored' : 'Device connection lost',
+                message: deviceConnected
+                    ? 'A trusted phone or tablet is reachable again.'
+                    : 'No trusted phone or tablet is reachable over USB or Wi-Fi.',
+            });
+        }
+        deviceConnectionRef.current = deviceConnected;
+
+        if (usbError && usbError !== usbErrorRef.current && !usbTunnelReady) {
+            pushNotification({
+                level: 'warning',
+                source: 'USB Sync',
+                title: 'USB transport is unavailable',
+                message: usbError,
+                sticky: true,
+            });
+        }
+        usbErrorRef.current = usbError;
+
+        const pendingRequests = desktopStatus?.pendingRequests || [];
+        const previousRequestIds = pairingRequestIdsRef.current;
+        for (const request of pendingRequests) {
+            if (!previousRequestIds.has(request.requestId)) {
+                pushNotification({
+                    id: `pairing-${request.requestId}`,
+                    level: 'action',
+                    source: 'Sync',
+                    title: 'New device wants to connect',
+                    message: `${request.name} · ${String(request.transport || 'wifi').toUpperCase()}`,
+                    sticky: true,
+                });
+            }
+        }
+        pairingRequestIdsRef.current = new Set(pendingRequests.map(request => request.requestId));
+
+        setSyncSnapshot({
+            usbTunnelReady,
+            usbDeviceConnected,
+            usbError,
+            peers: desktopStatus?.peers || [],
+            pendingRequests,
+            apiPort: desktopStatus?.apiPort || 18472,
+        });
+        setIsDeviceConnected(deviceConnected);
+    }, [pushNotification]);
 
     useEffect(() => {
         const initialTimer = window.setTimeout(fetchDeviceConnection, 0);
-        const timer = window.setInterval(fetchDeviceConnection, 5000);
+        const timer = window.setInterval(fetchDeviceConnection, 2500);
         return () => {
             window.clearTimeout(initialTimer);
             window.clearInterval(timer);
@@ -250,10 +323,18 @@ export function GlobalStatusBar({ inFlow = false }) {
 
             ws.onopen = () => {
                 setIsConnected(true);
+                if (backendConnectionRef.current === false) {
+                    pushNotification({ level: 'success', source: 'Runtime', title: 'Desktop service reconnected', message: 'Frontend and backend are connected again.' });
+                }
+                backendConnectionRef.current = true;
                 fetchQueueState();
             };
             ws.onclose = () => {
                 setIsConnected(false);
+                if (backendConnectionRef.current === true) {
+                    pushNotification({ level: 'error', source: 'Runtime', title: 'Desktop service disconnected', message: 'The frontend lost its backend connection.', sticky: true });
+                }
+                backendConnectionRef.current = false;
                 if (!unmounted) reconnectTimeout = window.setTimeout(connect, 3000);
             };
             ws.onerror = () => ws.close();
@@ -366,8 +447,68 @@ export function GlobalStatusBar({ inFlow = false }) {
         if (res.ok) fetchQueueState();
     };
 
+    const decidePairingRequest = async (request, decision) => {
+        if (!request || pairingBusy) return;
+        setPairingBusy(decision);
+        try {
+            const response = await fetch(`${API_BASE}/api/sync/pairing-requests/${encodeURIComponent(request.requestId)}/decision`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ decision }),
+            });
+            if (!response.ok) {
+                const payload = await response.json().catch(() => ({}));
+                throw new Error(payload.detail || `Device decision failed (${response.status}).`);
+            }
+            const pairingNoticeId = `pairing-${request.requestId}`;
+            setActiveNotice(current => current?.id === pairingNoticeId ? null : current);
+            setNotifications(current => current.filter(notice => notice.id !== pairingNoticeId));
+            pushNotification({
+                level: decision === 'approve' ? 'success' : decision === 'blacklist' ? 'warning' : 'info',
+                source: 'Sync',
+                title: decision === 'approve' ? 'Device approved' : decision === 'blacklist' ? 'Device blocked' : 'Connection rejected',
+                message: request.name,
+            });
+            await fetchDeviceConnection();
+        } catch (error) {
+            pushNotification({ level: 'error', source: 'Sync', title: 'Device decision failed', message: error.message, sticky: true });
+        } finally {
+            setPairingBusy('');
+        }
+    };
+
+    const retryUsbTunnel = async () => {
+        try {
+            const result = window.electronAPI?.sync?.retryUsbTunnel
+                ? await window.electronAPI.sync.retryUsbTunnel()
+                : await fetch(`${API_BASE}/api/sync/usb-retry`, { method: 'POST' }).then(response => response.json());
+            pushNotification({
+                level: result?.ready ? 'success' : 'warning',
+                source: 'USB Sync',
+                title: result?.ready ? 'USB transport ready' : 'USB transport unavailable',
+                message: result?.ready ? `ADB reverse is ready on port ${result?.port || syncSnapshot.apiPort}.` : (result?.error || 'No authorized USB Android device is available.'),
+            });
+            await fetchDeviceConnection();
+        } catch (error) {
+            pushNotification({ level: 'error', source: 'USB Sync', title: 'USB retry failed', message: error.message, sticky: true });
+        }
+    };
+
     const operationLabel = queueData.current_task?.name || activeTask?.message || (queueData.queue.length ? `${queueData.queue.length} queued` : 'Idle');
     const currentProgress = activeTask?.progress;
+    const pendingPairRequest = syncSnapshot.pendingRequests[0] || null;
+    const onlinePeers = syncSnapshot.peers.filter(peer => {
+        const lastSeen = Date.parse(peer?.lastSeenAt || '');
+        return Number.isFinite(lastSeen) && Date.now() - lastSeen <= DEVICE_LINK_FRESH_MS;
+    });
+    const primaryPeer = onlinePeers[0] || null;
+    const activeTransport = primaryPeer?.presence?.transport || (syncSnapshot.usbTunnelReady ? 'usb' : 'none');
+    const syncLabel = onlinePeers.length
+        ? `${onlinePeers.length} device${onlinePeers.length === 1 ? '' : 's'} online`
+        : syncSnapshot.usbTunnelReady
+            ? 'USB ready'
+            : 'No device';
+    const syncDetail = primaryPeer?.name || (syncSnapshot.usbDeviceConnected ? 'USB device detected' : 'Waiting for phone / tablet');
 
     const renderSummary = () => (
         <div className="activity-summary-grid">
@@ -461,10 +602,38 @@ export function GlobalStatusBar({ inFlow = false }) {
         </div>
     );
 
+    const renderSync = () => (
+        <div className="activity-sync-grid">
+            <div className="activity-card activity-card--primary">
+                <div className="activity-card__header">
+                    <div><div className="activity-card__eyebrow">CONNECTION</div><div className="activity-card__title">{syncLabel}</div></div>
+                    <span className={`activity-sync-status ${isDeviceConnected ? 'is-online' : ''}`}>{isDeviceConnected ? 'LIVE' : 'OFFLINE'}</span>
+                </div>
+                <div className="activity-sync-transport-row">
+                    <span className={`activity-sync-transport ${syncSnapshot.usbTunnelReady ? 'is-online' : ''}`}><UsbIcon /> USB {syncSnapshot.usbTunnelReady ? 'ready' : 'idle'}</span>
+                    <span className={`activity-sync-transport ${onlinePeers.some(peer => peer?.presence?.transport === 'wifi') ? 'is-online' : ''}`}><WifiIcon /> Wi-Fi {onlinePeers.some(peer => peer?.presence?.transport === 'wifi') ? 'active' : 'idle'}</span>
+                </div>
+                {syncSnapshot.usbError ? <div className="activity-sync-error">{syncSnapshot.usbError}</div> : null}
+                <button className="activity-text-button" type="button" onClick={retryUsbTunnel}>Retry USB tunnel</button>
+            </div>
+            <div className="activity-card activity-card--queue">
+                <div className="activity-card__header"><div><div className="activity-card__eyebrow">TRUSTED DEVICES</div><div className="activity-card__title">{syncSnapshot.peers.length} paired</div></div><span>{onlinePeers.length} online</span></div>
+                <div className="activity-sync-peer-list">
+                    {syncSnapshot.peers.slice(0, 6).map(peer => {
+                        const live = onlinePeers.some(item => item.deviceId === peer.deviceId);
+                        return <div className="activity-sync-peer" key={peer.deviceId}><span className={`activity-sync-peer__dot ${live ? 'is-online' : ''}`} /><strong>{peer.name}</strong><small>{peer?.presence?.transport || 'saved'} · {live ? 'connected' : 'offline'}</small></div>;
+                    })}
+                    {!syncSnapshot.peers.length && <div className="activity-empty-inline">No trusted devices yet.</div>}
+                </div>
+            </div>
+        </div>
+    );
+
     const drawerMeta = {
         summary: { eyebrow: 'ACTIVITY CENTER', title: 'My Space at a glance', description: 'Operations, messages, and system information in one place.' },
         notifications: { eyebrow: 'NOTIFICATIONS', title: 'Recent messages', description: `Newest first · up to ${MAX_NOTIFICATIONS} kept in this session.` },
         operations: { eyebrow: 'OPERATIONS', title: 'Task engine', description: 'Current work and queued jobs stay separate from notifications.' },
+        sync: { eyebrow: 'SYNC & DEVICES', title: 'Connections', description: 'USB, Wi-Fi, trusted devices, and pairing requests stay available from every section.' },
         info: { eyebrow: 'INFORMATION', title: 'System context', description: 'Runtime state and technical feed without mixing it into user alerts.' },
     };
 
@@ -519,6 +688,7 @@ export function GlobalStatusBar({ inFlow = false }) {
                                 {activeDrawer === 'summary' && renderSummary()}
                                 {activeDrawer === 'notifications' && renderNotifications()}
                                 {activeDrawer === 'operations' && renderOperations()}
+                                {activeDrawer === 'sync' && renderSync()}
                                 {activeDrawer === 'info' && renderInfo()}
                             </div>
                         </motion.section>
@@ -544,6 +714,19 @@ export function GlobalStatusBar({ inFlow = false }) {
                         }}
                     />
 
+                    <button
+                        type="button"
+                        className={`activity-sync-strip ${isDeviceConnected ? 'is-online' : ''} ${syncSnapshot.pendingRequests.length ? 'has-request' : ''}`}
+                        onClick={(event) => openFromButton(event, 'sync')}
+                        title={`${syncLabel} · ${syncDetail}`}
+                        aria-label={`Sync and devices: ${syncLabel}. ${syncDetail}`}
+                        aria-expanded={activeDrawer === 'sync'}
+                    >
+                        <span className="activity-sync-strip__icon">{activeTransport === 'usb' ? <UsbIcon /> : activeTransport === 'wifi' ? <WifiIcon /> : <LinkIcon />}</span>
+                        <span className="activity-sync-strip__copy"><strong>{syncLabel}</strong><small>{syncDetail}</small></span>
+                        {syncSnapshot.pendingRequests.length ? <b>{syncSnapshot.pendingRequests.length}</b> : null}
+                    </button>
+
                     <AnimatePresence mode="wait">
                         {pendingConfirmation ? (
                             <motion.div
@@ -564,6 +747,28 @@ export function GlobalStatusBar({ inFlow = false }) {
                                 <div className="activity-confirmation__actions">
                                     <button className="activity-confirmation__button activity-confirmation__button--cancel" onClick={() => settleConfirmation(false)}>{pendingConfirmation.cancelLabel}</button>
                                     <button className="activity-confirmation__button activity-confirmation__button--confirm" onClick={() => settleConfirmation(true)}>{pendingConfirmation.confirmLabel}</button>
+                                </div>
+                            </motion.div>
+                        ) : pendingPairRequest ? (
+                            <motion.div
+                                key={`pair-${pendingPairRequest.requestId}`}
+                                initial={{ opacity: 0, y: 10, scale: 0.98 }}
+                                animate={{ opacity: 1, y: 0, scale: 1 }}
+                                exit={{ opacity: 0, y: 8, scale: 0.98 }}
+                                className="activity-confirmation activity-confirmation--sync"
+                                onClick={(event) => event.stopPropagation()}
+                                role="alertdialog"
+                                aria-modal="false"
+                                aria-label="New device connection request"
+                            >
+                                <div className="activity-confirmation__copy">
+                                    <span>NEW DEVICE</span>
+                                    <strong>{pendingPairRequest.name} wants to connect · {String(pendingPairRequest.transport || 'wifi').toUpperCase()} · {pendingPairRequest.clientHost || 'local network'}{syncSnapshot.pendingRequests.length > 1 ? ` · +${syncSnapshot.pendingRequests.length - 1} waiting` : ''}</strong>
+                                </div>
+                                <div className="activity-confirmation__actions">
+                                    <button className="activity-confirmation__button activity-confirmation__button--cancel" disabled={Boolean(pairingBusy)} onClick={() => decidePairingRequest(pendingPairRequest, 'reject')}>Reject</button>
+                                    <button className="activity-confirmation__button activity-confirmation__button--block" disabled={Boolean(pairingBusy)} onClick={() => decidePairingRequest(pendingPairRequest, 'blacklist')}>Blacklist</button>
+                                    <button className="activity-confirmation__button activity-confirmation__button--confirm" disabled={Boolean(pairingBusy)} onClick={() => decidePairingRequest(pendingPairRequest, 'approve')}>Accept & save</button>
                                 </div>
                             </motion.div>
                         ) : activeNotice ? (
