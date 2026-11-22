@@ -67,7 +67,7 @@ npm run install:all
 cd backend
 python -m venv venv
 venv\Scripts\activate
-pip install -r requirements.txt python-multipart httpx
+pip install -r requirements.txt
 cd ..
 ```
 
@@ -139,6 +139,7 @@ npm run build
 
 # Backend tests: always use a temporary database, never your real catalog
 cd backend
+pip install -r requirements-dev.txt
 set MY_SPACE_DB_PATH=%TEMP%\myspace-test.db
 python -m pytest -q --ignore=test_install.py --ignore=test_perchance.py
 ```

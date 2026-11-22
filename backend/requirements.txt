@@ -8,3 +8,4 @@ websockets
 PyYAML
 requests
 lxml
+python-multipart

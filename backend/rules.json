@@ -1,0 +1,16 @@
+{
+  "games": {
+    "Skyrim": {
+      "root_path": "./test_env/Skyrim",
+      "mods_path": "./test_env/Skyrim/Mods",
+      "rules": [
+        {
+          "contains_folder": "scripts/body",
+          "type": "Animation",
+          "action": "move_to",
+          "target": "Data/Meshes/Actors"
+        }
+      ]
+    }
+  }
+}
