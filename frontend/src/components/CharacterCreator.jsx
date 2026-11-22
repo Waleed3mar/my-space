@@ -1,7 +1,9 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { motion } from 'framer-motion';
 import { API_BASE } from '../config';
 import { MediaSelectorModal } from './MediaSelectorModal';
+import { useDialogFocus } from '../hooks/useDialogFocus';
+import { notifyActivity } from '../lib/activityCenter';
 
 const XIcon = () => <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="w-5 h-5"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>;
 const ImageIcon = ({ className }) => <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className={className}><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>;
@@ -73,6 +75,7 @@ const characterToForm = (character) => ({
 });
 
 export default function CharacterCreator({ isOpen, onClose, onCreated, onUpdated, mediaList = [], character = null }) {
+    const dialogRef = useRef(null);
     const [newChar, setNewChar] = useState(EMPTY_CHARACTER);
     const isEditing = Boolean(character?.id);
 
@@ -273,6 +276,13 @@ export default function CharacterCreator({ isOpen, onClose, onCreated, onUpdated
         onClose();
     };
 
+    useDialogFocus({
+        isOpen,
+        containerRef: dialogRef,
+        onClose: handleClose,
+        enabled: selectorType === null,
+    });
+
     const handleSubmit = async (e) => {
         e.preventDefault();
         if (submitting) return;
@@ -359,7 +369,7 @@ export default function CharacterCreator({ isOpen, onClose, onCreated, onUpdated
             onClose();
         } catch (error) {
             console.error("Failed to create character:", error);
-            alert(error.message || "Failed to create character. Please check the connection.");
+            notifyActivity({ level: 'error', source: 'Characters', title: 'Could not create character', message: error.message || 'Please check the connection.' });
         } finally {
             setSubmitting(false);
         }
@@ -378,15 +388,20 @@ export default function CharacterCreator({ isOpen, onClose, onCreated, onUpdated
             onMouseDown={(event) => event.target === event.currentTarget && !submitting && handleClose()}
         >
             <motion.div 
+                ref={dialogRef}
                 initial={{ opacity: 0, y: 20, scale: 0.95 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
                 exit={{ opacity: 0, y: 20, scale: 0.95 }}
                 className="character-editor-surface bg-slate-950/95 border border-white/10 rounded-3xl w-full max-w-6xl shadow-2xl relative my-8 overflow-hidden"
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="character-editor-title"
+                tabIndex={-1}
             >
                 <div className="px-6 py-5 border-b border-white/10 bg-gradient-to-r from-pink-500/10 via-transparent to-cyan-500/5">
-                    <button type="button" onClick={handleClose} disabled={submitting} className="absolute top-4 right-4 text-slate-400 hover:text-white bg-white/5 hover:bg-white/10 border border-white/10 p-2 rounded-full transition-all z-10 disabled:opacity-40 disabled:cursor-not-allowed"><XIcon /></button>
+                    <button type="button" onClick={handleClose} disabled={submitting} aria-label="Close character editor" className="absolute top-4 right-4 text-slate-400 hover:text-white bg-white/5 hover:bg-white/10 border border-white/10 p-2 rounded-full transition-all z-10 disabled:opacity-40 disabled:cursor-not-allowed"><XIcon /></button>
                     <div className="text-[10px] uppercase tracking-[0.28em] font-black text-pink-400/80">Character profile</div>
-                    <h2 className="text-2xl font-black text-white uppercase tracking-widest mt-1">{isEditing ? 'Edit Character' : 'Create Character'}</h2>
+                    <h2 id="character-editor-title" className="text-2xl font-black text-white uppercase tracking-widest mt-1">{isEditing ? 'Edit Character' : 'Create Character'}</h2>
                 </div>
 
                 <form onSubmit={handleSubmit} className="grid grid-cols-1 lg:grid-cols-[3fr_7fr] max-h-[78vh] overflow-y-auto">

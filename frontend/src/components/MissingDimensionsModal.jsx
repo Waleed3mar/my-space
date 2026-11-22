@@ -1,7 +1,9 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { DataGridView } from './DataGridView';
 import { MasonryVirtualizer } from './MasonryVirtualizer';
 import { API_BASE } from '../config';
+import { useDialogFocus } from '../hooks/useDialogFocus';
+import { confirmActivity, notifyActivity } from '../lib/activityCenter';
 
 export const MissingDimensionsModal = ({ onClose }) => {
     const [items, setItems] = useState([]);
@@ -10,6 +12,13 @@ export const MissingDimensionsModal = ({ onClose }) => {
     const [loading, setLoading] = useState(true);
     const [sortBy, setSortBy] = useState('name');
     const [sortOrder, setSortOrder] = useState('asc');
+    const dialogRef = useRef(null);
+
+    useDialogFocus({
+        isOpen: true,
+        containerRef: dialogRef,
+        onClose,
+    });
 
     const fetchItems = async () => {
         setLoading(true);
@@ -64,8 +73,8 @@ export const MissingDimensionsModal = ({ onClose }) => {
 
     const performAction = async (endpoint, actionName) => {
         const ids = Array.from(selectedIds);
-        if (ids.length === 0) return alert('Select files first');
-        if (actionName === 'delete' && !confirm(`Delete ${ids.length} files permanently?`)) return;
+        if (ids.length === 0) { notifyActivity({ level: 'warning', source: 'Library', title: 'Select files first', message: 'Choose at least one file.' }); return; }
+        if (actionName === 'delete' && !(await confirmActivity(`${ids.length} files will be removed from disk.`, { title: 'Delete files permanently?', confirmLabel: 'Yes, delete', tone: 'danger' }))) return;
 
         try {
             const res = await fetch(`${API_BASE}${endpoint}`, {
@@ -78,35 +87,30 @@ export const MissingDimensionsModal = ({ onClose }) => {
             if (data.logs && data.logs.length > 0) {
                 console.log("=== FIX DIMENSIONS LOGS ===");
                 console.log(data.logs.join('\n'));
-                alert(`${data.message}\n\nLatest Logs:\n${data.logs.slice(-8).join('\n')}\n(Check DevTools Console for full logs)`);
+                notifyActivity({ level: 'success', source: 'Library', title: data.message || 'Action completed', message: 'Details are in the DevTools console.' });
             } else {
-                alert(data.message || 'Action completed');
+                notifyActivity({ level: 'success', source: 'Library', title: 'Done', message: data.message || 'Action completed' });
             }
             
             setSelectedIds(new Set());
             fetchItems();
         } catch (e) {
-            alert(`Error updating files: ${e.message}`);
+            notifyActivity({ level: 'error', source: 'Library', title: 'Update failed', message: e.message });
         }
     };
 
     const renderItem = (asset) => {
         const isSelected = selectedIds.has(asset.id);
-        if (viewMode === 'list') {
-            return (
-                <div className={`w-full h-full absolute inset-0 transition-colors z-20 cursor-pointer ${
-                    isSelected ? 'bg-indigo-500/20 shadow-[inset_0_0_0_2px_#6366f1]' : 'hover:bg-white/5'
-                }`} onClick={() => toggleSelection(asset.id)}></div>
-            );
-        }
-
         // Grid Mode Custom Card
         return (
-            <div 
+            <button
+                type="button"
                 className={`w-full h-full relative cursor-pointer border-2 rounded-lg overflow-hidden transition-all bg-slate-900 ${
                     isSelected ? 'border-indigo-500 scale-95 ring-4 ring-indigo-500/30 shadow-2xl z-10' : 'border-slate-700 hover:border-indigo-400 opacity-80 hover:opacity-100'
                 }`}
                 onClick={() => toggleSelection(asset.id)}
+                aria-pressed={isSelected}
+                aria-label={`${isSelected ? 'Deselect' : 'Select'} ${asset.file_name}`}
             >
                 <img 
                     src={`${API_BASE}/api/thumbnail/${asset.id}`} 
@@ -118,7 +122,7 @@ export const MissingDimensionsModal = ({ onClose }) => {
                 <div className="absolute top-2 left-2 bg-black/60 backdrop-blur text-white text-[10px] px-2 rounded">
                     {asset.width ? `${asset.width}x${asset.height}` : 'NO DIM'}
                 </div>
-            </div>
+            </button>
         );
     };
 
@@ -127,11 +131,18 @@ export const MissingDimensionsModal = ({ onClose }) => {
             className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-8 pointer-events-auto"
             onMouseDown={(event) => event.target === event.currentTarget && onClose?.()}
         >
-            <div className="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-6xl h-full max-h-[90vh] flex flex-col shadow-2xl overflow-hidden">
+            <div
+                ref={dialogRef}
+                className="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-6xl h-full max-h-[90vh] flex flex-col shadow-2xl overflow-hidden"
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="missing-dimensions-title"
+                tabIndex={-1}
+            >
                 {/* Header */}
                 <div className="p-5 border-b border-slate-700 flex justify-between items-center bg-slate-800/50">
                     <div>
-                        <h2 className="text-xl font-bold text-white">Missing Dimensions ({items.length})</h2>
+                        <h2 id="missing-dimensions-title" className="text-xl font-bold text-white">Missing Dimensions ({items.length})</h2>
                         <p className="text-sm text-slate-400 mt-1">Files needing width/height resolution fix.</p>
                     </div>
                     <div className="flex gap-4">
@@ -139,7 +150,7 @@ export const MissingDimensionsModal = ({ onClose }) => {
                             <button onClick={() => setViewMode('grid')} className={`px-4 py-1.5 text-xs font-bold rounded shadow-sm ${viewMode === 'grid' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'}`}>GRID</button>
                             <button onClick={() => setViewMode('list')} className={`px-4 py-1.5 text-xs font-bold rounded shadow-sm ${viewMode === 'list' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'}`}>LIST</button>
                         </div>
-                        <button onClick={onClose} className="w-10 h-10 bg-rose-900/50 hover:bg-rose-600 text-rose-300 hover:text-white rounded-lg transition-colors flex items-center justify-center border border-rose-500/30">
+                        <button onClick={onClose} aria-label="Close missing dimensions" className="w-10 h-10 bg-rose-900/50 hover:bg-rose-600 text-rose-300 hover:text-white rounded-lg transition-colors flex items-center justify-center border border-rose-500/30">
                             ✕
                         </button>
                     </div>
@@ -199,8 +210,8 @@ export const MissingDimensionsModal = ({ onClose }) => {
                                 sortBy={sortBy}
                                 sortOrder={sortOrder}
                                 onSort={handleSort}
-                                selectionMode={true}
-                                renderItem={renderItem}
+                                selectedAssetIds={selectedIds}
+                                onAssetClick={(_event, asset) => toggleSelection(asset.id)}
                             />
                         ) : (
                             <MasonryVirtualizer 

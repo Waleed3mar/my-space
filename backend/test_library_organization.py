@@ -138,6 +138,33 @@ class LibraryOrganizationTests(unittest.TestCase):
             backend_app.get_media(group_by="album", limit=2)
         self.assertEqual(grouped_page.exception.status_code, 400)
 
+    def test_media_items_refresh_returns_only_requested_canonical_rows(self):
+        conn = self.connection_factory()
+        conn.execute("INSERT INTO albums (id, name, is_active) VALUES (7, 'Focused', 1)")
+        conn.execute("INSERT INTO tags (id, name, is_active) VALUES (8, 'Precise', 1)")
+        conn.execute("INSERT INTO characters (id, name) VALUES (9, 'Linked Character')")
+        for media_id in (1, 2, 3):
+            conn.execute(
+                "INSERT INTO media_assets (id, file_path, file_type, file_name, album_id) VALUES (?, ?, 'image', ?, ?)",
+                (media_id, f"missing-{media_id}.jpg", f"media-{media_id}.jpg", 7 if media_id == 2 else None),
+            )
+        conn.execute("INSERT INTO media_tags (media_id, tag_id) VALUES (2, 8)")
+        conn.execute("INSERT INTO character_media (character_id, media_asset_id) VALUES (9, 2)")
+        conn.commit()
+        conn.close()
+
+        result = backend_app.get_media_items("2,3,999,2")
+        self.assertEqual({item["id"] for item in result["items"]}, {2, 3})
+        self.assertEqual(result["missing"], [999])
+        focused = next(item for item in result["items"] if item["id"] == 2)
+        self.assertEqual(focused["album"], "Focused")
+        self.assertEqual(focused["tags"], ["Precise"])
+        self.assertEqual(focused["characters"], ["Linked Character"])
+
+        with self.assertRaises(HTTPException) as invalid_ids:
+            backend_app.get_media_items("2,nope")
+        self.assertEqual(invalid_ids.exception.status_code, 400)
+
     def test_partial_tag_update_preserves_advanced_metadata(self):
         conn = self.connection_factory()
         conn.execute("INSERT INTO tags (id, name) VALUES (10, 'Parent')")
@@ -179,6 +206,19 @@ class LibraryOrganizationTests(unittest.TestCase):
         with self.assertRaises(HTTPException) as ctx:
             backend_app.manage_update_tag(1, backend_app.TagUpdateRequest(parent_id=2))
         self.assertEqual(ctx.exception.status_code, 400)
+
+    def test_tag_and_studio_media_references_are_validated_without_relying_on_foreign_keys(self):
+        with self.assertRaises(HTTPException) as tag_ctx:
+            backend_app.manage_create_tag(
+                backend_app.TagCreateRequest(name="Bad Avatar", avatar_id=999)
+            )
+        self.assertEqual(tag_ctx.exception.status_code, 400)
+
+        with self.assertRaises(HTTPException) as studio_ctx:
+            backend_app.manage_create_studio(
+                backend_app.StudioCreateRequest(name="Bad Image", image_id=999)
+            )
+        self.assertEqual(studio_ctx.exception.status_code, 400)
 
     def test_related_media_excludes_legacy_hidden_tag(self):
         conn = self.connection_factory()
@@ -647,19 +687,25 @@ class LibraryOrganizationTests(unittest.TestCase):
 
     def test_bulk_delete_enqueues_one_deduplicated_task(self):
         original_queue = backend_app.global_tasks["queue"]
+        original_interactive = backend_app.global_tasks["interactive_queue"]
         backend_app.global_tasks["queue"] = []
+        backend_app.global_tasks["interactive_queue"] = []
         try:
             result = asyncio.run(
                 backend_app.enqueue_bulk_delete(backend_app.BulkDeleteRequest(ids=[1, 1, 2]))
             )
             self.assertEqual(result["count"], 2)
-            self.assertEqual(len(backend_app.global_tasks["queue"]), 1)
-            queued = backend_app.global_tasks["queue"][0]
+            # Bulk delete uses the interactive lane, never the heavy serial queue.
+            self.assertEqual(backend_app.global_tasks["queue"], [])
+            self.assertEqual(len(backend_app.global_tasks["interactive_queue"]), 1)
+            queued = backend_app.global_tasks["interactive_queue"][0]
             self.assertEqual(queued["name"], "Delete 2 media files")
             self.assertEqual(queued["args"], [[1, 2]])
             self.assertIs(queued["func"], backend_app.bulk_delete_media_task)
+            self.assertEqual(queued["meta"]["lane"], "interactive")
         finally:
             backend_app.global_tasks["queue"] = original_queue
+            backend_app.global_tasks["interactive_queue"] = original_interactive
 
     def test_bulk_delete_task_tracks_child_results_and_progress(self):
         events = []
@@ -667,7 +713,6 @@ class LibraryOrganizationTests(unittest.TestCase):
         async def log_callback(message, progress=None, status="running"):
             events.append((message, progress, status))
 
-        backend_app.global_tasks["kill_current"] = False
         side_effects = [
             {"status": "deleted", "id": 1},
             {"status": "missing", "id": 2},
@@ -683,6 +728,59 @@ class LibraryOrganizationTests(unittest.TestCase):
         self.assertEqual(result["failed"][1], {"id": 3, "error": "locked"})
         self.assertEqual(events[-1][1:], (100, "warning"))
         self.assertIn("1 of 3", events[-1][0])
+
+    def test_interactive_lane_runs_delete_without_touching_the_heavy_queue(self):
+        statuses = []
+
+        async def fake_ws_log(msg, progress=None, status="running", task=None):
+            statuses.append(status)
+
+        heavy_current = {"id": "heavy", "name": "Heavy scan", "meta": {}}
+        heavy_queue = [{"id": "q1", "name": "Warmup"}, {"id": "q2", "name": "Previews"}]
+        delete_task = {
+            "id": "del",
+            "name": "Delete 2 media files",
+            "func": backend_app.bulk_delete_media_task,
+            "args": [[1, 2]],
+            "meta": {"affects_media": True, "lane": "interactive"},
+        }
+        saved = {
+            key: backend_app.global_tasks[key]
+            for key in ("queue", "current_task", "active", "interactive_current")
+        }
+        backend_app.global_tasks.update({
+            "queue": list(heavy_queue),
+            "current_task": heavy_current,
+            "active": 1,
+            "interactive_current": delete_task,
+        })
+        try:
+            with patch.object(backend_app, "ws_log", side_effect=fake_ws_log), \
+                 patch.object(
+                     backend_app,
+                     "_delete_media_asset_sync",
+                     side_effect=[{"status": "deleted", "id": 1}, {"status": "deleted", "id": 2}],
+                 ) as delete_mock:
+                asyncio.run(backend_app.run_interactive_task(delete_task))
+
+            self.assertEqual(delete_mock.call_count, 2)
+            self.assertEqual(backend_app.global_tasks["queue"], heavy_queue)
+            self.assertIs(backend_app.global_tasks["current_task"], heavy_current)
+            self.assertEqual(backend_app.global_tasks["active"], 1)
+            self.assertIsNone(backend_app.global_tasks["interactive_current"])
+            self.assertIn("task_complete", statuses)
+            self.assertNotIn("idle", statuses)
+            self.assertNotIn("running", statuses)
+        finally:
+            backend_app.global_tasks.update(saved)
+
+    def test_bulk_delete_stops_before_first_delete_when_cancelled(self):
+        with patch.object(backend_app, "_delete_media_asset_sync") as delete_mock:
+            result = asyncio.run(
+                backend_app.bulk_delete_media_task([1, 2], cancel_requested=lambda: True)
+            )
+        delete_mock.assert_not_called()
+        self.assertEqual(result, {"deleted": [], "failed": []})
 
 
 if __name__ == "__main__":

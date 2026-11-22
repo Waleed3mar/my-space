@@ -94,7 +94,12 @@ function useHomeEntityCatalog(enabled = true) {
         if (!enabled) return undefined;
         let cancelled = false;
 
-        const refresh = async () => {
+        const refresh = async (event = null) => {
+            const catalogs = event?.detail?.catalogs;
+            if (
+                Array.isArray(event?.detail?.ids)
+                && !catalogs?.some(name => ['albums', 'tags', 'characters'].includes(name))
+            ) return;
             const requests = [
                 fetch(`${API_BASE}/api/manage/sources/albums`).then(response => response.ok ? response.json() : []),
                 fetch(`${API_BASE}/api/manage/sources/tags`).then(response => response.ok ? response.json() : []),

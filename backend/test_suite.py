@@ -84,9 +84,9 @@ class TestRuleEngine(unittest.TestCase):
         conn.row_factory = sqlite3.Row
         conn.execute("CREATE TABLE automation_rules (name TEXT, scope TEXT, conditions TEXT, actions TEXT, active BOOLEAN)")
         
-        # Rule: If filename contains 'test', Rename to 'Renamed_{original_name}'
+        # Rule: If filename contains 'test', add a valid Global/media tag.
         conditions = [{"field": "filename", "operator": "contains", "value": "test"}]
-        actions = [{"category": "EDIT", "target": "title", "operation": "Set", "parameter": "Renamed File"}]
+        actions = [{"category": "ORGANIZE", "target": "tag", "operation": "Add", "parameter": "Matched"}]
         
         conn.execute("INSERT INTO automation_rules (name, scope, conditions, actions, active) VALUES (?, ?, ?, ?, ?)",
                      ("Test Rule 1", "Global", json.dumps(conditions), json.dumps(actions), 1))
@@ -99,14 +99,15 @@ class TestRuleEngine(unittest.TestCase):
             "file_path": self.file1,
             "extension": ".png",
             "size_mb": 0.1,
-            "domain": "Local"
+            "domain": "Local",
+            "tags": [],
         }
         
         # Execute
         result = apply_rules(item, scope="Global")
         
         # Verify
-        self.assertEqual(result.get("title"), "Renamed File")
+        self.assertEqual(result.get("tags"), ["Matched"])
         print("\n✅ Condition Logic Passed")
 
     @patch('database.get_db_connection')

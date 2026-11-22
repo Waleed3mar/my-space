@@ -1,16 +1,26 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { API_BASE } from '../config';
+import { useDialogFocus } from '../hooks/useDialogFocus';
 
 const SearchIcon = () => <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" className="w-4 h-4"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>;
 
-export function ActionPromptModal({ isOpen, onClose, config }) {
+export function ActionPromptModal({ isOpen, onClose, config, focusEnabled = true }) {
     // config: { title, placeholder, entityType, options, initialSelected, allowNew, allowEmpty, multiSelect, onSubmit, onCreateNew }
     const [search, setSearch] = useState('');
     const [remoteOptions, setRemoteOptions] = useState([]); // Array of { id, name, ... } or just strings
     const [selected, setSelected] = useState(new Set()); // Set of names or IDs
     const [loading, setLoading] = useState(false);
     const inputRef = useRef(null);
+    const dialogRef = useRef(null);
+
+    useDialogFocus({
+        isOpen,
+        containerRef: dialogRef,
+        initialFocusRef: inputRef,
+        onClose,
+        enabled: focusEnabled,
+    });
 
     /* eslint-disable react-hooks/set-state-in-effect -- opening a prompt intentionally resets modal-local state from the new config */
     useEffect(() => {
@@ -43,10 +53,6 @@ export function ActionPromptModal({ isOpen, onClose, config }) {
         }
     }, [isOpen, config]);
     /* eslint-enable react-hooks/set-state-in-effect */
-
-    useEffect(() => {
-        if (isOpen && inputRef.current) setTimeout(() => inputRef.current.focus(), 100);
-    }, [isOpen]);
 
     useEffect(() => {
         if (!isOpen || config?.entityType !== 'tag') return undefined;
@@ -104,17 +110,22 @@ export function ActionPromptModal({ isOpen, onClose, config }) {
                 onMouseDown={(event) => event.target === event.currentTarget && onClose?.()}
             >
                 <motion.div 
+                    ref={dialogRef}
                     initial={{ opacity: 0, scale: 0.95, y: 10 }}
                     animate={{ opacity: 1, scale: 1, y: 0 }}
                     exit={{ opacity: 0, scale: 0.95, y: 10 }}
                     className="bg-slate-900 border border-slate-700 shadow-2xl rounded-2xl w-full max-w-md p-6 relative overflow-hidden"
+                    role="dialog"
+                    aria-modal="true"
+                    aria-labelledby="action-prompt-title"
+                    tabIndex={-1}
                 >
-                    <button onClick={onClose} className="absolute top-4 right-4 text-slate-400 hover:text-white transition-colors bg-slate-800 p-1 rounded-md z-20">
+                    <button onClick={onClose} aria-label="Close prompt" className="absolute top-4 right-4 text-slate-400 hover:text-white transition-colors bg-slate-800 p-1 rounded-md z-20">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="w-5 h-5"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
                     </button>
                     
                     <div className="flex items-center justify-between mb-4 pr-10">
-                        <h2 className="text-xl font-black text-white uppercase tracking-widest">{config.title}</h2>
+                        <h2 id="action-prompt-title" className="text-xl font-black text-white uppercase tracking-widest">{config.title}</h2>
                         {config.allowNew && (
                             <button 
                                 onClick={() => config.onCreateNew?.()} 

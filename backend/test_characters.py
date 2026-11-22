@@ -1,13 +1,16 @@
+import os
 import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from fastapi import HTTPException
 from PIL import Image
 from pydantic import ValidationError
 
 import app as backend_app
+import scanner
 
 
 class CharacterTests(unittest.TestCase):
@@ -66,7 +69,7 @@ class CharacterTests(unittest.TestCase):
             CREATE TABLE character_media (
                 character_id INTEGER NOT NULL,
                 media_asset_id INTEGER NOT NULL,
-                linked_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                linked_at TEXT,
                 PRIMARY KEY (character_id, media_asset_id),
                 FOREIGN KEY(character_id) REFERENCES characters(id),
                 FOREIGN KEY(media_asset_id) REFERENCES media_assets(id)
@@ -147,7 +150,9 @@ class CharacterTests(unittest.TestCase):
                 external_id TEXT,
                 source_url TEXT,
                 metadata_json TEXT NOT NULL DEFAULT '{}',
-                last_synced_at TEXT DEFAULT CURRENT_TIMESTAMP
+                last_synced_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(character_id, provider_id),
+                UNIQUE(provider_id, external_id)
             );
 
             CREATE TABLE tags (
@@ -271,6 +276,48 @@ class CharacterTests(unittest.TestCase):
         self.assertEqual(link_count, 1)
         self.assertEqual(legacy_tag_count, 0)
 
+    def test_character_media_writers_set_linked_at_on_legacy_schema_without_default(self):
+        char_id = self.create_character("Legacy Link Timestamp")
+        self.add_media(11)
+
+        backend_app.add_character_media(char_id, backend_app.AddMediaRequest(media_ids=[11]))
+
+        conn = self.connection_factory()
+        linked_at = conn.execute(
+            "SELECT linked_at FROM character_media WHERE character_id = ? AND media_asset_id = ?",
+            (char_id, 11),
+        ).fetchone()["linked_at"]
+        conn.close()
+        self.assertIsNotNone(linked_at)
+
+    def test_metadata_import_rolls_back_character_update_when_identity_conflicts(self):
+        first_id = self.create_character("Identity Owner")
+        second_id = self.create_character("Original Name")
+        conn = self.connection_factory()
+        conn.execute(
+            "INSERT INTO character_external_identities "
+            "(character_id, provider_id, external_id) VALUES (?, 'provider.test', 'shared-id')",
+            (first_id,),
+        )
+        conn.commit()
+        conn.close()
+
+        request = backend_app.PerformerMetadataImportRequest(
+            provider_id="provider.test",
+            character_id=second_id,
+            candidate={"name": "Should Roll Back", "external_id": "shared-id"},
+            fields=["name"],
+        )
+        with patch.object(backend_app, "_metadata_scraper", return_value=object()):
+            with self.assertRaises(HTTPException) as ctx:
+                backend_app.import_performer_metadata(request)
+        self.assertEqual(ctx.exception.status_code, 409)
+
+        conn = self.connection_factory()
+        persisted = conn.execute("SELECT name FROM characters WHERE id = ?", (second_id,)).fetchone()
+        conn.close()
+        self.assertEqual(persisted["name"], "Original Name")
+
     def test_remove_media_and_delete_character_report_missing_links_and_cleanup(self):
         char_id = self.create_character("Cleanup")
         self.add_media(20)
@@ -307,6 +354,38 @@ class CharacterTests(unittest.TestCase):
         with self.assertRaises(HTTPException) as ctx:
             backend_app.get_character_media(999)
         self.assertEqual(ctx.exception.status_code, 404)
+
+    def test_get_character_media_includes_derivative_versions(self):
+        root = Path(self.tempdir.name)
+        thumbs = root / "thumbs"
+        previews = root / "previews"
+        thumbs.mkdir()
+        previews.mkdir()
+        char_id = self.create_character("Versions")
+        self.add_media(40)
+        self.add_media(41)
+        conn = self.connection_factory()
+        conn.execute("UPDATE media_assets SET file_path = ? WHERE id = 41", (str(root / "missing-source.jpg"),))
+        conn.commit()
+        conn.close()
+        thumb = thumbs / "40.webp"
+        thumb.write_bytes(b"thumb")
+        source_mtime = (root / "40.jpg").stat().st_mtime_ns
+        os.utime(thumb, ns=(source_mtime + 1_000_000_000, source_mtime + 1_000_000_000))
+        backend_app.add_character_media(char_id, backend_app.AddMediaRequest(media_ids=[40, 41]))
+
+        with patch.object(scanner, "THUMBNAILS_DIR", str(thumbs)), patch.object(scanner, "PREVIEWS_DIR", str(previews)):
+            linked = backend_app.get_character_media(char_id)
+
+        by_id = {item["id"]: item for item in linked}
+        self.assertEqual(set(by_id), {40, 41})
+        for item in linked:
+            for key in ("tag_list", "character_list", "album_name", "linked_at", "file_name", "file_path"):
+                self.assertIn(key, item)
+        self.assertIsNotNone(by_id[40]["thumbnail_version"])
+        self.assertTrue(by_id[40]["source_available"])
+        self.assertIsNone(by_id[41]["thumbnail_version"])
+        self.assertFalse(by_id[41]["source_available"])
 
     def test_related_media_scores_relationships_and_returns_viewer_context(self):
         char_id = self.create_character("Related")

@@ -1,9 +1,10 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import MediaGrid from './MediaGrid.jsx';
 import { API_BASE } from '../config';
 import { AddMediaIcon, CloseIcon } from './icons/ToolbarIcons.jsx';
 import { notifyActivity } from '../lib/activityCenter';
+import { useDialogFocus } from '../hooks/useDialogFocus';
 
 export default function CharacterMediaPicker({
     isOpen,
@@ -13,6 +14,7 @@ export default function CharacterMediaPicker({
     onClose,
     onLinked,
 }) {
+    const dialogRef = useRef(null);
     const [selectedIds, setSelectedIds] = useState([]);
     const [submitting, setSubmitting] = useState(false);
 
@@ -22,6 +24,16 @@ export default function CharacterMediaPicker({
     useEffect(() => {
         if (isOpen) setSelectedIds([]);
     }, [isOpen, character?.id]);
+
+    const requestClose = () => {
+        if (!submitting) onClose?.();
+    };
+
+    useDialogFocus({
+        isOpen: isOpen && Boolean(character),
+        containerRef: dialogRef,
+        onClose: requestClose,
+    });
 
     const handleAdd = async () => {
         const mediaIds = selectedIds.filter(id => !linkedIds.has(id));
@@ -41,7 +53,7 @@ export default function CharacterMediaPicker({
                 title: 'Media linked',
                 message: `${data.added ?? mediaIds.length} item${mediaIds.length === 1 ? '' : 's'} added to ${character.name}.`,
             });
-            onLinked?.(data);
+            onLinked?.({ ...data, media_ids: mediaIds });
             onClose?.();
         } catch (error) {
             notifyActivity({
@@ -61,21 +73,26 @@ export default function CharacterMediaPicker({
         <AnimatePresence>
             <div
                 className="fixed inset-0 z-[220] flex items-center justify-center p-4 bg-black/80 backdrop-blur-md"
-                onMouseDown={(event) => event.target === event.currentTarget && !submitting && onClose?.()}
+                onMouseDown={(event) => event.target === event.currentTarget && requestClose()}
             >
                 <motion.div
+                    ref={dialogRef}
                     initial={{ opacity: 0, scale: 0.985, y: 8 }}
                     animate={{ opacity: 1, scale: 1, y: 0 }}
                     exit={{ opacity: 0, scale: 0.985, y: 8 }}
                     className="character-media-picker"
+                    role="dialog"
+                    aria-modal="true"
+                    aria-labelledby="character-media-picker-title"
+                    tabIndex={-1}
                 >
                     <header className="character-media-picker__header">
                         <div className="min-w-0">
                             <div className="character-media-picker__eyebrow">ADD MEDIA</div>
-                            <h2>Choose media for {character.name}</h2>
+                            <h2 id="character-media-picker-title">Choose media for {character.name}</h2>
                             <p>Use the Gallery filters, views, search and display controls. Existing links are safe to select; only new links are added.</p>
                         </div>
-                        <button type="button" className="character-surface-icon-button" onClick={onClose} title="Close media picker" aria-label="Close media picker">
+                        <button type="button" className="character-surface-icon-button" onClick={requestClose} disabled={submitting} title="Close media picker" aria-label="Close media picker">
                             <CloseIcon />
                         </button>
                     </header>
@@ -97,7 +114,7 @@ export default function CharacterMediaPicker({
                             {selectedIds.length !== newSelectionCount && <span> · {newSelectionCount} new</span>}
                         </div>
                         <div className="flex items-center gap-2">
-                            <button type="button" className="character-media-picker__cancel" onClick={onClose}>Cancel</button>
+                            <button type="button" className="character-media-picker__cancel" onClick={requestClose} disabled={submitting}>Cancel</button>
                             <button
                                 type="button"
                                 className="character-media-picker__confirm"

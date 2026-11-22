@@ -7,6 +7,7 @@ import datetime
 import json
 import re
 import tempfile
+import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from database import (
@@ -15,6 +16,7 @@ from database import (
     ensure_media_source_membership_table,
     get_db_connection,
     mark_media_source_managed,
+    remove_media_asset_sidecars,
 )
 from image_delivery import build_composed_png
 
@@ -310,7 +312,17 @@ def _path_is_within(path: str, root: str) -> bool:
         return False
 
 
-async def run_clean_ghosts(log_callback=None):
+def _task_cancel_requested(cancel_requested=None) -> bool:
+    """Read a caller-supplied cooperative cancellation predicate.
+
+    Scanner used to import ``app`` dynamically at every checkpoint, creating a
+    hidden module cycle and treating any import/runtime failure as "not
+    cancelled". Task orchestration now injects the predicate explicitly.
+    """
+    return bool(cancel_requested()) if callable(cancel_requested) else False
+
+
+async def run_clean_ghosts(log_callback=None, cancel_requested=None):
     """Remove catalog/cache entries that are no longer managed by a source.
 
     Only records previously observed by the folder-source scanner are eligible.
@@ -327,6 +339,8 @@ async def run_clean_ghosts(log_callback=None):
 
     conn = get_db_connection()
     cursor = conn.cursor()
+    cleanup_assets = []
+    marker_sidecars = []
     try:
         ensure_media_source_membership_table(conn)
         roots = [
@@ -349,6 +363,11 @@ async def run_clean_ghosts(log_callback=None):
         total = len(assets)
 
         for index, asset in enumerate(assets):
+            if _task_cancel_requested(cancel_requested):
+                if log_callback:
+                    await log_callback("Ghost cleanup cancelled before changes were committed.", None, "warning")
+                conn.rollback()
+                return {"removed": 0, "unmanaged": 0, "missing": 0, "cancelled": True}
             file_path = asset["file_path"]
             managed_roots = [root for root in roots if _path_is_within(file_path, root)]
             should_remove = False
@@ -363,8 +382,7 @@ async def run_clean_ghosts(log_callback=None):
                     should_remove = True
 
             if should_remove:
-                remove_media_cache(asset["id"], file_path)
-                delete_media_asset_record(conn, asset["id"])
+                cleanup_assets.append((asset["id"], file_path))
 
             if log_callback and index % 200 == 0:
                 await log_callback(
@@ -372,7 +390,19 @@ async def run_clean_ghosts(log_callback=None):
                     int(95 * index / max(1, total)),
                 )
 
+        # Keep the SQLite write transaction short. Filesystem probing above can
+        # take a long time on network/removable roots and must not hold the single
+        # SQLite writer lock while it runs.
+        for asset_id, _file_path in cleanup_assets:
+            marker_sidecars.extend(delete_media_asset_record(conn, asset_id))
         conn.commit()
+
+        for asset_id, file_path in cleanup_assets:
+            try:
+                remove_media_cache(asset_id, file_path)
+            except OSError:
+                pass
+        remove_media_asset_sidecars(marker_sidecars)
         removed_total = removed_unmanaged + removed_missing
         if log_callback:
             await log_callback(
@@ -547,13 +577,16 @@ def generate_video_preview(file_path: str, output_path: str,
 
 # ─── Batch helper ─────────────────────────────────────────────────────────────
 async def _batch(items, batch_size: int, process_fn,
-                 log_callback=None, progress_base=0, progress_range=95):
+                 log_callback=None, progress_base=0, progress_range=95,
+                 cancel_requested=None):
     total = len(items)
     sem = asyncio.Semaphore(batch_size)
 
     async def _run(item):
         async with sem:
-            loop = asyncio.get_event_loop()
+            if _task_cancel_requested(cancel_requested):
+                return False
+            loop = asyncio.get_running_loop()
             return await loop.run_in_executor(None, process_fn, item)
 
     tasks  = [_run(item) for item in items]
@@ -569,7 +602,12 @@ async def _batch(items, batch_size: int, process_fn,
 
 
 # ─── Heavy Task: Video Previews ───────────────────────────────────────────────
-async def run_generate_video_previews(log_callback=None, num_clips=5, clip_duration=2.0):
+async def run_generate_video_previews(
+    log_callback=None,
+    num_clips=5,
+    clip_duration=2.0,
+    cancel_requested=None,
+):
     conn = get_db_connection()
     cursor = conn.cursor()
     cursor.execute("SELECT id, file_path FROM media_assets WHERE file_type = 'video'")
@@ -582,6 +620,10 @@ async def run_generate_video_previews(log_callback=None, num_clips=5, clip_durat
 
     pending = []
     for row in videos:
+        if _task_cancel_requested(cancel_requested):
+            if log_callback:
+                await log_callback("Video preview generation cancelled.", None, "warning")
+            return
         out = preview_cache_path(row['id'], row['file_path'])
         if os.path.exists(row['file_path']) and not preview_cache_is_current(
             row['id'], row['file_path'], num_clips, clip_duration
@@ -618,8 +660,15 @@ async def run_generate_video_previews(log_callback=None, num_clips=5, clip_durat
             except OSError:
                 pass
 
-    results = await _batch(pending, batch_size=3, process_fn=_do_one,
-                           log_callback=log_callback, progress_base=5, progress_range=93)
+    results = await _batch(
+        pending,
+        batch_size=3,
+        process_fn=_do_one,
+        log_callback=log_callback,
+        progress_base=5,
+        progress_range=93,
+        cancel_requested=cancel_requested,
+    )
     succeeded = sum(bool(result) for result in results)
     failed = len(results) - succeeded
 
@@ -632,7 +681,7 @@ async def run_generate_video_previews(log_callback=None, num_clips=5, clip_durat
 
 
 # ─── Heavy Task: Media Thumbnails ─────────────────────────────────────────────
-async def run_generate_image_thumbnails(log_callback=None):
+async def run_generate_image_thumbnails(log_callback=None, cancel_requested=None):
     """Generate cached WebP thumbnails for both images and videos."""
     try:
         from PIL import Image as _PilImage  # noqa: F401
@@ -654,6 +703,10 @@ async def run_generate_image_thumbnails(log_callback=None):
     pending = []
     eligible = 0
     for row in media:
+        if _task_cancel_requested(cancel_requested):
+            if log_callback:
+                await log_callback("Thumbnail generation cancelled.", None, "warning")
+            return
         if row['file_type'] == 'image' and os.path.splitext(row['file_path'])[1].lower() == '.svg':
             continue
         if not os.path.exists(row['file_path']):
@@ -693,8 +746,15 @@ async def run_generate_image_thumbnails(log_callback=None):
             except OSError:
                 pass
 
-    results = await _batch(pending, batch_size=3, process_fn=_do_one,
-                           log_callback=log_callback, progress_base=5, progress_range=93)
+    results = await _batch(
+        pending,
+        batch_size=3,
+        process_fn=_do_one,
+        log_callback=log_callback,
+        progress_base=5,
+        progress_range=93,
+        cancel_requested=cancel_requested,
+    )
     succeeded = sum(bool(result) for result in results)
     failed = len(results) - succeeded
 
@@ -707,14 +767,19 @@ async def run_generate_image_thumbnails(log_callback=None):
 
 
 # ─── Lightweight Source Scans ─────────────────────────────────────────────────
-async def _run_source_scan(source_id=None, log_callback=None):
+# Existing-file catalog updates are batched, but never held longer than this, so
+# the SQLite write lock is not kept across slow filesystem walks.
+_SCAN_COMMIT_INTERVAL_S = 1.0
+
+
+def _run_source_scan_sync(source_id, log, cancel_requested):
     """
     LIGHTWEIGHT: only indexes new files and removes ghost DB entries.
     No thumbnail or preview generation here — those are separate heavy tasks.
     When source_id is provided, only that configured source is scanned.
     """
-    if log_callback:
-        await log_callback(
+    if log:
+        log(
             "Starting Global Scan..." if source_id is None else "Starting Source Scan...",
             0,
         )
@@ -722,6 +787,9 @@ async def _run_source_scan(source_id=None, log_callback=None):
     conn = get_db_connection()
     cursor = conn.cursor()
     ensure_media_source_membership_table(conn)
+    # CREATE TABLE IF NOT EXISTS may acquire a schema/write lock. Release it
+    # before any slow filesystem probing starts.
+    conn.commit()
     if source_id is None:
         cursor.execute(
             """
@@ -742,70 +810,115 @@ async def _run_source_scan(source_id=None, log_callback=None):
     locations = cursor.fetchall()
 
     if not locations:
-        if log_callback:
+        if log:
             message = (
                 "No active scan locations. Configure them in Settings > Sources."
                 if source_id is None
                 else "This media source is missing or disabled."
             )
-            await log_callback(message, 100, "idle")
+            log(message, 100, "idle")
         conn.close()
         return 0
 
     # Sync: remove ghost assets only from scan roots that are reachable now.
     # This prevents a disconnected external/network location from looking like
     # thousands of deleted files and wiping their catalog relationships.
-    if log_callback:
-        await log_callback("Verifying file system integrity...", 5)
+    if log:
+        log("Verifying file system integrity...", 5)
     reachable_roots = [
         loc["path"] for loc in locations
         if loc["path"] and os.path.exists(loc["path"])
     ]
     cursor.execute("SELECT id, file_path FROM media_assets")
     existing = cursor.fetchall()
-    deleted = 0
+    ghost_assets = []
     for idx, asset in enumerate(existing):
+        if _task_cancel_requested(cancel_requested):
+            if log:
+                log("Source scan cancelled before catalog changes were committed.", None, "warning")
+            conn.close()
+            return 0
         managed_by_reachable_root = any(
             _path_is_within(asset['file_path'], root) for root in reachable_roots
         )
         if managed_by_reachable_root and not os.path.exists(asset['file_path']):
-            remove_media_cache(asset['id'], asset['file_path'])
-            delete_media_asset_record(conn, asset['id'])
-            deleted += 1
-        if log_callback and idx % 200 == 0:
-            await log_callback(f"Integrity check... ({idx}/{len(existing)})",
+            ghost_assets.append((asset['id'], asset['file_path']))
+        if log and idx % 200 == 0:
+            log(f"Integrity check... ({idx}/{len(existing)})",
                                5 + int(10 * idx / max(1, len(existing))))
 
+    marker_sidecars = []
+    try:
+        for asset_id, _file_path in ghost_assets:
+            marker_sidecars.extend(delete_media_asset_record(conn, asset_id))
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        conn.close()
+        raise
+
+    for asset_id, file_path in ghost_assets:
+        try:
+            remove_media_cache(asset_id, file_path)
+        except OSError:
+            pass
+    remove_media_asset_sidecars(marker_sidecars)
+    deleted = len(ghost_assets)
+
     if deleted:
-        if log_callback:
-            await log_callback(f"Removed {deleted} ghost records.", 15)
+        if log:
+            log(f"Removed {deleted} ghost records.", 15)
 
     # Scan directories
     count = 0
+    pending_existing = 0  # existing-file updates not yet committed (batched)
+    last_commit = time.monotonic()
     from rule_engine import apply_rules
     total_locs = len(locations)
 
     for loc_idx, loc in enumerate(locations):
+        if _task_cancel_requested(cancel_requested):
+            if log:
+                log("Source scan cancelled.", None, "warning")
+            conn.commit()
+            conn.close()
+            return count
         root_path  = loc["path"]
         scan_imgs  = bool(loc["images_enabled"])
         scan_vids  = bool(loc["videos_enabled"])
         include_subfolders = bool(loc["include_subfolders"])
 
         if not root_path or not os.path.exists(root_path):
-            if log_callback:
-                await log_callback(f"⚠ Unreachable: {root_path}", None)
+            if log:
+                log(f"⚠ Unreachable: {root_path}", None)
             continue
 
-        if log_callback:
-            await log_callback(
+        if log:
+            log(
                 f"Scanning: {root_path}...",
                 15 + int(80 * loc_idx / max(1, total_locs))
             )
 
         for root, dirs, files in os.walk(root_path):
+            if pending_existing and time.monotonic() - last_commit >= _SCAN_COMMIT_INTERVAL_S:
+                conn.commit()
+                pending_existing = 0
+                last_commit = time.monotonic()
+            if _task_cancel_requested(cancel_requested):
+                if log:
+                    log("Source scan cancelled.", None, "warning")
+                conn.commit()
+                conn.close()
+                return count
             if not include_subfolders:
                 dirs[:] = []
             for file in files:
+                if _task_cancel_requested(cancel_requested):
+                    if log:
+                        log("Source scan cancelled.", None, "warning")
+                    conn.commit()
+                    conn.close()
+                    return count
                 file_path = os.path.join(root, file)
                 _, ext = os.path.splitext(file)
                 ext = ext.lower()
@@ -817,46 +930,55 @@ async def _run_source_scan(source_id=None, log_callback=None):
                     file_type = 'video'
 
                 if file_type:
+                    original_path = file_path
+                    final_path = file_path
                     try:
                         cursor.execute("SELECT id FROM media_assets WHERE file_path = ?", (file_path,))
                         existing_asset = cursor.fetchone()
                         if existing_asset:
                             item_id = existing_asset["id"]
+                            mark_media_source_managed(conn, item_id)
+                            pending_existing += 1
+                            if (
+                                pending_existing >= 500
+                                or time.monotonic() - last_commit >= _SCAN_COMMIT_INTERVAL_S
+                            ):
+                                conn.commit()
+                                pending_existing = 0
+                                last_commit = time.monotonic()
                         else:
+                            # Persist batched updates for existing files before this
+                            # asset's own transaction (its error path rolls back).
+                            if pending_existing:
+                                conn.commit()
+                                pending_existing = 0
+                                last_commit = time.monotonic()
+                            # Metadata extraction and automation may touch slow
+                            # filesystems or open their own DB connections. Do all
+                            # of that before starting this asset's write transaction.
                             file_size, date_mod, resolution, duration = _get_file_metadata(file_path, file_type)
                             width, height = _parse_resolution(resolution)
+
+                            rule_result = apply_rules({
+                                "filename": file, "file_path": file_path,
+                                "extension": ext,
+                                "size_mb": round(file_size / (1024 * 1024), 2),
+                                "domain": "LocalLibrary",
+                                "tags": [],
+                            }, scope="Global")
+
+                            final_path = rule_result.get("file_path") or file_path
+                            final_name = rule_result.get("filename") or os.path.basename(final_path)
 
                             cursor.execute(
                                 """INSERT INTO media_assets
                                    (file_path, file_type, file_name, size, date_modified,
                                     resolution, width, height, duration)
                                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                                (file_path, file_type, file, file_size, date_mod,
+                                (final_path, file_type, final_name, file_size, date_mod,
                                  resolution, width, height, duration)
                             )
                             item_id = cursor.lastrowid
-                            count += 1
-                            if log_callback and count % 50 == 0:
-                                await log_callback(f"Indexed {count} new assets...", None)
-
-                            rule_result = apply_rules({
-                                "filename": file, "file_path": file_path,
-                                "extension": ext,
-                                "size_mb": round(file_size / (1024 * 1024), 2),
-                                "domain": "LocalLibrary", "id": item_id,
-                                "tags": [],
-                            }, scope="Global")
-
-                            # ORGANIZE rules may rename/move the file. Persist the
-                            # returned path immediately so the newly-created DB row
-                            # never points at a location that no longer exists.
-                            final_path = rule_result.get("file_path") or file_path
-                            final_name = rule_result.get("filename") or os.path.basename(final_path)
-                            if final_path != file_path or final_name != file:
-                                cursor.execute(
-                                    "UPDATE media_assets SET file_path = ?, file_name = ? WHERE id = ?",
-                                    (final_path, final_name, item_id)
-                                )
 
                             # Tag actions are part of the same automatic-import rule
                             # pass. Persist them through the taxonomy link tables so
@@ -894,19 +1016,40 @@ async def _run_source_scan(source_id=None, log_callback=None):
                                     (item_id, tag_id),
                                 )
 
-                        # Preserve provenance for both newly indexed and already
-                        # known files. Clean Ghosts only operates on this set, so
-                        # imports/tools outside Sources Manager are never swept.
-                        mark_media_source_managed(conn, item_id)
+                            # Preserve provenance for newly indexed files in the
+                            # same short transaction as their metadata/tags.
+                            mark_media_source_managed(conn, item_id)
+                            conn.commit()
+                            count += 1
+                            if log and count % 50 == 0:
+                                log(f"Indexed {count} new assets...", None)
                     except Exception as e:
-                        if log_callback:
-                            await log_callback(f"Error on {file}: {e}", None)
+                        conn.rollback()
+                        # If a Move/Rename automation succeeded but the catalog
+                        # write failed, restore the original file so the scan does
+                        # not silently mutate disk without recording the result.
+                        if (
+                            final_path != original_path
+                            and os.path.exists(final_path)
+                            and not os.path.exists(original_path)
+                        ):
+                            try:
+                                os.makedirs(os.path.dirname(original_path), exist_ok=True)
+                                shutil.move(final_path, original_path)
+                            except OSError as restore_error:
+                                if log:
+                                    log(
+                                        f"Error restoring {file} after catalog failure: {restore_error}",
+                                        None,
+                                    )
+                        if log:
+                            log(f"Error on {file}: {e}", None)
 
     conn.commit()
     conn.close()
 
-    if log_callback:
-        await log_callback(
+    if log:
+        log(
             f"Scan complete! {count} new assets indexed, {deleted} ghosts removed. "
             f"Tip: Run thumbnail/preview generation from Settings > Heavy Tasks.",
             100, "idle"
@@ -914,18 +1057,40 @@ async def _run_source_scan(source_id=None, log_callback=None):
     return count
 
 
-async def run_global_scan(log_callback=None):
+async def _run_source_scan(source_id=None, log_callback=None, cancel_requested=None):
+    """Run the blocking scan in a worker thread so the event loop stays responsive."""
+    loop = asyncio.get_running_loop()
+
+    def log(message, progress=None, status="running"):
+        if log_callback is None:
+            return
+        future = asyncio.run_coroutine_threadsafe(log_callback(message, progress, status), loop)
+        # Do not block the worker on UI delivery; just consume any exception.
+        future.add_done_callback(lambda f: f.exception())
+
+    return await asyncio.to_thread(_run_source_scan_sync, source_id, log, cancel_requested)
+
+
+async def run_global_scan(log_callback=None, cancel_requested=None):
     """Scan every active source, honoring each source's recursion setting."""
-    return await _run_source_scan(source_id=None, log_callback=log_callback)
+    return await _run_source_scan(
+        source_id=None,
+        log_callback=log_callback,
+        cancel_requested=cancel_requested,
+    )
 
 
-async def run_source_scan(source_id, log_callback=None):
+async def run_source_scan(source_id, log_callback=None, cancel_requested=None):
     """Scan exactly one active source, honoring that source's recursion setting."""
-    return await _run_source_scan(source_id=source_id, log_callback=log_callback)
+    return await _run_source_scan(
+        source_id=source_id,
+        log_callback=log_callback,
+        cancel_requested=cancel_requested,
+    )
 
 
 # ─── Metadata Backfill (fills missing columns for already-indexed files) ──────
-async def run_metadata_backfill(log_callback=None):
+async def run_metadata_backfill(log_callback=None, cancel_requested=None):
     """
     Lightweight pass: fills in missing dimensions (width/height), sizes, 
     file names, and durations for existing records.
@@ -960,38 +1125,46 @@ async def run_metadata_backfill(log_callback=None):
 
     updated = 0
     for idx, row in enumerate(rows):
+        if _task_cancel_requested(cancel_requested):
+            if log_callback:
+                await log_callback("Metadata repair cancelled.", None, "warning")
+            conn.close()
+            return
         fpath = row['file_path']
         if not os.path.exists(fpath):
             continue
 
-        # Extract actual stats from disk
-        file_size, date_mod, resolution, duration = _get_file_metadata(fpath, row['file_type'])
-        
-        # Parse width/height from resolution string "WxH"
-        w, h = _parse_resolution(resolution)
+        try:
+            # Metadata extraction can invoke ffprobe and touch slow filesystems.
+            # Do it before the UPDATE so no SQLite writer lock is held while the
+            # expensive work runs.
+            file_size, date_mod, resolution, duration = _get_file_metadata(fpath, row['file_type'])
+            w, h = _parse_resolution(resolution)
+            actual_name = os.path.basename(fpath)
 
-        # Check if file_name needs sync
-        actual_name = os.path.basename(fpath)
-        
-        cursor.execute(
-            """UPDATE media_assets
-               SET size          = COALESCE(NULLIF(size, 0), ?),
-                   date_modified = COALESCE(date_modified, ?),
-                   resolution    = COALESCE(resolution, ?),
-                   width         = COALESCE(NULLIF(width, 0), ?),
-                   height        = COALESCE(NULLIF(height, 0), ?),
-                   duration      = COALESCE(NULLIF(duration, 0), ?),
-                   file_name     = COALESCE(NULLIF(file_name, ''), ?)
-               WHERE id = ?""",
-            (file_size, date_mod, resolution, w, h, duration, actual_name, row['id'])
-        )
-        updated += 1
+            cursor.execute(
+                """UPDATE media_assets
+                   SET size          = COALESCE(NULLIF(size, 0), ?),
+                       date_modified = COALESCE(date_modified, ?),
+                       resolution    = COALESCE(resolution, ?),
+                       width         = COALESCE(NULLIF(width, 0), ?),
+                       height        = COALESCE(NULLIF(height, 0), ?),
+                       duration      = COALESCE(NULLIF(duration, 0), ?),
+                       file_name     = COALESCE(NULLIF(file_name, ''), ?)
+                   WHERE id = ?""",
+                (file_size, date_mod, resolution, w, h, duration, actual_name, row['id'])
+            )
+            conn.commit()
+            updated += 1
+        except Exception as error:
+            conn.rollback()
+            if log_callback:
+                await log_callback(f"Metadata repair failed for {os.path.basename(fpath)}: {error}", None)
 
         if log_callback and idx % 50 == 0:
             pct = 5 + int(93 * idx / max(1, total))
             await log_callback(f"Repair progress: {idx}/{total}...", pct)
 
-    conn.commit()
     conn.close()
 
     if log_callback:

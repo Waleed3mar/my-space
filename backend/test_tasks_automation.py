@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 import sqlite3
 import tempfile
@@ -52,6 +53,14 @@ class TasksAutomationTests(unittest.TestCase):
                 id INTEGER PRIMARY KEY,
                 mod_name TEXT NOT NULL,
                 install_path TEXT
+            );
+            CREATE TABLE automation_rules (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                scope TEXT NOT NULL,
+                conditions TEXT,
+                actions TEXT,
+                active INTEGER DEFAULT 1
             );
             """
         )
@@ -130,14 +139,15 @@ class TasksAutomationTests(unittest.TestCase):
     def test_retroactive_media_rules_persist_file_path_and_tags(self):
         moved_path = Path(self.tempdir.name) / "renamed.jpg"
 
-        def fake_apply_rules(item, scope="Global"):
+        def fake_apply_rules(item, scope="Global", rules=None):
             os.rename(item["file_path"], moved_path)
             item["file_path"] = str(moved_path)
             item["filename"] = moved_path.name
             item["tags"] = ["New"]
             return item
 
-        with patch.object(backend_app, "apply_rules", side_effect=fake_apply_rules):
+        with patch.object(backend_app, "load_active_rules", return_value=[]), \
+             patch.object(backend_app, "apply_rules", side_effect=fake_apply_rules):
             result = asyncio.run(backend_app.run_rules_retroactive_task("Global"))
 
         self.assertEqual(result, {"processed": 1, "failed": 0})
@@ -151,13 +161,41 @@ class TasksAutomationTests(unittest.TestCase):
         self.assertEqual(media["file_name"], "renamed.jpg")
         self.assertEqual(tags, ["New"])
 
+    def test_retroactive_media_rule_restores_file_when_atomic_catalog_update_fails(self):
+        moved_path = Path(self.tempdir.name) / "failed-rename.jpg"
+
+        def fake_apply_rules(item, scope="Global", rules=None):
+            os.rename(item["file_path"], moved_path)
+            item["file_path"] = str(moved_path)
+            item["filename"] = moved_path.name
+            item["tags"] = ["New"]
+            return item
+
+        with patch.object(backend_app, "load_active_rules", return_value=[]), \
+             patch.object(backend_app, "apply_rules", side_effect=fake_apply_rules), \
+             patch.object(backend_app, "replace_media_taxonomy_tags", side_effect=sqlite3.OperationalError("write failed")):
+            result = asyncio.run(backend_app.run_rules_retroactive_task("Global"))
+
+        self.assertEqual(result, {"processed": 0, "failed": 1})
+        self.assertTrue(self.media_path.exists())
+        self.assertFalse(moved_path.exists())
+        conn = self.connection_factory()
+        media = conn.execute("SELECT file_path, file_name FROM media_assets WHERE id = 1").fetchone()
+        tags = [row[0] for row in conn.execute(
+            "SELECT t.name FROM tags t JOIN media_tags mt ON mt.tag_id = t.id WHERE mt.media_id = 1"
+        ).fetchall()]
+        conn.close()
+        self.assertEqual(media["file_path"], str(self.media_path))
+        self.assertEqual(media["file_name"], "one.jpg")
+        self.assertEqual(tags, ["Old"])
+
     def test_concurrency_above_one_is_rejected_until_task_state_is_per_runner(self):
         with self.assertRaises(HTTPException) as ctx:
             asyncio.run(backend_app.update_concurrency(_JsonRequest({"max_concurrent": 2})))
         self.assertEqual(ctx.exception.status_code, 400)
         self.assertEqual(backend_app.global_tasks["max_concurrent"], 1)
 
-    def test_kill_current_cancels_the_actual_runner(self):
+    def test_kill_current_requests_cooperative_stop_without_releasing_runner(self):
         async def scenario():
             runner = asyncio.create_task(asyncio.sleep(60))
             backend_app.global_tasks["current_task"] = {
@@ -167,10 +205,32 @@ class TasksAutomationTests(unittest.TestCase):
             }
             result = await backend_app.kill_current_task()
             await asyncio.sleep(0)
-            self.assertEqual(result["message"], "Kill signal sent to current task")
-            self.assertTrue(runner.cancelled())
+            self.assertEqual(result["message"], "Cancellation requested; waiting for a safe checkpoint")
+            self.assertTrue(backend_app.global_tasks["kill_current"])
+            self.assertFalse(runner.done())
+            runner.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await runner
 
         asyncio.run(scenario())
+
+    def test_task_runner_injects_cooperative_cancellation_predicate(self):
+        observed = []
+
+        async def cancellable_task(cancel_requested=None):
+            observed.append(bool(cancel_requested and cancel_requested()))
+
+        backend_app.global_tasks["active"] = 1
+        backend_app.global_tasks["kill_current"] = True
+        asyncio.run(backend_app.run_queued_task({
+            "id": "cancel-aware",
+            "name": "Cancel-aware scanner task",
+            "func": cancellable_task,
+        }))
+
+        self.assertEqual(observed, [True])
+        self.assertFalse(backend_app.global_tasks["kill_current"])
+        self.assertEqual(backend_app.global_tasks["active"], 0)
 
     def test_rule_validation_rejects_scope_incompatible_action(self):
         rule = backend_app.RuleCreate(
@@ -197,6 +257,161 @@ class TasksAutomationTests(unittest.TestCase):
             {"size_mb": 12.5},
             {"field": "size_mb", "operator": "gt", "value": "10"},
         ))
+
+    def test_global_media_rules_do_not_run_in_mod_scope(self):
+        source = Path(self.tempdir.name) / "example.zip"
+        source.write_bytes(b"mod")
+        conn = self.connection_factory()
+        conn.execute(
+            "INSERT INTO automation_rules (name, scope, conditions, actions, active) VALUES (?, ?, '[]', ?, 1)",
+            (
+                "Media rename",
+                "Global",
+                '[{"category":"ORGANIZE","target":"file","operation":"Rename","parameter":"media.zip"}]',
+            ),
+        )
+        conn.execute(
+            "INSERT INTO automation_rules (name, scope, conditions, actions, active) VALUES (?, ?, '[]', ?, 1)",
+            (
+                "Mod rename",
+                "Mods",
+                '[{"category":"ORGANIZE","target":"file","operation":"Rename","parameter":"mod.zip"}]',
+            ),
+        )
+        conn.commit()
+        conn.close()
+
+        with patch("database.get_db_connection", side_effect=self.connection_factory):
+            result = rule_engine.apply_rules({
+                "filename": source.name,
+                "file_path": str(source),
+                "extension": ".zip",
+            }, scope="Mods")
+
+        self.assertEqual(Path(result["file_path"]).name, "mod.zip")
+        self.assertTrue((source.parent / "mod.zip").exists())
+        self.assertFalse((source.parent / "media.zip").exists())
+
+    def test_rule_engine_rejects_stored_scope_incompatible_action(self):
+        conn = self.connection_factory()
+        conn.execute(
+            "INSERT INTO automation_rules (name, scope, conditions, actions, active) VALUES (?, ?, '[]', ?, 1)",
+            (
+                "Invalid stored mod edit",
+                "Mods",
+                '[{"category":"EDIT","target":"title","operation":"Set","parameter":"bad"}]',
+            ),
+        )
+        conn.commit()
+        conn.close()
+
+        with patch("database.get_db_connection", side_effect=self.connection_factory):
+            with self.assertRaises(rule_engine.RuleEngineError) as ctx:
+                rule_engine.apply_rules({"filename": "example.zip"}, scope="Mods")
+
+        self.assertEqual(ctx.exception.code, "scope_incompatible_action")
+        self.assertEqual(ctx.exception.rule_name, "Invalid stored mod edit")
+
+    def test_rule_rename_cannot_escape_current_directory(self):
+        source = Path(self.tempdir.name) / "rename-source.txt"
+        source.write_text("payload", encoding="utf-8")
+        with self.assertRaisesRegex(rule_engine.RuleActionError, "file name only"):
+            rule_engine._execute_action(
+                {
+                    "file_path": str(source),
+                    "filename": source.name,
+                    "extension": ".txt",
+                },
+                {
+                    "category": "ORGANIZE",
+                    "target": "file",
+                    "operation": "Rename",
+                    "parameter": "../escaped.txt",
+                },
+            )
+        self.assertTrue(source.exists())
+
+    def test_rule_validation_rejects_missing_file_action_parameter_and_bad_replace(self):
+        with self.assertRaises(HTTPException) as move_ctx:
+            backend_app._validate_rule_definition(backend_app.RuleCreate(
+                name="Bad move",
+                scope="Global",
+                conditions=[],
+                actions=[{
+                    "category": "ORGANIZE", "target": "file",
+                    "operation": "Move", "parameter": "",
+                }],
+            ))
+        self.assertEqual(move_ctx.exception.status_code, 400)
+
+        with self.assertRaises(HTTPException) as replace_ctx:
+            backend_app._validate_rule_definition(backend_app.RuleCreate(
+                name="Bad replace",
+                scope="Knowledge",
+                conditions=[],
+                actions=[{
+                    "category": "EDIT", "target": "title",
+                    "operation": "Replace", "parameter": "missing separator",
+                }],
+            ))
+        self.assertEqual(replace_ctx.exception.status_code, 400)
+
+    def test_rule_engine_surfaces_stored_rule_payload_errors_with_context(self):
+        conn = self.connection_factory()
+        conn.execute(
+            "INSERT INTO automation_rules (name, scope, conditions, actions, active) VALUES (?, ?, ?, ?, 1)",
+            ("Broken JSON", "Global", "[]", "{broken"),
+        )
+        conn.commit()
+        conn.close()
+
+        with patch("database.get_db_connection", side_effect=self.connection_factory):
+            with self.assertRaises(rule_engine.RuleEngineError) as ctx:
+                rule_engine.apply_rules({"filename": "sample.jpg"}, scope="Global")
+        self.assertEqual(ctx.exception.code, "invalid_rule_payload")
+        self.assertEqual(ctx.exception.rule_name, "Broken JSON")
+
+    def test_rule_engine_rolls_back_earlier_file_action_when_later_action_fails(self):
+        source = Path(self.tempdir.name) / "rule-source.txt"
+        target_dir = Path(self.tempdir.name) / "moved"
+        source.write_text("payload", encoding="utf-8")
+        conn = self.connection_factory()
+        conn.execute(
+            "INSERT INTO automation_rules (name, scope, conditions, actions, active) VALUES (?, ?, ?, ?, 1)",
+            (
+                "Atomic rule",
+                "Global",
+                "[]",
+                json.dumps([
+                    {
+                        "category": "ORGANIZE", "target": "file",
+                        "operation": "Move", "parameter": str(target_dir),
+                    },
+                    {
+                        "category": "ORGANIZE", "target": "tag",
+                        "operation": "Add", "parameter": "FAV",
+                    },
+                ]),
+            ),
+        )
+        conn.commit()
+        conn.close()
+
+        with patch("database.get_db_connection", side_effect=self.connection_factory):
+            with self.assertRaises(rule_engine.RuleEngineError) as ctx:
+                rule_engine.apply_rules(
+                    {
+                        "file_path": str(source),
+                        "filename": source.name,
+                        "extension": ".txt",
+                        "tags": [],
+                    },
+                    scope="Global",
+                )
+
+        self.assertEqual(ctx.exception.code, "reserved_tag")
+        self.assertTrue(source.exists())
+        self.assertFalse((target_dir / source.name).exists())
 
     def test_mod_install_rules_use_installed_path_and_persist_moved_path(self):
         installed_path = Path(self.tempdir.name) / "installed_mod"
@@ -263,6 +478,78 @@ class TasksAutomationTests(unittest.TestCase):
 
         self.assertEqual(result["file_path"], str(source_dir))
         self.assertTrue((target_dir / source_dir.name / "file.txt").exists())
+
+    def _insert_source(self, source_id, active=1):
+        conn = self.connection_factory()
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS scan_locations ("
+            "id INTEGER PRIMARY KEY, path TEXT, is_active INTEGER DEFAULT 1)"
+        )
+        conn.execute(
+            "INSERT INTO scan_locations (id, path, is_active) VALUES (?, ?, ?)",
+            (source_id, f"source-{source_id}", active),
+        )
+        conn.commit()
+        conn.close()
+
+    def test_scan_endpoint_does_not_queue_duplicates_and_marks_media_refresh(self):
+        first = asyncio.run(backend_app.trigger_scan())
+        self.assertEqual(first["skipped"], [])
+        queue = backend_app.global_tasks["queue"]
+        self.assertEqual(len(queue), 3)
+        # Thumbnail/preview warmups must refresh the gallery when they finish.
+        for task in queue:
+            self.assertIs(task["meta"]["affects_media"], True)
+
+        second = asyncio.run(backend_app.trigger_scan())
+        self.assertEqual(len(backend_app.global_tasks["queue"]), 3)
+        self.assertEqual(
+            sorted(second["skipped"]),
+            ["Global Engine Scan", "Media Thumbnail Warmup", "Video Preview Warmup"],
+        )
+
+    def test_single_source_scan_dedupes_per_source(self):
+        self._insert_source(5)
+        self._insert_source(6)
+        first = asyncio.run(backend_app.trigger_single_source_scan(5))
+        self.assertNotIn("already_queued", first)
+        again = asyncio.run(backend_app.trigger_single_source_scan(5))
+        self.assertTrue(again["already_queued"])
+        self.assertEqual(len(backend_app.global_tasks["queue"]), 1)
+        asyncio.run(backend_app.trigger_single_source_scan(6))
+        self.assertEqual(len(backend_app.global_tasks["queue"]), 2)
+
+    def test_task_matching_the_running_task_is_skipped(self):
+        backend_app.global_tasks["current_task"] = {
+            "id": "running",
+            "name": "Scan Media Sources",
+            "meta": {"dedupe_key": "scan:global"},
+        }
+        result = asyncio.run(backend_app.trigger_source_scan())
+        self.assertTrue(result["already_queued"])
+        self.assertEqual(backend_app.global_tasks["queue"], [])
+
+    def test_generation_tasks_dedupe_and_refresh_gallery(self):
+        asyncio.run(backend_app.trigger_generate_thumbnails())
+        asyncio.run(backend_app.trigger_generate_video_previews(backend_app.VideoPreviewRequest()))
+        queue = backend_app.global_tasks["queue"]
+        self.assertEqual(len(queue), 2)
+        for task in queue:
+            self.assertIs(task["meta"]["affects_media"], True)
+        self.assertTrue(asyncio.run(backend_app.trigger_generate_thumbnails())["already_queued"])
+        self.assertTrue(
+            asyncio.run(backend_app.trigger_generate_video_previews(backend_app.VideoPreviewRequest()))[
+                "already_queued"
+            ]
+        )
+        self.assertEqual(len(backend_app.global_tasks["queue"]), 2)
+
+    def test_rule_execution_dedupes_per_scope(self):
+        backend_app.execute_rules_retroactive(backend_app.ExecuteRulesRequest(scope="Global"))
+        again = backend_app.execute_rules_retroactive(backend_app.ExecuteRulesRequest(scope="Global"))
+        self.assertTrue(again["already_queued"])
+        backend_app.execute_rules_retroactive(backend_app.ExecuteRulesRequest(scope="Mods"))
+        self.assertEqual(len(backend_app.global_tasks["queue"]), 2)
 
 
 class ScannerAutomationTests(unittest.TestCase):

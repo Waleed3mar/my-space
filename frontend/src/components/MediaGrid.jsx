@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Virtuoso, VirtuosoGrid } from 'react-virtuoso';
 import { MasonryVirtualizer } from './MasonryVirtualizer';
+import { MediaAssetCard } from './MediaAssetCard.jsx';
 import { DataGridView } from './DataGridView';
 import { useSettings } from '../context/SettingsContext';
 import FilterPanel from './FilterPanel';
@@ -38,19 +39,14 @@ import {
     TagsIcon,
 } from './icons/ToolbarIcons.jsx';
 import { confirmActivity, notifyActivity, toggleActivityDrawer } from '../lib/activityCenter';
-import { itemMatchesFilters, normalizeFilters } from '../utils/mediaFilters';
-import { getOpenSurfaceMode, getSurfaceLayoutProps } from '../utils/openSurfaceMotion';
+import { createMediaFilterPredicate, normalizeFilters } from '../utils/mediaFilters';
+import { getOpenSurfaceMode } from '../utils/openSurfaceMotion';
 import { CUSTOM_FIELD_TYPES, createTypedCustomField } from '../utils/customFields';
 import { resolveCardPresentation } from '../utils/cardPresentation';
-import { getMediaPreviewSources, handleMediaPreviewError } from '../utils/mediaPreview';
+import { requestMediaRefresh } from '../lib/mediaLibraryEvents';
 const EyeIcon = () => <svg viewBox="0 0 24 24" fill="none" className="w-5 h-5" stroke="currentColor" strokeWidth="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" /><circle cx="12" cy="12" r="3" /></svg>;
 const EyeOffIcon = () => <svg viewBox="0 0 24 24" fill="none" className="w-5 h-5" stroke="currentColor" strokeWidth="2"><path d="M17.94 17.94A10.07 10.07 0 0112 20c-7 0-11-8-11-8a18.45 18.45 0 015.06-5.94M9.9 4.24A9.12 9.12 0 0112 4c7 0 11 8 11 8a18.5 18.5 0 01-2.16 3.19m-6.72-1.07a3 3 0 11-4.24-4.24" /><line x1="1" y1="1" x2="23" y2="23" /></svg>;
 
-const buildMediaPlaceholder = (asset) => {
-    const ext = (asset.file_name?.split('.').pop() || asset.file_type || 'MEDIA').toUpperCase();
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="400" height="225" viewBox="0 0 400 225" fill="#0f172a"><rect width="400" height="225" fill="#0f172a"/><path d="M170 80 L250 112.5 L170 145 Z" fill="#4f46e5"/><text x="200" y="180" font-family="sans-serif" font-weight="bold" font-size="20" fill="#94a3b8" text-anchor="middle">${ext} FILE</text></svg>`;
-    return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
-};
 const ScanIcon = () => <svg viewBox="0 0 24 24" fill="none" className="w-5 h-5" stroke="currentColor" strokeWidth="2"><path strokeLinecap="round" strokeLinejoin="round" d="M4 7V5a1 1 0 011-1h2M17 4h2a1 1 0 011 1v2M20 17v2a1 1 0 01-1 1h-2M7 20H5a1 1 0 01-1-1v-2M7 12h10M9 9h6M9 15h6" /></svg>;
 const TrashIcon = () => <svg viewBox="0 0 24 24" fill="none" className="w-4 h-4" stroke="currentColor" strokeWidth="2"><path strokeLinecap="round" strokeLinejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" /></svg>;
 const HeartIcon = () => <svg viewBox="0 0 24 24" fill="none" className="w-4 h-4" stroke="currentColor" strokeWidth="2"><path strokeLinecap="round" strokeLinejoin="round" d="M4.318 6.318a4.5 4.5 0 000 6.364L12 20.364l7.682-7.682a4.5 4.5 0 00-6.364-6.364L12 7.636l-1.318-1.318a4.5 4.5 0 00-6.364 0z"/></svg>;
@@ -64,358 +60,6 @@ const formatSize = (bytes) => {
     return mb.toFixed(2) + ' MB';
 };
 
-const getQualityLabel = (width, height) => {
-    if (!width || !height) return null;
-    const max = Math.max(width, height);
-    if (max >= 3840) return '4K';
-    if (max >= 2560) return '2K';
-    if (max >= 1920) return '1080p';
-    if (max >= 1280) return '720p';
-    return null;
-};
-
-const formatDuration = (seconds) => {
-    if (!seconds || isNaN(seconds)) return null;
-    const hrs = Math.floor(seconds / 3600);
-    const mins = Math.floor((seconds % 3600) / 60);
-    const secs = Math.floor(seconds % 60);
-    if (hrs > 0) return `${hrs}:${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
-    return `${mins}:${secs.toString().padStart(2, '0')}`;
-};
-
-const TagIcon = ({ className }) => <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" className={className}><path strokeLinecap="round" strokeLinejoin="round" d="M7 7h.01M7 3h5c.512 0 1.024.195 1.414.586l7 7a2 2 0 010 2.828l-7 7a2 2 0 01-2.828 0l-7-7A1.994 1.994 0 013 12V7a4 4 0 014-4z" /></svg>;
-const UsersIcon = ({ className }) => <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" className={className}><path strokeLinecap="round" strokeLinejoin="round" d="M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z" /></svg>;
-const GlobeIcon = ({ className }) => <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" className={className}><path strokeLinecap="round" strokeLinejoin="round" d="M21 12a9 9 0 01-9 9m9-9a9 9 0 00-9-9m9 9H3m9 9a9 9 0 01-9-9m9 9c1.657 0 3-4.03 3-9s-1.343-9-3-9m0 18c-1.657 0-3-4.03-3-9s1.343-9 3-9m-9 9a9 9 0 019-9" /></svg>;
-
-let mediaViewerWarmPromise = null;
-const prefetchedViewerImages = new Set();
-const warmMediaViewer = (asset) => {
-    if (!mediaViewerWarmPromise) mediaViewerWarmPromise = import('./MediaModal.jsx').catch(() => null);
-    if (!asset || asset.file_type !== 'image' || prefetchedViewerImages.has(asset.id) || typeof Image === 'undefined') return;
-    if (Number(asset.size) > 24 * 1024 * 1024) return;
-    prefetchedViewerImages.add(asset.id);
-    const image = new Image();
-    image.decoding = 'async';
-    image.src = `${API_BASE}/api/media/${asset.id}/image`;
-};
-
-const MemoizedAssetCard = React.memo(({
-    asset,
-    isSelected,
-    isRenaming,
-    renameValue,
-    onRenameChange,
-    onRenameSubmit,
-    onRenameCancel,
-    layoutMode,
-    zoom,
-    itemPadding,
-    mediaBorderRadius,
-    hoverAutoplay,
-    isBlurred,
-    showMediaName,
-    selectionMode,
-    enableAnimations,
-    enableSharedLayout,
-    gallerySettings,
-    onAssetClick,
-    onMouseDown,
-    onMouseEnter,
-    onContextMenu,
-    cardPresentation,
-    cardSection,
-}) => {
-    const isList = layoutMode === 'list';
-    const isVideo = asset.file_type === 'video' || asset.file_path.match(/\.(mp4|webm|mkv|avi)$/i);
-    const masonryAspectRatio = asset.width > 0 && asset.height > 0
-        ? `${asset.width} / ${asset.height}`
-        : '1 / 1';
-    
-    const [isHovered, setIsHovered] = useState(false);
-    const [isHoveredVideo, setIsHoveredVideo] = useState(false);
-    const CardRoot = enableSharedLayout ? motion.div : 'div';
-    const PreviewVideo = enableAnimations ? motion.video : 'video';
-    const HoverBar = enableAnimations ? motion.div : 'div';
-    const HoverPresence = enableAnimations ? AnimatePresence : React.Fragment;
-    const cardMotionProps = enableSharedLayout
-        ? getSurfaceLayoutProps('morph', 'media', asset.id)
-        : {};
-    const previewMotionProps = enableAnimations ? {
-        initial: { opacity: 0 },
-        animate: { opacity: 1 },
-        transition: { duration: 0.2 },
-    } : {};
-    const hoverBarMotionProps = enableAnimations ? {
-        initial: { y: '-100%', opacity: 0, scale: 0.95 },
-        animate: { y: '100%', opacity: 1, scale: 1 },
-        exit: { y: '-100%', opacity: 0, scale: 0.95 },
-        transition: { type: 'spring', stiffness: 400, damping: 30 },
-    } : {};
-    const fullVideoSrc = `${API_BASE}/api/media/${asset.id}/video`;
-    const previewSources = getMediaPreviewSources(asset, API_BASE);
-    const thumbnailSrc = previewSources.primary || buildMediaPlaceholder(asset);
-    const previewVideoSrc = `${API_BASE}/api/preview/${asset.id}${asset.preview_version ? `?v=${encodeURIComponent(asset.preview_version)}` : ''}`;
-    const preferredVideoSrc = gallerySettings.hoverQuality === 'full' ? fullVideoSrc : previewVideoSrc;
-    const videoSrc = isHoveredVideo ? preferredVideoSrc : null;
-
-    const handleVideoError = () => {
-        console.warn(`Hover video unavailable for asset ${asset.id}; keeping the thumbnail visible.`);
-        setIsHoveredVideo(false);
-    };
-    const hoverTimeoutRef = useRef(null);
-    const viewerWarmTimeoutRef = useRef(null);
-
-    const handleMouseEnter = (e) => {
-        onMouseEnter(e, asset);
-        if (selectionMode) return; // Disable hover effects in selection mode
-        clearTimeout(viewerWarmTimeoutRef.current);
-        viewerWarmTimeoutRef.current = setTimeout(() => warmMediaViewer(asset), 120);
-        
-        if (hoverAutoplay && isVideo) {
-            clearTimeout(hoverTimeoutRef.current);
-            hoverTimeoutRef.current = setTimeout(() => {
-                setIsHoveredVideo(true);
-            }, 1500);
-        }
-    };
-
-    const handleMouseLeave = () => {
-        setIsHovered(false);
-        clearTimeout(viewerWarmTimeoutRef.current);
-        clearTimeout(hoverTimeoutRef.current);
-        setIsHoveredVideo(false);
-    };
-
-    useEffect(() => {
-        return () => {
-            clearTimeout(viewerWarmTimeoutRef.current);
-            clearTimeout(hoverTimeoutRef.current);
-        };
-    }, []);
-
-    return (
-        <CardRoot
-            key={asset.id}
-            data-media-card
-            data-card-section={cardSection}
-            data-card-style={cardPresentation?.style || 'bordered'}
-            data-card-hover={cardPresentation?.hover || 'zoom'}
-            data-card-selected={isSelected ? 'true' : 'false'}
-            data-card-selection-mode={selectionMode ? 'true' : 'false'}
-            {...cardMotionProps}
-            onAuxClick={(e) => onAssetClick(e, asset)}
-            onClick={(e) => onAssetClick(e, asset)}
-            onMouseDown={(e) => onMouseDown(e, asset)}
-            onMouseEnter={(e) => { 
-                handleMouseEnter(e); 
-                setIsHovered(true); 
-                if (e.currentTarget?.parentElement) e.currentTarget.parentElement.style.zIndex = '50';
-            }}
-            onMouseLeave={(e) => {
-                handleMouseLeave(e);
-                if (e.currentTarget?.parentElement) e.currentTarget.parentElement.style.zIndex = '';
-            }}
-            onContextMenu={(e) => { 
-                e.preventDefault(); 
-                e.stopPropagation(); 
-                onContextMenu(e, asset); 
-            }}
-            className={`app-card-presentation bg-slate-800/80 border-2 group relative cursor-pointer ${enableAnimations ? 'transition-[border-color,box-shadow,opacity,transform] duration-200' : ''} ${
-                isList ? 'flex flex-row h-24 items-center gap-4 overflow-hidden' : 'flex flex-col h-max w-full overflow-visible'
-            } ${isHovered ? 'shadow-2xl' : ''} ${isSelected ? 'border-indigo-500 ring-4 ring-indigo-500/20 shadow-indigo-500/40 opacity-100' : selectionMode ? 'border-slate-500/50 hover:border-slate-400' : 'border-slate-700/60 hover:shadow-indigo-500/20 hover:border-indigo-500/50'} ${selectionMode && !isSelected ? 'opacity-60 scale-95 hover:opacity-100 hover:scale-[0.98]' : ''}`}
-            style={{ 
-                padding: `${itemPadding}px`, 
-                borderRadius: `${mediaBorderRadius}px`,
-                zIndex: isHovered ? 100 : 1 
-            }}
-        >
-            <div className={`overflow-hidden rounded-md bg-slate-900/50 relative flex items-center justify-center z-10 ${
-                isList ? 'h-full w-24 flex-shrink-0' : layoutMode === 'masonry' ? 'w-full h-auto block' : 'w-full aspect-square'
-            }`} style={{
-                borderRadius: Math.max(0, mediaBorderRadius - itemPadding) + 'px',
-                ...(layoutMode === 'masonry' ? { aspectRatio: masonryAspectRatio } : {}),
-            }}>
-                
-                {/* Video Quality Badge (Top-Right) */}
-                <div className="absolute top-1.5 right-1.5 z-20 flex flex-col items-end gap-1 pointer-events-none">
-                    {isVideo && (asset.width || asset.resolution) && (
-                        (() => {
-                           const label = getQualityLabel(asset.width, asset.height);
-                           if (!label) return null;
-                           return (
-                               <div className="media-card-badge px-1.5 py-0.5 rounded-full bg-slate-900/80 border border-white/10 text-[9px] font-black tracking-widest text-white shadow-xl">
-                                   {label}
-                               </div>
-                           );
-                        })()
-                    )}
-                </div>
-                
-                {/* Video Duration Badge (Top-Left) */}
-                {isVideo && asset.duration > 0 && (
-                    <div className="media-card-badge absolute top-1.5 left-1.5 z-20 pointer-events-none px-1.5 py-0.5 rounded-full bg-slate-900/80 border border-white/10 text-[9px] font-black text-white shadow-xl uppercase tracking-wider">
-                        {formatDuration(asset.duration)}
-                    </div>
-                )}
-
-                {/* Character Badges (Bottom-Left of Media Area) */}
-                {asset.characters && asset.characters.length > 0 && (
-                    <div className="absolute bottom-1.5 left-1.5 z-20 flex flex-wrap gap-1 pointer-events-none max-w-[80%]">
-                        {asset.characters.map(char => (
-                            <div key={char} className="media-card-badge px-1.5 py-0.5 rounded-md bg-pink-600/90 text-[8px] font-black text-white uppercase tracking-tighter shadow-lg border border-pink-400/30">
-                                {char}
-                            </div>
-                        ))}
-                    </div>
-                )}
-                <div style={{ transform: `scale(${zoom / 100})`, width: '100%', height: '100%' }} className={`${enableAnimations ? 'transition-transform duration-300' : ''} flex items-center justify-center`}>
-                    {isVideo && isHoveredVideo ? (
-                        <PreviewVideo
-                            key="video"
-                            {...previewMotionProps}
-                            src={videoSrc}
-                            autoPlay
-                            muted
-                            loop
-                            playsInline
-                            preload="none"
-                            onError={handleVideoError}
-                            className={`block w-full object-cover bg-slate-900 ${!selectionMode ? 'scale-110' : ''} ${isBlurred ? 'blur-[16px] grayscale brightness-50' : ''}`}
-                            style={{
-                                height: '100%',
-                                aspectRatio: layoutMode === 'masonry' ? masonryAspectRatio : 'unset',
-                                borderRadius: Math.max(0, mediaBorderRadius - itemPadding) + 'px'
-                            }}
-                        />
-                    ) : (
-                        <img
-                            key="thumb"
-                            src={thumbnailSrc}
-                            data-fallback-src={previewSources.fallback || undefined}
-                            alt={asset.file_name}
-                            draggable={false}
-                            className={`block w-full object-cover bg-slate-900 ${enableAnimations ? 'transition-transform duration-300' : ''} ${enableAnimations && !selectionMode ? (isVideo ? '' : 'hover:scale-110') : ''} ${isBlurred ? 'blur-[16px] grayscale brightness-50' : ''}`}
-                            style={{
-                                height: '100%',
-                                width: '100%',
-                                aspectRatio: layoutMode === 'masonry' ? masonryAspectRatio : 'unset',
-                                borderRadius: Math.max(0, mediaBorderRadius - itemPadding) + 'px'
-                            }}
-                            loading="lazy"
-                            decoding="async"
-                            onError={(e) => {
-                                handleMediaPreviewError(e, asset, buildMediaPlaceholder);
-                            }}
-                        />
-                    )}
-                </div>
-            </div>
-
-            {(showMediaName || isRenaming) && (
-                <div className={`w-full ${isList ? 'text-left px-2 pt-0' : 'text-center pt-2'} transition-all`}>
-                    {isRenaming ? (
-                        <input 
-                            autoFocus
-                            type="text"
-                            className={`w-full bg-slate-900 border border-indigo-500 text-sm font-medium text-white px-2 py-1 rounded-md shadow-inner outline-none focus:ring-2 focus:ring-indigo-500/50 pointer-events-auto z-10 relative ${isList ? 'mt-0' : 'mt-2'}`}
-                            value={renameValue}
-                            onChange={(e) => onRenameChange(e.target.value)}
-                            onKeyDown={(e) => {
-                                if (e.key === 'Enter') {
-                                    e.preventDefault();
-                                    e.stopPropagation();
-                                    onRenameSubmit(asset.id); 
-                                } else if (e.key === 'Escape') {
-                                    e.preventDefault();
-                                    e.stopPropagation();
-                                    onRenameCancel();
-                                }
-                            }}
-                            onFocus={(e) => e.target.select()}
-                            onClick={(e) => e.stopPropagation()}
-                            onMouseDown={(e) => e.stopPropagation()}
-                        />
-                    ) : (
-                        <>
-                        <p className="text-sm font-medium text-slate-200 truncate" title={asset.file_name}>
-                            {asset.file_name}
-                        </p>
-                        {isList && <p className="text-xs text-slate-500 truncate mt-1 break-all">{asset.file_path}</p>}
-                        </>
-                    )}
-                </div>
-            )}
-
-            {/* Hover Floating Bottom Bar */}
-            <HoverPresence>
-                {isHovered && !isList && (
-                    <HoverBar
-                        {...hoverBarMotionProps}
-                        style={enableAnimations ? undefined : { transform: 'translateY(100%)' }}
-                        className="media-hover-panel"
-                    >
-                        <div className="media-hover-stat media-hover-stat--tags">
-                            <TagIcon className="media-hover-stat__icon" />
-                            <span className="media-hover-stat__value">
-                                {(() => {
-                                    try { 
-                                        const tags = Array.isArray(asset.tags) ? asset.tags : JSON.parse(asset.tags || '[]');
-                                        return tags.length;
-                                    } catch { return 0; }
-                                })()}
-                            </span>
-                        </div>
-
-                        <div className="media-hover-separator" />
-
-                        <div className="media-hover-stat media-hover-stat--characters">
-                            <UsersIcon className="media-hover-stat__icon" />
-                            <span className="media-hover-stat__value">
-                                {asset.character_count || 0}
-                            </span>
-                        </div>
-
-                        {asset.source_domain && (
-                            <>
-                                <div className="media-hover-separator" />
-                                <div className="media-hover-stat media-hover-stat--source">
-                                    <GlobeIcon className="media-hover-stat__icon" />
-                                    <span className="media-hover-stat__value media-hover-stat__value--source" title={asset.source_domain}>
-                                        {asset.source_domain.split('.')[0]}
-                                    </span>
-                                </div>
-                            </>
-                        )}
-                    </HoverBar>
-                )}
-            </HoverPresence>
-        </CardRoot>
-    );
-}, (prevProps, nextProps) => {
-    return (
-        prevProps.isSelected === nextProps.isSelected &&
-        prevProps.isRenaming === nextProps.isRenaming &&
-        (prevProps.isRenaming ? prevProps.renameValue === nextProps.renameValue : true) &&
-        prevProps.layoutMode === nextProps.layoutMode &&
-        prevProps.zoom === nextProps.zoom &&
-        prevProps.itemPadding === nextProps.itemPadding &&
-        prevProps.mediaBorderRadius === nextProps.mediaBorderRadius &&
-        prevProps.hoverAutoplay === nextProps.hoverAutoplay &&
-        prevProps.isBlurred === nextProps.isBlurred &&
-        prevProps.showMediaName === nextProps.showMediaName &&
-        prevProps.selectionMode === nextProps.selectionMode &&
-        prevProps.enableAnimations === nextProps.enableAnimations &&
-        prevProps.enableSharedLayout === nextProps.enableSharedLayout &&
-        prevProps.gallerySettings.hoverQuality === nextProps.gallerySettings.hoverQuality &&
-        prevProps.asset.file_name === nextProps.asset.file_name &&
-        prevProps.asset.id === nextProps.asset.id &&
-        prevProps.asset.file_path === nextProps.asset.file_path &&
-        prevProps.onAssetClick === nextProps.onAssetClick &&
-        prevProps.onMouseDown === nextProps.onMouseDown &&
-        prevProps.onMouseEnter === nextProps.onMouseEnter &&
-        prevProps.onContextMenu === nextProps.onContextMenu
-    );
-});
 
 // --- Stable Virtuoso Components ---
 const GridList = forwardRef(({ style, children, context, ...props }, ref) => (
@@ -498,6 +142,7 @@ const MediaGrid = ({
   mediaTypeOptions = MEDIA_TYPE_OPTIONS,
   contentOverride = null,
   externalRequest = null,
+  isActive = true,
 }) => {
   const { gallerySettings, updateGallerySettings, galleryUIState, updateGalleryUIState, globalSettings, updateGlobalSettings } = useSettings();
   const { 
@@ -546,6 +191,28 @@ const MediaGrid = ({
       updateActiveUIState({ filters: normalizeFilters(next) });
   }, [uiFilters, updateActiveUIState]);
 
+  // Search box: keep a local draft and push it to the real filter after a short pause,
+  // so typing does not re-filter/re-sort the whole library on every keystroke.
+  const [searchDraft, setSearchDraft] = useState(filters.keyword || '');
+  const committedKeywordRef = useRef(filters.keyword || '');
+
+  useEffect(() => {
+    // Keyword changed from elsewhere (clear button, saved filters, external requests).
+    const keyword = filters.keyword || '';
+    if (keyword === committedKeywordRef.current) return;
+    committedKeywordRef.current = keyword;
+    setSearchDraft(keyword);
+  }, [filters.keyword]);
+
+  useEffect(() => {
+    if (searchDraft === (filters.keyword || '')) return undefined;
+    const timer = setTimeout(() => {
+      committedKeywordRef.current = searchDraft;
+      setFilters(current => ({ ...current, keyword: searchDraft }));
+    }, 200);
+    return () => clearTimeout(timer);
+  }, [searchDraft, filters.keyword, setFilters]);
+
   const externalRequestHandledRef = useRef(null);
 
   useEffect(() => {
@@ -575,7 +242,6 @@ const MediaGrid = ({
                           const data = await res.json().catch(() => ({}));
                           if (!res.ok) throw new Error(data.detail || `Album creation failed: HTTP ${res.status}`);
                           notifyActivity({ level: 'success', source: 'Gallery', title: 'Album created', message: albumName });
-                          window.dispatchEvent(new Event('media-needs-refresh'));
                       } catch (error) {
                           notifyActivity({ level: 'error', source: 'Gallery', title: 'Album creation failed', message: error.message || 'Could not create album' });
                       }
@@ -694,15 +360,17 @@ const MediaGrid = ({
   }, [toolbarState]);
 
   useEffect(() => {
+    // The gallery now stays mounted while hidden, so only mark the page while it is visible.
+    if (!isActive) return undefined;
     document.documentElement.classList.add('gallery-is-active');
     return () => {
       document.documentElement.classList.remove('gallery-is-active');
     };
-  }, []);
+  }, [isActive]);
   // Selection States
   const [selectionMode, setSelectionMode] = useState(Boolean(pickerMode));
   const [selectedAssets, setSelectedAssets] = useState(new Set());
-  const [lastSelectedIndex, setLastSelectedIndex] = useState(null);
+  const [lastSelectedId, setLastSelectedId] = useState(null);
   const [isDragging, setIsDragging] = useState(false);
   const [dragIntention, setDragIntention] = useState(null);
   const [contextMenu, setContextMenu] = useState(null);
@@ -844,8 +512,14 @@ const MediaGrid = ({
     return () => document.removeEventListener('mouseup', handleMouseUp);
   }, []);
 
+  const isActiveRef = useRef(isActive);
+  useEffect(() => {
+    isActiveRef.current = isActive;
+  }, [isActive]);
+
   useEffect(() => {
     const preventAutoScroll = (e) => {
+        if (!isActiveRef.current) return;
         if (e.button === 1) e.preventDefault();
     };
     document.addEventListener('mousedown', preventAutoScroll, { passive: false });
@@ -853,7 +527,8 @@ const MediaGrid = ({
   }, []);
 
   const filteredMediaList = useMemo(() => {
-    const items = mediaList.filter(item => itemMatchesFilters(item, filters));
+    const matches = createMediaFilterPredicate(filters);
+    const items = mediaList.filter(matches);
     const direction = sortOrder === 'asc' ? 1 : -1;
     const valueFor = (item) => {
       switch (sortBy) {
@@ -877,6 +552,45 @@ const MediaGrid = ({
       return result * direction;
     });
   }, [mediaList, filters, sortBy, sortOrder]);
+
+  const mediaById = useMemo(() => new Map(mediaList.map(asset => [asset.id, asset])), [mediaList]);
+  const indexById = useMemo(() => new Map(filteredMediaList.map((asset, index) => [asset.id, index])), [filteredMediaList]);
+  const selectedTotalSize = useMemo(() => {
+    let total = 0;
+    selectedAssets.forEach(id => { total += mediaById.get(id)?.size || 0; });
+    return total;
+  }, [selectedAssets, mediaById]);
+
+  // Ctrl/Cmd+A selects every visible item (only for the active, non-viewer gallery).
+  useEffect(() => {
+    const handleSelectAll = (event) => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || String(event.key).toLowerCase() !== 'a') return;
+      if (!isActiveRef.current || isViewerOpen) return;
+      const target = event.target;
+      if (target?.closest?.('input, textarea, select, [contenteditable]')) return;
+      event.preventDefault();
+      setSelectionMode(true);
+      setSelectedAssets(new Set(filteredMediaList.map(asset => asset.id)));
+    };
+    window.addEventListener('keydown', handleSelectAll);
+    return () => window.removeEventListener('keydown', handleSelectAll);
+  }, [filteredMediaList, isViewerOpen]);
+
+  // Escape (dispatched by App when no viewer is open) clears the selection.
+  useEffect(() => {
+    const handleEscape = () => {
+      if (!isActiveRef.current) return;
+      // Escape while typing (e.g. in the search box) must not wipe the selection.
+      if (document.activeElement?.closest?.('input, textarea, select, [contenteditable]')) return;
+      setSelectedAssets(new Set());
+      if (pickerMode) return;
+      setSelectionMode(false);
+      setShowBulkRename(false);
+      setShowBulkMetadata(false);
+    };
+    window.addEventListener('escape-pressed-global', handleEscape);
+    return () => window.removeEventListener('escape-pressed-global', handleEscape);
+  }, [pickerMode]);
 
   const quickTagOptions = useMemo(() => {
     const counts = new Map();
@@ -927,9 +641,10 @@ const MediaGrid = ({
   const filteredGroupedMedia = useMemo(() => {
      if (groupMode === 'none') return null;
      if (groupedMedia) {
+       const matches = createMediaFilterPredicate(filters);
        return groupedMedia.map(g => ({
            label: g.label,
-           items: g.items.filter(item => itemMatchesFilters(item, filters)),
+           items: g.items.filter(matches),
        })).filter(g => g.items.length > 0);
      }
 
@@ -1002,13 +717,21 @@ const MediaGrid = ({
       }
       
       if (selectionMode) {
-          if (e.shiftKey && lastSelectedIndex !== null) {
-              const index = filteredMediaList.findIndex(a => a.id === asset.id);
+          if (e.shiftKey && lastSelectedId !== null) {
+              const index = indexById.get(asset.id);
+              const anchorIndex = indexById.get(lastSelectedId);
               const newSet = new Set(selectedAssets);
-              const start = Math.min(index, lastSelectedIndex);
-              const end = Math.max(index, lastSelectedIndex);
-              for (let i = start; i <= end; i++) {
-                  newSet.add(filteredMediaList[i].id);
+              if (index === undefined) return;
+              if (anchorIndex === undefined) {
+                  // The anchor was filtered out: select just this item and re-anchor on it.
+                  newSet.add(asset.id);
+                  setLastSelectedId(asset.id);
+              } else {
+                  const start = Math.min(index, anchorIndex);
+                  const end = Math.max(index, anchorIndex);
+                  for (let i = start; i <= end; i++) {
+                      newSet.add(filteredMediaList[i].id);
+                  }
               }
               setSelectedAssets(newSet);
           } else {
@@ -1028,12 +751,40 @@ const MediaGrid = ({
       
       // Open MediaViewer inside the exact list currently visible after filters.
       onSelect(asset, filteredMediaList);
-  }, [selectionMode, selectedAssets, lastSelectedIndex, filteredMediaList, onSelect, pickerMode]);
+  }, [selectionMode, selectedAssets, lastSelectedId, indexById, filteredMediaList, onSelect, pickerMode]);
+
+  const handleKeyboardActivate = useCallback((e, asset) => {
+      if (!['Enter', ' '].includes(e.key)) return;
+      e.preventDefault();
+      e.stopPropagation();
+
+      if (!selectionMode) {
+          handleAssetClick(e, asset);
+          return;
+      }
+
+      const index = indexById.get(asset.id);
+      if (index === undefined) return;
+      const next = new Set(selectedAssets);
+      const anchorIndex = lastSelectedId !== null ? indexById.get(lastSelectedId) : undefined;
+      if (e.shiftKey && anchorIndex !== undefined) {
+          const start = Math.min(index, anchorIndex);
+          const end = Math.max(index, anchorIndex);
+          for (let current = start; current <= end; current += 1) {
+              next.add(filteredMediaList[current].id);
+          }
+      } else if (next.has(asset.id)) {
+          next.delete(asset.id);
+      } else {
+          next.add(asset.id);
+      }
+      setSelectedAssets(next);
+      setLastSelectedId(asset.id);
+  }, [selectionMode, handleAssetClick, indexById, filteredMediaList, selectedAssets, lastSelectedId]);
 
   const handleMouseDown = useCallback((e, asset) => {
       if (e.button === 0 && selectionMode && !e.shiftKey) {
           setIsDragging(true);
-          const index = filteredMediaList.findIndex(a => a.id === asset.id);
           const newSet = new Set(selectedAssets);
           const intention = newSet.has(asset.id) ? 'deselect' : 'select';
           setDragIntention(intention);
@@ -1042,20 +793,19 @@ const MediaGrid = ({
           else newSet.delete(asset.id);
           
           setSelectedAssets(newSet);
-          setLastSelectedIndex(index);
+          setLastSelectedId(asset.id);
       }
-  }, [selectionMode, filteredMediaList, selectedAssets]);
+  }, [selectionMode, selectedAssets]);
 
   const handleMouseEnter = useCallback((e, asset) => {
       if (isDragging && selectionMode && dragIntention) {
-          const index = filteredMediaList.findIndex(a => a.id === asset.id);
           const newSet = new Set(selectedAssets);
           if (dragIntention === 'select') newSet.add(asset.id);
           else newSet.delete(asset.id);
           setSelectedAssets(newSet);
-          setLastSelectedIndex(index);
+          setLastSelectedId(asset.id);
       }
-  }, [isDragging, selectionMode, dragIntention, filteredMediaList, selectedAssets]);
+  }, [isDragging, selectionMode, dragIntention, selectedAssets]);
 
   const getContextTargets = useCallback((asset) => {
       if (selectedAssets.size > 1 && selectedAssets.has(asset.id)) return selectedAssetObjects;
@@ -1104,7 +854,7 @@ const MediaGrid = ({
                       title: 'Character linked',
                       message: `${ids.length} ${ids.length === 1 ? 'item' : 'items'} linked to ${char.name}`,
                   });
-                  window.dispatchEvent(new Event('media-needs-refresh'));
+                  requestMediaRefresh({ ids, catalogs: ['characters'] });
               } catch (error) {
                   console.error('Character link failed', error);
                   notifyActivity({ level: 'error', source: 'Gallery', title: 'Character link failed', message: error.message || 'Could not link selected media' });
@@ -1144,7 +894,7 @@ const MediaGrid = ({
                       title: 'Character unlinked',
                       message: `${eligible.length} ${eligible.length === 1 ? 'item' : 'items'} unlinked from ${char.name}`,
                   });
-                  window.dispatchEvent(new Event('media-needs-refresh'));
+                  requestMediaRefresh({ ids: eligible.map(item => item.id), catalogs: ['characters'] });
               } catch (error) {
                   console.error('Character unlink failed', error);
                   notifyActivity({ level: 'error', source: 'Gallery', title: 'Character unlink failed', message: error.message || 'Could not unlink selected media' });
@@ -1177,7 +927,7 @@ const MediaGrid = ({
                       if (!res.ok) throw new Error(`Tag update failed for media ${asset.id}: HTTP ${res.status}`);
                   }));
                   notifyActivity({ level: 'success', source: 'Gallery', title: 'Tags updated', message: `${targets.length} items updated` });
-                  window.dispatchEvent(new Event('media-needs-refresh'));
+                  requestMediaRefresh({ ids: targets.map(item => item.id), catalogs: ['tags'] });
               } catch (error) {
                   console.error('Bulk tag update failed', error);
                   notifyActivity({ level: 'error', source: 'Gallery', title: 'Tag update failed', message: error.message || 'Could not update selected media' });
@@ -1230,7 +980,7 @@ const MediaGrid = ({
                           ? `${targets.length} ${targets.length === 1 ? 'item' : 'items'} assigned to ${value}`
                           : `${targets.length} ${targets.length === 1 ? 'item' : 'items'} cleared`,
                   });
-                  window.dispatchEvent(new Event('media-needs-refresh'));
+                  requestMediaRefresh({ ids: targets.map(item => item.id), catalogs: ['studios'] });
               } catch (error) {
                   console.error('Studio update failed', error);
                   notifyActivity({ level: 'error', source: 'Gallery', title: 'Studio update failed', message: error.message || 'Could not update selected media' });
@@ -1277,7 +1027,7 @@ const MediaGrid = ({
                   if (!res.ok) throw new Error(data.detail || `Unlink failed for media ${item.id}: HTTP ${res.status}`);
               }));
               notifyActivity({ level: 'success', source: 'Gallery', title: 'Character unlinked', message: `${targets.length} items unlinked` });
-              window.dispatchEvent(new Event('media-needs-refresh'));
+              requestMediaRefresh({ ids: targets.map(item => item.id), catalogs: ['characters'] });
           } catch (error) {
               console.error('Bulk character unlink failed', error);
               notifyActivity({ level: 'error', source: 'Gallery', title: 'Character unlink failed', message: error.message || 'Could not unlink selected media' });
@@ -1350,7 +1100,7 @@ const MediaGrid = ({
                       body: JSON.stringify({ album_name: payload })
                   });
                   if (!res.ok) throw new Error(`Album update failed: HTTP ${res.status}`);
-                  window.dispatchEvent(new Event('media-needs-refresh'));
+                  requestMediaRefresh({ ids: [asset.id], catalogs: ['albums'] });
               } catch(e) { console.error("Album update failed", e); }
               break;
           case 'rename': {
@@ -1383,7 +1133,7 @@ const MediaGrid = ({
                               body: JSON.stringify({ tags: selectedTags })
                           });
                           if (!res.ok) throw new Error(`Tag update failed: HTTP ${res.status}`);
-                          window.dispatchEvent(new Event('media-needs-refresh'));
+                          requestMediaRefresh({ ids: [asset.id], catalogs: ['tags'] });
                       } catch (e) { console.error("Tag update failed", e); }
                   }
               });
@@ -1405,7 +1155,7 @@ const MediaGrid = ({
                               body: JSON.stringify({ album_name: albumName })
                           });
                           if (!res.ok) throw new Error(`Album update failed: HTTP ${res.status}`);
-                          window.dispatchEvent(new Event('media-needs-refresh'));
+                          requestMediaRefresh({ ids: [asset.id], catalogs: ['albums'] });
                       } catch(e) { console.error("Album update failed", e); }
                   }
               });
@@ -1420,10 +1170,10 @@ const MediaGrid = ({
                   const res = await fetch(`${API_BASE}/api/characters/${characterContextId}/media/${asset.id}`, { method: 'DELETE' });
                   const data = await res.json().catch(() => ({}));
                   if (!res.ok) throw new Error(data.detail || `Unlink failed: HTTP ${res.status}`);
-                  window.dispatchEvent(new Event('media-needs-refresh'));
+                  requestMediaRefresh({ ids: [asset.id], catalogs: ['characters'] });
               } catch (e) {
                   console.error('Character unlink failed', e);
-                  alert(e.message || 'Failed to unlink media from character');
+                  notifyActivity({ level: 'error', source: 'Characters', title: 'Unlink failed', message: e.message || 'Failed to unlink media from character' });
               }
               break;
           }
@@ -1456,7 +1206,7 @@ const MediaGrid = ({
           });
           const data = await res.json().catch(() => ({}));
           if (!res.ok) throw new Error(data.detail || `Media state update failed: HTTP ${res.status}`);
-          window.dispatchEvent(new Event('media-needs-refresh'));
+          requestMediaRefresh({ ids: [asset.id] });
       } catch (e) {
           console.error("Media state update failed", e);
       }
@@ -1479,7 +1229,7 @@ const MediaGrid = ({
               body: JSON.stringify({ tags: newTags })
           });
           if (!res.ok) throw new Error(`Tag update failed: HTTP ${res.status}`);
-          window.dispatchEvent(new Event('media-needs-refresh'));
+          requestMediaRefresh({ ids: [asset.id], catalogs: ['tags'] });
       } catch (e) { console.error("Tag update failed", e); }
   };
 
@@ -1492,22 +1242,20 @@ const MediaGrid = ({
           });
           const data = await res.json().catch(() => ({}));
           if (!res.ok) {
-              alert(data.detail || 'Rename failed.');
+              notifyActivity({ level: 'error', source: 'Gallery', title: 'Rename failed', message: data.detail || 'Rename failed.' });
               return false;
           }
 
-          const asset = mediaList.find(a => a.id === id);
-          if(asset) {
-              asset.file_name = data.new_name || newName;
-              asset.file_path = data.new_path || asset.file_path.replace(/[^\\/]+$/, newName);
-          }
+          // `mediaList` is owned by App. Refresh only the canonical row instead
+          // of mutating the prop or reloading the entire library.
+          requestMediaRefresh({ ids: [id] });
           return true;
       } catch(e) {
           console.error("Rename failed", e);
-          alert("Rename Failed.");
+          notifyActivity({ level: 'error', source: 'Gallery', title: 'Rename failed', message: e.message || 'Rename failed.' });
           return false;
       }
-  }, [mediaList]);
+  }, []);
 
   const handleRenameSubmit = useCallback(async (id) => {
       if (renameValue && renameValue.trim() !== '') {
@@ -1522,7 +1270,7 @@ const MediaGrid = ({
       if (ids.length === 0) return;
       
       if (actionType === 'delete') {
-          const confirmed = await confirmActivity('This will run as one queued operation.', {
+          const confirmed = await confirmActivity('The files will be removed from disk. You can keep working while this runs.', {
               title: `Delete ${ids.length} ${ids.length === 1 ? 'file' : 'files'}?`,
               confirmLabel: 'Yes, delete',
               tone: 'danger',
@@ -1539,10 +1287,11 @@ const MediaGrid = ({
               notifyActivity({
                   level: 'info',
                   source: 'Gallery',
-                  title: 'Delete queued',
+                  title: 'Deleting files',
                   message: `${data.count || ids.length} files added as one operation`,
               });
               window.dispatchEvent(new Event('my-space-task-queue-changed'));
+              window.dispatchEvent(new CustomEvent('media-optimistic-remove', { detail: { ids } }));
           } catch (error) {
               console.error('Bulk delete queue failed', error);
               notifyActivity({
@@ -1575,7 +1324,7 @@ const MediaGrid = ({
                   ? `${data.updated?.length || 0} updated · ${data.missing.length} missing`
                   : `${data.updated?.length || ids.length} files updated`,
           });
-          window.dispatchEvent(new Event('media-needs-refresh'));
+          requestMediaRefresh({ ids: data.updated?.length ? data.updated : ids });
       } else if (actionType === 'move_folder') {
           setActionPrompt({
               title: 'Move Selected to Folder',
@@ -1604,7 +1353,7 @@ const MediaGrid = ({
                   });
                   setSelectedAssets(new Set());
                   setSelectionMode(false);
-                  window.dispatchEvent(new Event('media-needs-refresh'));
+                  requestMediaRefresh({ ids: data.moved?.length ? data.moved : ids });
               }
           });
           return;
@@ -1632,7 +1381,7 @@ const MediaGrid = ({
                   });
                   setSelectedAssets(new Set());
                   setSelectionMode(false);
-                  window.dispatchEvent(new Event('media-needs-refresh'));
+                  requestMediaRefresh({ ids, catalogs: ['albums'] });
               }
           });
           return;
@@ -1723,7 +1472,7 @@ const MediaGrid = ({
                   : `${data.count || ids.length} files updated`,
           });
           setShowBulkMetadata(false);
-          window.dispatchEvent(new Event('media-needs-refresh'));
+          requestMediaRefresh({ ids: data.updated?.length ? data.updated : ids, catalogs: ['tags', 'albums', 'studios'] });
       } catch (error) {
           notifyActivity({ level: 'error', source: 'Gallery', title: 'Metadata update failed', message: error.message || 'Could not update selected media.' });
       }
@@ -1746,7 +1495,7 @@ const MediaGrid = ({
           }
           setShowBulkRename(false);
           setSelectedAssets(new Set());
-          window.dispatchEvent(new Event('media-needs-refresh'));
+          requestMediaRefresh({ ids: data.renamed?.length ? data.renamed : ids });
       } catch (err) {
           notifyActivity({ level: 'error', source: 'Gallery', title: 'Bulk rename failed', message: err.message || 'Bulk rename failed' });
       }
@@ -1754,7 +1503,7 @@ const MediaGrid = ({
 
   const renderItem = useCallback((asset) => {
       return (
-          <MemoizedAssetCard
+          <MediaAssetCard
               asset={asset}
               isSelected={selectedAssets.has(asset.id)}
               isRenaming={renamingAssetId === asset.id}
@@ -1774,6 +1523,7 @@ const MediaGrid = ({
               enableSharedLayout={openSurfaceAnimation === 'morph'}
               gallerySettings={gallerySettings}
               onAssetClick={handleAssetClick}
+              onKeyboardActivate={handleKeyboardActivate}
               onMouseDown={handleMouseDown}
               onMouseEnter={handleMouseEnter}
               onContextMenu={handleContextMenu}
@@ -1783,7 +1533,7 @@ const MediaGrid = ({
       );
   }, [selectedAssets, renamingAssetId, renameValue, layoutMode, zoom, itemPadding,
       hoverAutoplay, isBlurred, showMediaName, selectionMode,
-      enableAnimations, openSurfaceAnimation, handleMouseEnter, handleAssetClick, handleMouseDown, handleContextMenu, gallerySettings, handleRenameSubmit, cardPresentation, cardSection]);
+      enableAnimations, openSurfaceAnimation, handleMouseEnter, handleAssetClick, handleKeyboardActivate, handleMouseDown, handleContextMenu, gallerySettings, handleRenameSubmit, cardPresentation, cardSection]);
 
   return (
     <div className="w-full h-full flex flex-col relative px-0">
@@ -1896,12 +1646,24 @@ const MediaGrid = ({
                 >
                   <input
                     type="text"
-                    placeholder="Search media by name, path or tag..."
-                    value={filters.keyword}
-                    onChange={event => setFilters(current => ({ ...current, keyword: event.target.value }))}
+                    placeholder="Search media by name or tag..."
+                    value={searchDraft}
+                    onChange={event => setSearchDraft(event.target.value)}
                   />
-                  {filters.keyword && (
-                    <button type="button" onClick={() => setFilters(current => ({ ...current, keyword: '' }))} title="Clear search" aria-label="Clear search">
+                  {searchDraft.trim().length > 0 && searchDraft.trim().length < 3 && (
+                    <span className="entity-toolbar__search-hint">Type at least 3 characters</span>
+                  )}
+                  {(searchDraft || filters.keyword) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        committedKeywordRef.current = '';
+                        setSearchDraft('');
+                        setFilters(current => ({ ...current, keyword: '' }));
+                      }}
+                      title="Clear search"
+                      aria-label="Clear search"
+                    >
                       <CloseIcon className="w-3.5 h-3.5" />
                     </button>
                   )}
@@ -2262,7 +2024,7 @@ const MediaGrid = ({
       </div>
 
       {/* Bottom Bar Container passed to GlobalStatusBar Portal */}
-      {showBottomBar && portalTarget && !pickerMode && createPortal(
+      {isActive && showBottomBar && portalTarget && !pickerMode && createPortal(
         <div
           className={`activity-context-strip ${selectionMode || selectedAssets.size > 0 ? 'activity-context-strip--selection' : ''}`}
           onClick={(event) => {
@@ -2280,10 +2042,7 @@ const MediaGrid = ({
                    </div>
                    <div className="activity-selection-count"><strong>{selectedAssets.size}</strong><span>items</span></div>
                    <div className="activity-selection-total">
-                       Total · {formatSize(Array.from(selectedAssets).reduce((acc, id) => {
-                           const m = mediaList.find(a => a.id === id);
-                           return acc + (m?.size || 0);
-                       }, 0))}
+                       Total · {formatSize(selectedTotalSize)}
                    </div>
                 </div>
 
@@ -2296,7 +2055,7 @@ const MediaGrid = ({
                         <button onClick={() => handleBulkAction('move_album')} className="activity-selection-action" title="Move to Album"><FolderIcon /></button>
                         <div className="activity-selection-separator" />
                         <div className="activity-selection-character-control" aria-label="Character relationships">
-                            <span className="activity-selection-character-label"><UsersIcon className="w-4 h-4" /><span>Character</span></span>
+                            <span className="activity-selection-character-label"><CharactersIcon className="w-4 h-4" /><span>Character</span></span>
                             <button onClick={() => openCharacterLinkPrompt(selectedAssetObjects)} className="activity-selection-character-button" title="Link selected to Character" aria-label="Link selected media to a character">+</button>
                             {selectedCharacterNames.length > 0 && (
                                 <button onClick={() => openCharacterUnlinkPrompt(selectedAssetObjects)} className="activity-selection-character-button activity-selection-character-button--remove" title="Unlink selected from Character" aria-label="Unlink selected media from a character">−</button>
@@ -2498,6 +2257,7 @@ const MediaGrid = ({
           isOpen={actionPrompt !== null} 
           onClose={() => setActionPrompt(null)} 
           config={actionPrompt} 
+          focusEnabled={!showTagCreator}
       />
 
       <TagCreatorModal 
@@ -2505,7 +2265,6 @@ const MediaGrid = ({
           onClose={() => setShowTagCreator(false)}
           mediaList={mediaList}
           onCreated={() => {
-              window.dispatchEvent(new Event('media-needs-refresh'));
               // Re-open tag prompt if we had an active asset
               if (activeAssetForCreation) {
                    // Optional: some delay or logic to refresh options in prompt
@@ -2522,7 +2281,6 @@ const MediaGrid = ({
           }}
           mediaList={mediaList}
           onCreated={(char) => {
-              window.dispatchEvent(new Event('media-needs-refresh'));
               const mediaIds = activeCharacterMediaIds.length
                   ? activeCharacterMediaIds
                   : (activeAssetForCreation ? [activeAssetForCreation.id] : []);
@@ -2531,7 +2289,7 @@ const MediaGrid = ({
                       method: 'POST',
                       headers: {'Content-Type': 'application/json'},
                       body: JSON.stringify({ media_ids: mediaIds })
-                  }).then(() => window.dispatchEvent(new Event('media-needs-refresh')));
+                  }).then(() => requestMediaRefresh({ ids: mediaIds, catalogs: ['characters'] }));
               }
               setActiveCharacterMediaIds([]);
               setActiveAssetForCreation(null);

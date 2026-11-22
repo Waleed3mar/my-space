@@ -486,6 +486,7 @@ class SyncFoundationTests(unittest.TestCase):
                 CREATE TABLE character_media (
                     character_id INTEGER NOT NULL,
                     media_asset_id INTEGER NOT NULL,
+                    linked_at TEXT,
                     PRIMARY KEY(character_id, media_asset_id)
                 );
                 INSERT INTO tags(id, name) VALUES (1, 'Portrait');
@@ -816,6 +817,7 @@ class SyncFoundationTests(unittest.TestCase):
                 CREATE TABLE character_media (
                     character_id INTEGER NOT NULL,
                     media_asset_id INTEGER NOT NULL,
+                    linked_at TEXT,
                     PRIMARY KEY(character_id, media_asset_id)
                 );
                 INSERT INTO media_assets(id, file_path, file_type, file_name)
@@ -938,6 +940,10 @@ class SyncFoundationTests(unittest.TestCase):
                 "SELECT 1 FROM character_media WHERE character_id = ? AND media_asset_id = 10",
                 (character["id"],),
             ).fetchone())
+            self.assertIsNotNone(conn.execute(
+                "SELECT linked_at FROM character_media WHERE character_id = ? AND media_asset_id = 10",
+                (character["id"],),
+            ).fetchone()["linked_at"])
 
             conn.execute("UPDATE tags SET description = 'Desktop wins this edit' WHERE id = ?", (tag["id"],))
             conn.commit()

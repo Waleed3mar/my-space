@@ -298,7 +298,8 @@ class CreativeToolsImportTests(unittest.TestCase):
                     log_callback,
                 )
 
-        asyncio.run(run_download())
+        with self.assertRaisesRegex(RuntimeError, "without producing an output file"):
+            asyncio.run(run_download())
 
         conn = self._connect()
         status = conn.execute("SELECT status FROM download_history").fetchone()["status"]

@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, useEffect } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { API_BASE } from '../config';
 
 const SettingsContext = createContext();
@@ -32,6 +32,25 @@ const DEFAULT_SECTION_VIEW_SETTINGS = {
     },
 };
 
+const DEFAULT_GALLERY_SETTINGS = {
+    layoutMode: 'masonry',
+    cols: 4,
+    gap: 16,
+    zoom: 100,
+    itemPadding: 8,
+    isBlurred: false,
+    topBarWidth: 1000,
+    topBarHeight: 64,
+    bottomBarHeight: 40,
+    mediaBorderRadius: 8,
+    showMediaName: true,
+    hoverAutoplay: true,
+    showBottomBar: true,
+    lazyLoadLimit: 70,
+    galleryTitle: 'GALLERY',
+    hoverQuality: 'webm'
+};
+
 const DEFAULT_GLOBAL_SETTINGS = {
     language: 'en',
     theme: 'dark_default',
@@ -59,6 +78,17 @@ const DEFAULT_GLOBAL_SETTINGS = {
     },
     cardPresentation: DEFAULT_CARD_PRESENTATION,
     roundedUI: DEFAULT_ROUNDED_UI
+};
+
+const readStoredObject = (key, fallback = {}) => {
+    try {
+        const raw = localStorage.getItem(key);
+        if (!raw) return fallback;
+        const parsed = JSON.parse(raw);
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : fallback;
+    } catch {
+        return fallback;
+    }
 };
 
 const mergeGlobalSettings = (savedSettings = {}, legacyGallerySettings = {}) => {
@@ -111,30 +141,13 @@ export const useSettings = () => useContext(SettingsContext);
 
 export const SettingsProvider = ({ children }) => {
     const [gallerySettings, setGallerySettings] = useState(() => {
-        const saved = localStorage.getItem('gallerySettings');
-        return saved ? JSON.parse(saved) : {
-            layoutMode: 'masonry',
-            cols: 4,
-            gap: 16,
-            zoom: 100,
-            itemPadding: 8,
-            isBlurred: false,
-            topBarWidth: 1000,
-            topBarHeight: 64,
-            bottomBarHeight: 40,
-            mediaBorderRadius: 8,
-            showMediaName: true,
-            hoverAutoplay: true,
-            showBottomBar: true,
-            lazyLoadLimit: 70,
-            galleryTitle: 'GALLERY',
-            hoverQuality: 'webm'
-        };
+        const saved = readStoredObject('gallerySettings');
+        return { ...DEFAULT_GALLERY_SETTINGS, ...saved };
     });
 
     const [globalSettings, setGlobalSettings] = useState(() => {
-        const saved = localStorage.getItem('globalSettings');
-        return saved ? mergeGlobalSettings(JSON.parse(saved), gallerySettings) : mergeGlobalSettings({}, gallerySettings);
+        const saved = readStoredObject('globalSettings');
+        return mergeGlobalSettings(saved, gallerySettings);
     });
 
     const [galleryUIState, setGalleryUIState] = useState({
@@ -145,22 +158,18 @@ export const SettingsProvider = ({ children }) => {
     });
 
     const [sectionViewSettings, setSectionViewSettings] = useState(() => {
-        try {
-            const saved = JSON.parse(localStorage.getItem('sectionViewSettings') || '{}');
-            return {
-                ...DEFAULT_SECTION_VIEW_SETTINGS,
-                ...saved,
-                characters: {
-                    ...DEFAULT_SECTION_VIEW_SETTINGS.characters,
-                    ...(saved.characters || {}),
-                },
-            };
-        } catch {
-            return DEFAULT_SECTION_VIEW_SETTINGS;
-        }
+        const saved = readStoredObject('sectionViewSettings');
+        return {
+            ...DEFAULT_SECTION_VIEW_SETTINGS,
+            ...saved,
+            characters: {
+                ...DEFAULT_SECTION_VIEW_SETTINGS.characters,
+                ...(saved.characters || {}),
+            },
+        };
     });
 
-    const updateGalleryUIState = (updates) => setGalleryUIState(p => ({ ...p, ...updates }));
+    const updateGalleryUIState = useCallback((updates) => setGalleryUIState(p => ({ ...p, ...updates })), []);
 
     useEffect(() => {
         localStorage.setItem('gallerySettings', JSON.stringify(gallerySettings));
@@ -196,33 +205,13 @@ export const SettingsProvider = ({ children }) => {
 
     useEffect(() => {
         localStorage.setItem('globalSettings', JSON.stringify(globalSettings));
-        
+    }, [globalSettings]);
+
+    useEffect(() => {
         // ── Apply theme via data-theme attribute ──
         // All visual changes are driven by CSS variables in index.css
         const theme = globalSettings.theme || 'dark_default';
         document.documentElement.setAttribute('data-theme', theme);
-
-        // One corner language for the whole application. Components can still
-        // opt into their existing advanced overrides, but the shared tokens
-        // now always resolve from the single Rounded UI control.
-        const roundedUI = globalSettings.roundedUI || DEFAULT_ROUNDED_UI;
-        const configuredRadius = Math.max(0, Math.min(32, Number(roundedUI.radius ?? 16) || 0));
-        const globalRadius = roundedUI.enabled ? configuredRadius : 0;
-        const radiusValue = `${globalRadius}px`;
-        document.documentElement.dataset.roundedUi = roundedUI.enabled ? 'on' : 'off';
-        document.documentElement.style.setProperty('--ui-radius-global', radiusValue);
-
-        const iconVariant = globalSettings.appIconVariant === 'black' ? 'black' : 'transparent';
-        const iconHref = iconVariant === 'black' ? '/app-icons/blackicon.png' : '/app-icons/transpIco.png';
-        let favicon = document.querySelector('link[rel~="icon"]');
-        if (!favicon) {
-            favicon = document.createElement('link');
-            favicon.rel = 'icon';
-            document.head.appendChild(favicon);
-        }
-        favicon.type = 'image/png';
-        favicon.href = iconHref;
-        window.electronAPI?.setAppIcon?.(iconVariant);
 
         // Keep the desktop app's active theme available to the browser companion.
         // The extension also keeps its own offline cache, so a temporary API outage
@@ -239,7 +228,35 @@ export const SettingsProvider = ({ children }) => {
         } else {
             document.body.classList.remove('apple-glass-theme');
         }
+    }, [globalSettings.theme]);
 
+    useEffect(() => {
+        // One corner language for the whole application. Components can still
+        // opt into their existing advanced overrides, but the shared tokens
+        // now always resolve from the single Rounded UI control.
+        const roundedUI = globalSettings.roundedUI || DEFAULT_ROUNDED_UI;
+        const configuredRadius = Math.max(0, Math.min(32, Number(roundedUI.radius ?? 16) || 0));
+        const globalRadius = roundedUI.enabled ? configuredRadius : 0;
+        const radiusValue = `${globalRadius}px`;
+        document.documentElement.dataset.roundedUi = roundedUI.enabled ? 'on' : 'off';
+        document.documentElement.style.setProperty('--ui-radius-global', radiusValue);
+    }, [globalSettings.roundedUI]);
+
+    useEffect(() => {
+        const iconVariant = globalSettings.appIconVariant === 'black' ? 'black' : 'transparent';
+        const iconHref = iconVariant === 'black' ? '/app-icons/blackicon.png' : '/app-icons/transpIco.png';
+        let favicon = document.querySelector('link[rel~="icon"]');
+        if (!favicon) {
+            favicon = document.createElement('link');
+            favicon.rel = 'icon';
+            document.head.appendChild(favicon);
+        }
+        favicon.type = 'image/png';
+        favicon.href = iconHref;
+        window.electronAPI?.setAppIcon?.(iconVariant);
+    }, [globalSettings.appIconVariant]);
+
+    useEffect(() => {
         // Inject / remove Custom CSS
         let styleEl = document.getElementById('user-custom-css');
         if (globalSettings.customCSSEnabled && globalSettings.customCSS?.trim()) {
@@ -252,31 +269,43 @@ export const SettingsProvider = ({ children }) => {
         } else if (styleEl) {
             styleEl.textContent = '';
         }
-    }, [globalSettings]);
+    }, [globalSettings.customCSSEnabled, globalSettings.customCSS]);
 
-    const updateGallerySettings = (updates) => setGallerySettings(p => ({ ...p, ...updates }));
-    const updateGlobalSettings = (updates) => setGlobalSettings(p => ({ ...p, ...updates }));
-    const updateSectionViewSettings = (section, updates) => setSectionViewSettings(current => ({
+    const updateGallerySettings = useCallback((updates) => setGallerySettings(p => ({ ...p, ...updates })), []);
+    const updateGlobalSettings = useCallback((updates) => setGlobalSettings(p => ({ ...p, ...updates })), []);
+    const updateSectionViewSettings = useCallback((section, updates) => setSectionViewSettings(current => ({
         ...current,
         [section]: {
             ...(current[section] || {}),
             ...updates,
         },
-    }));
-    const resetGalleryBarSizes = () => updateGallerySettings({ topBarWidth: 1000, topBarHeight: 64, bottomBarHeight: 40 });
+    })), []);
+    const resetGalleryBarSizes = useCallback(() => updateGallerySettings({ topBarWidth: 1000, topBarHeight: 64, bottomBarHeight: 40 }), [updateGallerySettings]);
+
+    const contextValue = useMemo(() => ({
+        gallerySettings,
+        updateGallerySettings,
+        resetGalleryBarSizes,
+        globalSettings,
+        updateGlobalSettings,
+        sectionViewSettings,
+        updateSectionViewSettings,
+        galleryUIState,
+        updateGalleryUIState,
+    }), [
+        gallerySettings,
+        updateGallerySettings,
+        resetGalleryBarSizes,
+        globalSettings,
+        updateGlobalSettings,
+        sectionViewSettings,
+        updateSectionViewSettings,
+        galleryUIState,
+        updateGalleryUIState,
+    ]);
 
     return (
-        <SettingsContext.Provider value={{ 
-            gallerySettings, 
-            updateGallerySettings, 
-            resetGalleryBarSizes,
-            globalSettings, 
-            updateGlobalSettings,
-            sectionViewSettings,
-            updateSectionViewSettings,
-            galleryUIState,
-            updateGalleryUIState
-        }}>
+        <SettingsContext.Provider value={contextValue}>
             {children}
         </SettingsContext.Provider>
     );

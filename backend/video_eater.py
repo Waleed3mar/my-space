@@ -105,21 +105,28 @@ def extract_smart_filename(url):
 
 # Async Wrapper
 async def download_segment_task(url: str, start_raw: str, end_raw: str, tags, log_callback):
-    loop = asyncio.get_event_loop()
+    loop = asyncio.get_running_loop()
     await loop.run_in_executor(None, _execute_download, url, start_raw, end_raw, tags, log_callback, loop)
 
 def _execute_download(url: str, start_raw: str, end_raw: str, tags, log_callback, loop):
     if isinstance(tags, str):
         tags = [tags]
-    tags = [str(tag).strip() for tag in (tags or []) if str(tag).strip()]
-    tags = list(dict.fromkeys(tags))
+    normalized_tags = []
+    seen_tags = set()
+    for tag in tags or []:
+        value = str(tag).strip()
+        key = value.casefold()
+        if value and key not in seen_tags:
+            normalized_tags.append(value)
+            seen_tags.add(key)
+    tags = normalized_tags
     tag_text = " ".join(tags)
     start_hms = parse_smart_time(start_raw)
     end_hms = parse_smart_time(end_raw)
     
     if not start_hms or not end_hms:
         asyncio.run_coroutine_threadsafe(log_callback(f"[Error] Invalid time parse for {start_raw}-{end_raw}", None, "error"), loop)
-        return
+        raise ValueError(f"Invalid segment time: {start_raw}-{end_raw}")
 
     hash_str = hashlib.md5(f"{url}{start_hms}{end_hms}".encode('utf-8')).hexdigest()
     
@@ -277,5 +284,6 @@ def _execute_download(url: str, start_raw: str, end_raw: str, tags, log_callback
         c.execute("UPDATE download_history SET status = 'error' WHERE hash_id = ?", (hash_str,))
         conn.commit()
         asyncio.run_coroutine_threadsafe(log_callback(f"[Video Eater Error] {str(e)}", None, "error"), loop)
+        raise
     finally:
         conn.close()

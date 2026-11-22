@@ -1287,6 +1287,13 @@ html.gallery-is-active .app-brand.is-animated::after {
   background: var(--ui-surface-raised);
 }
 
+.entity-toolbar__search-hint {
+  flex: 0 0 auto;
+  color: var(--ui-text-muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
 .entity-toolbar__work-actions {
   flex: 0 0 auto;
   display: flex;

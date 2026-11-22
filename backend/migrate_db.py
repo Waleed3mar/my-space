@@ -85,7 +85,7 @@ def migrate():
                         videos_e = 1 if loc.get('videos', True) else 0
                         
                         try:
-                            cursor.execute("INSERT INTO scan_locations (path, is_active, images_enabled, videos_enabled) VALUES (?, ?, ?, ?)", 
+                            cursor.execute("INSERT INTO scan_locations (path, is_active, images_enabled, videos_enabled, created_at) VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)",
                                            (path, is_active, images_e, videos_e))
                         except sqlite3.IntegrityError:
                             pass

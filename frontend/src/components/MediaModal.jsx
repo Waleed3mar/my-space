@@ -1,10 +1,11 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { API_BASE } from '../config';
 import { VideoPlayerWithMarkers } from './VideoPlayerWithMarkers';
 import { DynamicFieldsManager } from './DynamicFieldsManager';
 import { VisualDetailIcon } from './icons/ToolbarIcons.jsx';
 import { getSurfaceBackdropMotion, getSurfaceContentMotion, getSurfaceLayoutProps } from '../utils/openSurfaceMotion';
+import { requestMediaRefresh } from '../lib/mediaLibraryEvents';
 
 const XIcon = () => <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" className="w-4 h-4"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>;
 const ChevronLeftIcon = () => <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" className="w-4 h-4"><path strokeLinecap="round" strokeLinejoin="round" d="M15 19l-7-7 7-7"/></svg>;
@@ -67,6 +68,8 @@ export function MediaModal({ media, mediaList = [], onClose, onNext, onPrev, onS
             return false;
         }
     });
+    const dialogRef = useRef(null);
+    const returnFocusRef = useRef(null);
 
     useEffect(() => {
         try {
@@ -91,6 +94,18 @@ export function MediaModal({ media, mediaList = [], onClose, onNext, onPrev, onS
         && originCanBeShown
         && !relatedMedia.some(item => item.id === relatedOrigin.item.id)
     ) ? [relatedOrigin.item, ...relatedMedia] : relatedMedia;
+
+    useEffect(() => {
+        returnFocusRef.current = document.activeElement instanceof HTMLElement
+            ? document.activeElement
+            : null;
+        const frame = window.requestAnimationFrame(() => dialogRef.current?.focus());
+        return () => {
+            window.cancelAnimationFrame(frame);
+            const target = returnFocusRef.current;
+            if (target?.isConnected) target.focus();
+        };
+    }, []);
 
     useEffect(() => {
         if (!media) return;
@@ -134,6 +149,28 @@ export function MediaModal({ media, mediaList = [], onClose, onNext, onPrev, onS
     useEffect(() => {
         if (suspendShortcuts) return undefined;
         const onKey = (e) => {
+            if (e.key === 'Tab' && dialogRef.current) {
+                const focusable = [...dialogRef.current.querySelectorAll(
+                    'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+                )].filter(node => node instanceof HTMLElement && node.offsetParent !== null);
+                if (!focusable.length) {
+                    e.preventDefault();
+                    dialogRef.current.focus();
+                    return;
+                }
+                const first = focusable[0];
+                const last = focusable[focusable.length - 1];
+                if (e.shiftKey && document.activeElement === first) {
+                    e.preventDefault();
+                    last.focus();
+                    return;
+                }
+                if (!e.shiftKey && document.activeElement === last) {
+                    e.preventDefault();
+                    first.focus();
+                    return;
+                }
+            }
             if (e.key === 'Escape') {
                 e.preventDefault();
                 if (isFullscreenMedia) setIsFullscreenMedia(false);
@@ -178,10 +215,32 @@ export function MediaModal({ media, mediaList = [], onClose, onNext, onPrev, onS
                 body: JSON.stringify({ custom_fields: newFields })
             });
             if (!res.ok) throw new Error(`Custom fields update failed: HTTP ${res.status}`);
-            window.dispatchEvent(new Event('media-needs-refresh'));
+            requestMediaRefresh({ ids: [media.id] });
         } catch (error) {
             console.error(error);
+            throw error;
         }
+    };
+
+    const selectRelatedMedia = (item) => {
+        const inCurrentScope = mediaList.find(candidate => candidate.id === item.id);
+        const canonical = inCurrentScope || normalizeRelatedItem(item);
+        setRelatedOrigin({
+            forMediaId: item.id,
+            item: normalizeRelatedItem({ ...media, match_score: item.match_score }),
+        });
+
+        if (inCurrentScope) {
+            onSelect?.(canonical, mediaList);
+            return;
+        }
+
+        const scopeMap = new Map();
+        [media, ...displayedRelatedMedia].forEach(scopeItem => {
+            const scoped = mediaList.find(candidate => candidate.id === scopeItem.id) || normalizeRelatedItem(scopeItem);
+            scopeMap.set(scoped.id, scoped);
+        });
+        onSelect?.(canonical, [...scopeMap.values()]);
     };
 
     return (
@@ -197,6 +256,11 @@ export function MediaModal({ media, mediaList = [], onClose, onNext, onPrev, onS
             
             {/* Main Modal Layout */}
             <motion.div 
+                ref={dialogRef}
+                role="dialog"
+                aria-modal="true"
+                aria-label={`Media viewer: ${media.file_name || 'media'}`}
+                tabIndex={-1}
                 {...getSurfaceLayoutProps(openAnimationMode, 'media', media.id)}
                 {...getSurfaceContentMotion(openAnimationMode)}
                 className="media-viewer-shell relative z-[1] flex h-full w-full flex-col"
@@ -356,33 +420,11 @@ export function MediaModal({ media, mediaList = [], onClose, onNext, onPrev, onS
                             <div className="flex-1 flex items-center justify-center text-slate-500"><div className="w-6 h-6 border-2 border-slate-600 border-t-pink-500 rounded-full animate-spin"></div></div>
                         ) : displayedRelatedMedia.length > 0 ? (
                             displayedRelatedMedia.map(m => (
-                                <div
+                                <button
+                                    type="button"
                                     key={m.id}
-                                    onClick={() => {
-                                        const inCurrentScope = mediaList.find(item => item.id === m.id);
-                                        const canonical = inCurrentScope || normalizeRelatedItem(m);
-                                        setRelatedOrigin({
-                                            forMediaId: m.id,
-                                            item: normalizeRelatedItem({ ...media, match_score: m.match_score }),
-                                        });
-
-                                        // A Related click must not discard an existing Character/filter scope.
-                                        // If the destination already belongs to the current scope, preserve it so
-                                        // Next/Prev continue walking that same scoped list.
-                                        if (inCurrentScope) {
-                                            onSelect?.(canonical, mediaList);
-                                            return;
-                                        }
-
-                                        // For a Related item outside the current scope, create an explicit Related
-                                        // scope rather than falling back to the global Gallery list.
-                                        const scopeMap = new Map();
-                                        [media, ...displayedRelatedMedia].forEach(item => {
-                                            const scoped = mediaList.find(candidate => candidate.id === item.id) || normalizeRelatedItem(item);
-                                            scopeMap.set(scoped.id, scoped);
-                                        });
-                                        onSelect?.(canonical, [...scopeMap.values()]);
-                                    }}
+                                    onClick={() => selectRelatedMedia(m)}
+                                    aria-label={`Open related media ${m.file_name || ''}`}
                                     className="viewer-card-surface group relative h-full aspect-video flex-shrink-0 cursor-pointer overflow-hidden rounded-xl border transition-colors hover:border-pink-500/50"
                                 >
                                     {m.file_type === 'video' ? (
@@ -394,7 +436,7 @@ export function MediaModal({ media, mediaList = [], onClose, onNext, onPrev, onS
                                         <div className="text-[10px] text-white truncate max-w-[120px] font-bold">{m.file_name}</div>
                                     </div>
                                     <div className="absolute top-1 right-1 px-1.5 py-0.5 rounded bg-black/60 text-[8px] font-black text-pink-400">Score {m.match_score}</div>
-                                </div>
+                                </button>
                             ))
                         ) : (
                             <div className="flex-1 flex items-center justify-center text-slate-600 text-xs font-semibold">No highly related items.</div>

@@ -1,10 +1,11 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useSettings } from '../context/SettingsContext';
 import { API_BASE } from '../config';
 import { MissingDimensionsModal } from './MissingDimensionsModal';
 import PluginsManager from './PluginsManager';
 import DesktopSyncSettings from './DesktopSyncSettings';
 import { confirmActivity, notifyActivity } from '../lib/activityCenter';
+import { useHomeSettingsConfig } from '../hooks/useHomeSettingsConfig';
 
 const requireApiSuccess = async (response, fallbackMessage) => {
     const data = await response.json().catch(() => ({}));
@@ -106,16 +107,7 @@ const SettingsDashboard = () => {
             },
         },
     });
-    const [homeConfig, setHomeConfig] = useState({ 
-        background: { type: 'particles', filePath: '' }, 
-        sections: [],
-        welcomeTitle: 'Welcome to Workspace',
-        welcomeSubtitle: 'Immerse yourself in your infinite library'
-    });
-    const [homeSaveError, setHomeSaveError] = useState('');
-    const homeSaveQueueRef = useRef(Promise.resolve());
-    const homeEtagRef = useRef(null);
-    const homeSaveConflictRef = useRef(false);
+    const { homeConfig, homeSaveError, saveHomeConfig } = useHomeSettingsConfig();
     
     // Management States
     const [scanLocations, setScanLocations] = useState([]);
@@ -133,33 +125,6 @@ const SettingsDashboard = () => {
     const [availableBrandFonts, setAvailableBrandFonts] = useState([]);
 
     useEffect(() => {
-        // Load Settings
-        fetch(`${API_BASE}/api/settings/home_config`)
-            .then(async (response) => {
-                const etag = response.headers.get('ETag');
-                const data = await requireApiSuccess(response, 'Failed to load Home settings');
-                if (!etag) throw new Error('Home settings version header is missing.');
-                homeEtagRef.current = etag;
-                homeSaveConflictRef.current = false;
-                setHomeSaveError('');
-                return data;
-            })
-            .then(data => {
-                if (!data.value) return;
-                const parsed = JSON.parse(data.value);
-                if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
-                setHomeConfig(current => ({
-                    ...current,
-                    ...parsed,
-                    background: { ...current.background, ...(parsed.background || {}) },
-                    sections: Array.isArray(parsed.sections) ? parsed.sections : [],
-                }));
-            })
-            .catch((error) => {
-                console.error('Failed to load Home settings', error);
-                setHomeSaveError(error.message || 'Failed to load Home settings.');
-            });
-        
         const loadManagementData = async () => {
              try {
                  const [locsRes, detailGroupsRes] = await Promise.all([
@@ -202,47 +167,6 @@ const SettingsDashboard = () => {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ value: JSON.stringify(newLocations) })
         });
-    };
-
-    const saveHomeConfig = (newConfig) => {
-        setHomeConfig(newConfig);
-        if (homeSaveConflictRef.current) return homeSaveQueueRef.current;
-        // Settings inputs can emit several updates in quick succession. Serialize
-        // writes so an older request cannot finish after a newer request and leave
-        // stale Home configuration persisted on disk.
-        homeSaveQueueRef.current = homeSaveQueueRef.current
-            .catch(() => {})
-            .then(async () => {
-            const etag = homeEtagRef.current;
-            if (!etag) throw new Error('Home version is unavailable. Reload Settings before saving.');
-            const response = await fetch(`${API_BASE}/api/settings/home_config`, {
-                method: 'PUT',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'If-Match': etag,
-                },
-                body: JSON.stringify({ value: JSON.stringify(newConfig) })
-            });
-            if ([409, 412, 428].includes(response.status)) {
-                const data = await response.json().catch(() => ({}));
-                homeSaveConflictRef.current = true;
-                const message = data.detail || 'Home changed on another device. Reload Settings before saving.';
-                setHomeSaveError(message);
-                const error = new Error(message);
-                error.code = 'HOME_CONFIG_CONFLICT';
-                throw error;
-            }
-            if (!response.ok) throw new Error(`Home settings save failed (${response.status})`);
-            homeEtagRef.current = response.headers.get('ETag') || etag;
-            setHomeSaveError('');
-        })
-        .catch((error) => {
-            if (error?.code !== 'HOME_CONFIG_CONFLICT') {
-                setHomeSaveError(error.message || 'Failed to persist Home settings.');
-            }
-            console.error('Failed to persist Home settings', error);
-        });
-        return homeSaveQueueRef.current;
     };
 
     const refreshVisualDetailGroups = async () => {

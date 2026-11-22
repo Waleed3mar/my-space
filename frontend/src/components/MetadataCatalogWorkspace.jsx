@@ -14,6 +14,7 @@ import {
 } from './icons/ToolbarIcons.jsx';
 import { useSettings } from '../context/SettingsContext';
 import { getMediaPreviewSources, handleMediaPreviewError } from '../utils/mediaPreview';
+import { confirmActivity } from '../lib/activityCenter';
 
 const META = {
     tags: { title: 'Tags', singular: 'Tag', endpoint: 'tags', accent: 'var(--section-tags)' },
@@ -147,10 +148,14 @@ export default function MetadataCatalogWorkspace({ kind = 'tags', onOpenEntity, 
     }, [meta.endpoint, meta.title]);
 
     useEffect(() => {
+        const handleMediaRefresh = (event) => {
+            if (Array.isArray(event?.detail?.ids) && !event.detail?.catalogs?.includes(kind)) return;
+            void load();
+        };
         load();
-        window.addEventListener('media-needs-refresh', load);
-        return () => window.removeEventListener('media-needs-refresh', load);
-    }, [load]);
+        window.addEventListener('media-needs-refresh', handleMediaRefresh);
+        return () => window.removeEventListener('media-needs-refresh', handleMediaRefresh);
+    }, [kind, load]);
 
     useEffect(() => {
         const syncRoute = () => setDetailId(readDetailId(kind));
@@ -215,7 +220,6 @@ export default function MetadataCatalogWorkspace({ kind = 'tags', onOpenEntity, 
             const created = await requireJson(response, `${meta.singular} creation failed`);
             setShowCreate(false);
             await load();
-            window.dispatchEvent(new Event('media-needs-refresh'));
             return created;
         } catch (createError) {
             setError(createError.message || `${meta.singular} creation failed`);
@@ -292,7 +296,7 @@ export default function MetadataCatalogWorkspace({ kind = 'tags', onOpenEntity, 
     };
 
     const removeItem = async (item) => {
-        if (!window.confirm(`Delete ${meta.singular.toLowerCase()} “${item.name}”?`)) return false;
+        if (!(await confirmActivity(`Delete ${meta.singular.toLowerCase()} “${item.name}”?`, { title: 'Delete item?', confirmLabel: 'Yes, delete', tone: 'danger' }))) return false;
         setBusy(true);
         setError('');
         try {

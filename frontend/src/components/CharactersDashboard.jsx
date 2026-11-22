@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { API_BASE } from '../config';
+import { requestMediaRefresh } from '../lib/mediaLibraryEvents';
 import MediaGrid from './MediaGrid';
 import { DynamicFieldsManager } from './DynamicFieldsManager';
 import CharacterCreator from './CharacterCreator.jsx';
@@ -42,7 +43,7 @@ import {
     VisualDetailIcon,
 } from './icons/ToolbarIcons.jsx';
 import { useSettings } from '../context/SettingsContext';
-import { toggleActivityDrawer } from '../lib/activityCenter';
+import { confirmActivity, notifyActivity, toggleActivityDrawer } from '../lib/activityCenter';
 import { getOpenSurfaceMode, getSurfaceBackdropMotion, getSurfaceContentMotion, getSurfaceLayoutProps } from '../utils/openSurfaceMotion';
 import { cardPresentationClasses, resolveCardPresentation } from '../utils/cardPresentation';
 
@@ -356,7 +357,9 @@ export function CharactersDashboard({ mediaList, onSelect, onCreateVisualDetail,
             }
         };
 
-        const handleMediaRefresh = () => {
+        const handleMediaRefresh = (event) => {
+            const catalogs = event?.detail?.catalogs;
+            if (Array.isArray(event?.detail?.ids) && !catalogs?.includes('characters')) return;
             linkedMediaCacheRef.current.delete(cacheKey);
             setLinkedMediaLoading(true);
             fetchLinkedMedia();
@@ -548,13 +551,13 @@ export function CharactersDashboard({ mediaList, onSelect, onCreateVisualDetail,
 
     const handleDelete = async (e, id) => {
         e.stopPropagation();
-        if (!confirm("Are you sure you want to delete this character and all its media links?")) return;
+        if (!(await confirmActivity('The character and all its media links will be deleted. The media files stay on disk.', { title: 'Delete this character?', confirmLabel: 'Yes, delete', tone: 'danger' }))) return;
         try {
             const res = await fetch(`${API_BASE}/api/characters/${id}`, { method: 'DELETE' });
             if (!res.ok) throw new Error("Delete failed");
             fetchCharacters();
         } catch(err) {
-            alert(err.message);
+            notifyActivity({ level: 'error', source: 'Characters', title: 'Delete failed', message: err.message });
         }
     }
 
@@ -895,7 +898,7 @@ export function CharactersDashboard({ mediaList, onSelect, onCreateVisualDetail,
                 )}
             </SectionCommandBar>}
 
-            {portalTarget && !characterSurfaceOpen && createPortal(
+            {isActive && portalTarget && !characterSurfaceOpen && createPortal(
                 <div
                     className="activity-context-strip"
                     onClick={(event) => {
@@ -1167,6 +1170,7 @@ export function CharactersDashboard({ mediaList, onSelect, onCreateVisualDetail,
                             <div className="flex min-h-0 flex-1 flex-col bg-slate-950">
                                 <div className="min-h-0 flex-1 relative overflow-hidden">
                                     {quickSurfaceContentReady ? <MediaGrid
+                                        isActive={isActive}
                                         mediaList={linkedMedia}
                                         groupedMedia={null}
                                         onSelect={(media, scopeList) => onSelect?.(media, scopeList?.length ? scopeList : linkedMedia)}
@@ -1280,8 +1284,8 @@ export function CharactersDashboard({ mediaList, onSelect, onCreateVisualDetail,
                 mediaList={mediaList}
                 linkedMedia={mediaPickerCharacter?.id === activeCharacterId ? linkedMedia : []}
                 onClose={() => setMediaPickerCharacterId(null)}
-                onLinked={() => {
-                    window.dispatchEvent(new CustomEvent('media-needs-refresh'));
+                onLinked={(result) => {
+                    requestMediaRefresh({ ids: result?.media_ids || [], catalogs: ['characters'] });
                     fetchCharacters(false);
                 }}
             />

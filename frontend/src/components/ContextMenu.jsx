@@ -3,18 +3,36 @@ import { motion, AnimatePresence } from 'framer-motion';
 
 export function ContextMenu({ menuState, onClose, onAction, characterContextId = null }) {
     const menuRef = useRef(null);
+    const returnFocusRef = useRef(null);
+    const onCloseRef = useRef(onClose);
+
+    useEffect(() => {
+        onCloseRef.current = onClose;
+    }, [onClose]);
 
     // Close on outside click
     useEffect(() => {
+        if (!menuState?.asset) return undefined;
+        returnFocusRef.current = document.activeElement instanceof HTMLElement
+            ? document.activeElement
+            : null;
+        const frame = window.requestAnimationFrame(() => {
+            menuRef.current?.querySelector('[role="menuitem"]')?.focus();
+        });
         const handleClickOutside = (e) => {
             if (menuRef.current && !menuRef.current.contains(e.target)) {
-                onClose();
+                onCloseRef.current?.();
             }
         };
         // Use capture to ensure it fires before other element click handlers
         document.addEventListener('mousedown', handleClickOutside, true);
-        return () => document.removeEventListener('mousedown', handleClickOutside, true);
-    }, [onClose]);
+        return () => {
+            window.cancelAnimationFrame(frame);
+            document.removeEventListener('mousedown', handleClickOutside, true);
+            const target = returnFocusRef.current;
+            if (target?.isConnected) target.focus();
+        };
+    }, [menuState]);
 
     if (!menuState || !menuState.asset) return null;
 
@@ -35,6 +53,25 @@ export function ContextMenu({ menuState, onClose, onAction, characterContextId =
                 className="fixed z-[99999] bg-slate-900 border border-slate-700/60 shadow-2xl rounded-lg py-2 w-64 backdrop-blur-xl"
                 style={{ top: renderY, left: renderX }}
                 onContextMenu={(e) => e.preventDefault()}
+                role="menu"
+                aria-label={isMultiSelection ? `${selectionCount} selected media actions` : `${asset.file_name} actions`}
+                onKeyDown={(event) => {
+                    const items = [...menuRef.current.querySelectorAll('[role="menuitem"]')];
+                    if (!items.length) return;
+                    if (event.key === 'Escape') {
+                        event.preventDefault();
+                        onClose();
+                        return;
+                    }
+                    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+                    event.preventDefault();
+                    const index = Math.max(0, items.indexOf(document.activeElement));
+                    const nextIndex = event.key === 'Home' ? 0
+                        : event.key === 'End' ? items.length - 1
+                        : event.key === 'ArrowDown' ? (index + 1) % items.length
+                        : (index - 1 + items.length) % items.length;
+                    items[nextIndex]?.focus();
+                }}
             >
                 {/* Header Context */}
                 <div className="px-4 py-2 border-b border-slate-800 mb-1">
@@ -81,6 +118,7 @@ function MenuItem({ label, icon: IconComponent, onClick }) {
     return (
         <button 
             onClick={onClick}
+            role="menuitem"
             className="w-full text-left px-4 py-2 text-sm text-slate-300 hover:bg-gradient-to-r hover:from-indigo-600 hover:to-indigo-500 hover:text-white flex items-center gap-3 transition-all duration-200"
         >
             <IconComponent className="w-4 h-4 opacity-70" />

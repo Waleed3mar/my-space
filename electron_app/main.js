@@ -1,9 +1,10 @@
-const { app, BrowserWindow, Menu, ipcMain, dialog } = require('electron');
+const { app, BrowserWindow, Menu, ipcMain, dialog, shell } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { spawn, spawnSync, execFile } = require('child_process');
 const http = require('http');
 const os = require('os');
+const { fileURLToPath } = require('url');
 
 // Keep a global reference of the window object, if you don't, the window will
 // be closed automatically when the JavaScript object is garbage collected.
@@ -11,12 +12,57 @@ let mainWindow;
 let pythonProcess;
 let usbTunnelTimer;
 let usbTunnelSweepRunning = false;
+let usbSweepSkips = 0;
+let rendererCloseApproved = false;
+let rendererCloseRequestInFlight = false;
+let usbTransportProbePromise = null;
+let usbTransportSnapshot = {
+  updatedAt: 0,
+  usbTunnelReady: false,
+  usbDeviceConnected: false,
+  usbError: '',
+};
 
 const BACKEND_HOST = '127.0.0.1';
 const BACKEND_PORT = Number(process.env.MY_SPACE_API_PORT || 18472);
 const FRONTEND_PORT = Number(process.env.MY_SPACE_FRONTEND_PORT || 18473);
 const BACKEND_STATUS_PATH = '/api/status';
 const USB_LOCAL_PORT = 18472;
+const TRUSTED_RENDERER_FILE_ROOT = path.resolve(__dirname, '..', 'frontend', 'dist');
+
+const TRUSTED_RENDERER_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+
+function isTrustedRendererUrl(rawUrl) {
+  try {
+    const parsed = new URL(String(rawUrl || ''));
+    if (parsed.protocol === 'file:') {
+      const candidatePath = path.resolve(fileURLToPath(parsed));
+      const relative = path.relative(TRUSTED_RENDERER_FILE_ROOT, candidatePath);
+      return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+    }
+    if (!['http:', 'https:'].includes(parsed.protocol)) return false;
+    if (!TRUSTED_RENDERER_HOSTS.has(parsed.hostname)) return false;
+    const port = Number(parsed.port || (parsed.protocol === 'https:' ? 443 : 80));
+    return port === FRONTEND_PORT;
+  } catch {
+    return false;
+  }
+}
+
+function assertTrustedRenderer(event) {
+  const senderUrl = event?.senderFrame?.url || event?.sender?.getURL?.() || '';
+  if (!isTrustedRendererUrl(senderUrl)) {
+    throw new Error('Rejected privileged IPC from an untrusted renderer');
+  }
+}
+
+function normalizeExternalUrl(rawUrl) {
+  const parsed = new URL(String(rawUrl || ''));
+  if (!['http:', 'https:'].includes(parsed.protocol)) {
+    throw new Error('Only http(s) links can be opened externally');
+  }
+  return parsed.toString();
+}
 
 function resolveAdbExecutable() {
   const executable = process.platform === 'win32' ? 'adb.exe' : 'adb';
@@ -42,10 +88,12 @@ const APP_ICON_PATHS = {
 const getWindowFromEvent = (event) => BrowserWindow.fromWebContents(event.sender);
 
 ipcMain.handle('window:minimize', (event) => {
+  assertTrustedRenderer(event);
   getWindowFromEvent(event)?.minimize();
 });
 
 ipcMain.handle('window:toggle-maximize', (event) => {
+  assertTrustedRenderer(event);
   const target = getWindowFromEvent(event);
   if (!target) return false;
   if (target.isMaximized()) target.unmaximize();
@@ -53,13 +101,28 @@ ipcMain.handle('window:toggle-maximize', (event) => {
   return target.isMaximized();
 });
 
-ipcMain.handle('window:is-maximized', (event) => getWindowFromEvent(event)?.isMaximized() ?? false);
+ipcMain.handle('window:is-maximized', (event) => {
+  assertTrustedRenderer(event);
+  return getWindowFromEvent(event)?.isMaximized() ?? false;
+});
 
 ipcMain.handle('window:close', (event) => {
+  assertTrustedRenderer(event);
   getWindowFromEvent(event)?.close();
 });
 
+ipcMain.handle('window:close-response', (event, allowClose) => {
+  assertTrustedRenderer(event);
+  const target = getWindowFromEvent(event);
+  rendererCloseRequestInFlight = false;
+  if (!target || target.isDestroyed() || !allowClose) return Boolean(allowClose);
+  rendererCloseApproved = true;
+  target.close();
+  return true;
+});
+
 ipcMain.handle('app:set-icon', (event, requestedVariant) => {
+  assertTrustedRenderer(event);
   const target = getWindowFromEvent(event);
   if (!target) return false;
   const variant = requestedVariant === 'black' ? 'black' : 'transparent';
@@ -68,12 +131,20 @@ ipcMain.handle('app:set-icon', (event, requestedVariant) => {
 });
 
 ipcMain.handle('app:select-folder', async (event) => {
+  assertTrustedRenderer(event);
   const target = getWindowFromEvent(event);
   const result = await dialog.showOpenDialog(target || mainWindow, {
     title: 'Choose a My Space media folder',
     properties: ['openDirectory', 'createDirectory'],
   });
   return result.canceled ? '' : (result.filePaths[0] || '');
+});
+
+ipcMain.handle('app:open-external', async (event, rawUrl) => {
+  assertTrustedRenderer(event);
+  const target = normalizeExternalUrl(rawUrl);
+  await shell.openExternal(target);
+  return true;
 });
 
 function getLanAddresses() {
@@ -84,16 +155,22 @@ function getLanAddresses() {
     .filter((value, index, values) => values.indexOf(value) === index);
 }
 
-ipcMain.handle('sync:get-desktop-transport', async () => ({
-  apiPort: BACKEND_PORT,
-  frontendPort: FRONTEND_PORT,
-  usbTunnelReady: await isUsbSyncTunnelReady(),
-  lanAddresses: getLanAddresses(),
-}));
+ipcMain.handle('sync:get-desktop-transport', async (event) => {
+  assertTrustedRenderer(event);
+  const transport = await probeUsbTransport({ maxAgeMs: 5000 });
+  return {
+    apiPort: BACKEND_PORT,
+    frontendPort: FRONTEND_PORT,
+    ...transport,
+    lanAddresses: getLanAddresses(),
+  };
+});
 
-ipcMain.handle('sync:retry-usb-tunnel', async () => ({
-  ready: await setupUsbSyncTunnel(),
-}));
+ipcMain.handle('sync:retry-usb-tunnel', async (event) => {
+  assertTrustedRenderer(event);
+  const transport = await probeUsbTransport({ maxAgeMs: 0, ensureTunnel: true });
+  return { ready: transport.usbTunnelReady, ...transport };
+});
 
 function createWindow() {
   // Create the browser window.
@@ -116,7 +193,30 @@ function createWindow() {
   // Load the React app.
   // In dev, we load localhost. In prod, we'd load the file.
   const startUrl = process.env.ELECTRON_START_URL || `http://localhost:${FRONTEND_PORT}`;
+  if (!isTrustedRendererUrl(startUrl)) {
+    throw new Error(`Refusing to load untrusted renderer URL: ${startUrl}`);
+  }
   mainWindow.loadURL(startUrl);
+
+  mainWindow.webContents.on('will-navigate', (event, targetUrl) => {
+    if (isTrustedRendererUrl(targetUrl)) return;
+    event.preventDefault();
+    try {
+      void shell.openExternal(normalizeExternalUrl(targetUrl));
+    } catch {
+      // Ignore unsupported schemes rather than navigating the privileged renderer.
+    }
+  });
+
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (isTrustedRendererUrl(url)) return { action: 'allow' };
+    try {
+      void shell.openExternal(normalizeExternalUrl(url));
+    } catch {
+      // Unsupported schemes stay blocked inside Electron.
+    }
+    return { action: 'deny' };
+  });
 
   // Remove default window menu (File, Edit, View, Help)
   Menu.setApplicationMenu(null);
@@ -134,7 +234,21 @@ function createWindow() {
   mainWindow.on('maximize', publishMaximizedState);
   mainWindow.on('unmaximize', publishMaximizedState);
 
+  mainWindow.on('close', (event) => {
+    if (rendererCloseApproved) {
+      rendererCloseApproved = false;
+      return;
+    }
+    if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return;
+    event.preventDefault();
+    if (rendererCloseRequestInFlight) return;
+    rendererCloseRequestInFlight = true;
+    mainWindow.webContents.send('window:before-close');
+  });
+
   mainWindow.on('closed', function () {
+    rendererCloseApproved = false;
+    rendererCloseRequestInFlight = false;
     mainWindow = null;
   });
 }
@@ -254,14 +368,24 @@ function runAdb(args) {
   });
 }
 
-async function listUsbDeviceSerials() {
+async function readUsbDeviceState() {
   const output = await runAdb(['devices']);
-  if (output === null) return [];
-  return output.split(/\r?\n/)
+  if (output === null) {
+    return {
+      serials: [],
+      error: 'ADB is unavailable or did not respond. Check Android platform-tools and USB debugging.',
+    };
+  }
+  const serials = output.split(/\r?\n/)
     .slice(1)
     .map((line) => line.trim().split(/\s+/))
     .filter(([serial, state]) => serial && state === 'device' && !serial.includes(':') && !serial.startsWith('emulator-'))
     .map(([serial]) => serial);
+  return { serials, error: '' };
+}
+
+async function listUsbDeviceSerials() {
+  return (await readUsbDeviceState()).serials;
 }
 
 async function hasUsbSyncTunnel(serial) {
@@ -282,32 +406,65 @@ async function isUsbSyncTunnelReady() {
   return false;
 }
 
-async function setupUsbSyncTunnel({ quiet = false } = {}) {
-  const serials = await listUsbDeviceSerials();
-  if (!serials.length) {
-    if (!quiet) console.warn('USB sync tunnel unavailable. Connect an Android device with USB debugging enabled and retry.');
-    return false;
+async function probeUsbTransport({ maxAgeMs = 5000, ensureTunnel = false } = {}) {
+  const now = Date.now();
+  if (!ensureTunnel && usbTransportSnapshot.updatedAt && now - usbTransportSnapshot.updatedAt <= maxAgeMs) {
+    return { ...usbTransportSnapshot };
+  }
+  if (usbTransportProbePromise) {
+    const pending = await usbTransportProbePromise;
+    if (!ensureTunnel || pending.usbTunnelReady || pending.usbError) return pending;
+    return probeUsbTransport({ maxAgeMs: 0, ensureTunnel: true });
   }
 
-  let readyCount = 0;
-  for (const serial of serials) {
-    if (await hasUsbSyncTunnel(serial)) {
-      readyCount += 1;
-      continue;
+  usbTransportProbePromise = (async () => {
+    const state = await readUsbDeviceState();
+    let usbTunnelReady = false;
+
+    if (!state.error) {
+      for (const serial of state.serials) {
+        if (await hasUsbSyncTunnel(serial)) {
+          usbTunnelReady = true;
+          continue;
+        }
+        if (ensureTunnel) {
+          const output = await runAdb(['-s', serial, 'reverse', `tcp:${USB_LOCAL_PORT}`, `tcp:${BACKEND_PORT}`]);
+          if (output !== null && await hasUsbSyncTunnel(serial)) usbTunnelReady = true;
+        }
+      }
     }
-    const output = await runAdb(['-s', serial, 'reverse', `tcp:${USB_LOCAL_PORT}`, `tcp:${BACKEND_PORT}`]);
-    if (output !== null && await hasUsbSyncTunnel(serial)) readyCount += 1;
-  }
-  const ready = readyCount > 0;
+
+    usbTransportSnapshot = {
+      updatedAt: Date.now(),
+      usbTunnelReady,
+      usbDeviceConnected: state.serials.length > 0,
+      usbError: state.error,
+    };
+    return { ...usbTransportSnapshot };
+  })().finally(() => {
+    usbTransportProbePromise = null;
+  });
+  return usbTransportProbePromise;
+}
+
+async function setupUsbSyncTunnel({ quiet = false } = {}) {
+  const state = await probeUsbTransport({ maxAgeMs: 0, ensureTunnel: true });
+  const ready = state.usbTunnelReady;
   if (!quiet) {
-    if (ready) console.log(`USB sync tunnel ready on ${readyCount}/${serials.length} device(s): ${USB_LOCAL_PORT} -> ${BACKEND_PORT}.`);
-    else console.warn('USB sync tunnel unavailable. Connect an Android device with USB debugging enabled and retry.');
+    if (ready) console.log(`USB sync tunnel ready: ${USB_LOCAL_PORT} -> ${BACKEND_PORT}.`);
+    else console.warn(state.usbError || 'USB sync tunnel unavailable. Connect an Android device with USB debugging enabled and retry.');
   }
   return ready;
 }
 
 async function maintainUsbSyncTunnels() {
   if (usbTunnelSweepRunning) return;
+  // While ADB is unavailable, probe only on every 5th tick (~30 s) instead of every 6 s.
+  if (usbTransportSnapshot.usbError && usbSweepSkips < 4) {
+    usbSweepSkips += 1;
+    return;
+  }
+  usbSweepSkips = 0;
   usbTunnelSweepRunning = true;
   try {
     await setupUsbSyncTunnel({ quiet: true });

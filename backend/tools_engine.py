@@ -3,11 +3,12 @@ import json
 import shutil
 import hashlib
 from typing import List
-from database import delete_media_asset_record, get_db_connection, sync_media_taxonomy_tags
+from database import delete_media_asset_record, get_db_connection, remove_media_asset_sidecars, sync_media_taxonomy_tags
 from scanner import _get_file_metadata, _parse_resolution
 
 _BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 TOOLS_DATA_DIR = os.path.join(_BASE_DIR, "tools_data", "perchance")
+MAX_PERCHANCE_FILE_BYTES = 25 * 1024 * 1024
 
 def ensure_tools_dir():
     os.makedirs(TOOLS_DATA_DIR, exist_ok=True)
@@ -57,6 +58,12 @@ def save_perchance_session(metadata_json: str, image_files: List):
     
     # Save images
     for idx, file in enumerate(image_files):
+        file.file.seek(0, os.SEEK_END)
+        file_size_on_upload = file.file.tell()
+        file.file.seek(0)
+        if file_size_on_upload > MAX_PERCHANCE_FILE_BYTES:
+            raise ValueError("Perchance files must be 25 MB or smaller")
+
         # Calculate Hash for Deduplication
         file_bytes = file.file.read()
         file.file.seek(0)
@@ -67,8 +74,7 @@ def save_perchance_session(metadata_json: str, image_files: List):
         if cursor.fetchone():
             continue # Skip duplicates
             
-        filename = file.filename
-        file_path = os.path.join(session_dir, filename)
+        filename = os.path.basename(file.filename or f"image-{idx}") or f"image-{idx}"
         
         # If the file exists on disk with the same name, we can append a random str or just use the hash!
         # Since hash is unique, let's prefix it to guarantee safely avoiding overwrites if name collides
@@ -129,21 +135,22 @@ def get_sessions():
     conn = get_db_connection()
     cursor = conn.cursor()
     
-    # Get all sessions ordered by date
+    # Fetch the thumbnail in the same query; the previous per-session SELECT made
+    # this endpoint progressively slower as session history grew.
     cursor.execute('''
-        SELECT * FROM ai_sessions ORDER BY created_at DESC
+        SELECT s.*,
+               (
+                   SELECT i.file_path
+                   FROM ai_session_images i
+                   WHERE i.session_id = s.id
+                   ORDER BY i.id ASC
+                   LIMIT 1
+               ) AS thumbnail
+        FROM ai_sessions s
+        ORDER BY s.created_at DESC
     ''')
     sessions = [dict(row) for row in cursor.fetchall()]
-    
-    # Attaching the first image as thumbnail for each session
-    # Doing this in python to avoid complex group by logic for now, or could do a join
-    for session in sessions:
-        cursor.execute('''
-            SELECT file_path FROM ai_session_images WHERE session_id = ? LIMIT 1
-        ''', (session['id'],))
-        row = cursor.fetchone()
-        session['thumbnail'] = row['file_path'] if row else None
-        
+
     conn.close()
     return sessions
 
@@ -171,6 +178,7 @@ def delete_perchance_session(session_id):
     cursor = conn.cursor()
     removed_media = 0
     media_rows = []
+    marker_sidecars = []
 
     try:
         # Perchance images are also registered in the shared Gallery.  Capture
@@ -190,7 +198,7 @@ def delete_perchance_session(session_id):
             media_rows.extend(cursor.fetchall())
 
         for media_row in media_rows:
-            delete_media_asset_record(conn, media_row['id'])
+            marker_sidecars.extend(delete_media_asset_record(conn, media_row['id']))
             removed_media += 1
 
         cursor.execute('DELETE FROM ai_session_images WHERE session_id = ?', (session_id,))
@@ -208,6 +216,7 @@ def delete_perchance_session(session_id):
         from scanner import remove_media_cache
         for media_row in media_rows:
             remove_media_cache(media_row['id'], media_row['file_path'])
+        remove_media_asset_sidecars(marker_sidecars)
     except Exception:
         pass
 

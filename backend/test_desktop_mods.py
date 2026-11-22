@@ -146,6 +146,38 @@ class DesktopModsTests(unittest.TestCase):
         self.assertTrue((previous / "old.txt").exists())
         self.assertFalse((previous / "new.txt").exists())
 
+    def test_fresh_install_is_removed_when_recording_fails(self):
+        game_root = Path(self.tempdir.name) / "fresh-game"
+        archive = Path(self.tempdir.name) / "fresh.zip"
+        archive.write_bytes(b"archive")
+        destination = game_root / "Data" / "Meshes" / "Actors" / "body"
+
+        rules = {
+            "games": {
+                "Test Game": {
+                    "root_path": str(game_root),
+                    "rules": [{
+                        "contains_folder": "scripts/body",
+                        "type": "Animation",
+                        "target": "Data/Meshes/Actors",
+                    }],
+                }
+            }
+        }
+
+        def fake_extract(_archive, outdir):
+            incoming = Path(outdir) / "scripts" / "body"
+            incoming.mkdir(parents=True)
+            (incoming / "new.txt").write_text("new", encoding="utf-8")
+
+        with patch.object(mod_engine, "load_rules", return_value=rules), \
+             patch.object(mod_engine.patoolib, "extract_archive", side_effect=fake_extract), \
+             patch.object(mod_engine, "get_db_connection", side_effect=RuntimeError("db unavailable")):
+            with self.assertRaisesRegex(RuntimeError, "db unavailable"):
+                mod_engine.process_mod_file(str(archive), "Test Game", return_details=True)
+
+        self.assertFalse(destination.exists())
+
     def test_media_source_requires_a_real_folder_and_persists_normalized_path(self):
         source_db = Path(self.tempdir.name) / "sources.db"
 

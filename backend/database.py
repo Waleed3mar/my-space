@@ -8,6 +8,130 @@ DB_NAME = os.path.abspath(
 
 RESERVED_MEDIA_STATE_TAGS = ("FAV", "HIDDEN")
 
+
+def _table_columns(conn, table_name: str):
+    if not table_name.replace('_', '').isalnum():
+        raise ValueError(f"Invalid SQLite table name: {table_name}")
+    return {row[1] for row in conn.execute(f'PRAGMA table_info("{table_name}")').fetchall()}
+
+
+def _ensure_column(conn, table_name: str, column_name: str, definition: str):
+    """Add one known schema column only when it is genuinely missing.
+
+    Previous startup migrations caught every OperationalError, which could hide
+    locks, malformed schema, or unsupported SQL as if a column already existed.
+    Schema introspection makes duplicate-column handling explicit while allowing
+    real migration failures to stop startup.
+    """
+    if not column_name.replace('_', '').isalnum():
+        raise ValueError(f"Invalid SQLite column name: {column_name}")
+    if column_name in _table_columns(conn, table_name):
+        return False
+    conn.execute(f'ALTER TABLE "{table_name}" ADD COLUMN "{column_name}" {definition}')
+    return True
+
+
+def _run_schema_migration(conn, migration_id: str, migration):
+    conn.execute('''
+        CREATE TABLE IF NOT EXISTS schema_migrations (
+            migration_id TEXT PRIMARY KEY,
+            applied_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+    ''')
+    if conn.execute(
+        "SELECT 1 FROM schema_migrations WHERE migration_id = ?",
+        (migration_id,),
+    ).fetchone():
+        return False
+    migration(conn)
+    conn.execute(
+        "INSERT INTO schema_migrations (migration_id) VALUES (?)",
+        (migration_id,),
+    )
+    return True
+
+
+def _migration_20261016_legacy_columns(conn):
+    migrations = [
+        ("ai_session_images", "file_hash", "TEXT"),
+        ("media_assets", "source_domain", "TEXT"),
+        ("media_assets", "tags", "TEXT"),
+        ("media_assets", "album", "TEXT"),
+        ("media_assets", "is_favorite", "BOOLEAN DEFAULT 0"),
+        ("media_assets", "is_hidden", "BOOLEAN DEFAULT 0"),
+        ("saved_filters", "kind", "TEXT NOT NULL DEFAULT 'filter'"),
+        ("media_assets", "album_id", "INTEGER REFERENCES albums(id)"),
+        ("media_assets", "studio_id", "INTEGER REFERENCES studios(id)"),
+        ("scan_locations", "include_subfolders", "BOOLEAN NOT NULL DEFAULT 1"),
+        # SQLite cannot ADD COLUMN with CURRENT_TIMESTAMP as a non-constant
+        # default. Writers therefore set this timestamp explicitly as well.
+        ("scan_locations", "created_at", "TIMESTAMP"),
+        ("characters", "alias", "TEXT"),
+        ("media_assets", "size", "INTEGER DEFAULT 0"),
+        ("media_assets", "resolution", "TEXT"),
+        ("media_assets", "width", "INTEGER"),
+        ("media_assets", "height", "INTEGER"),
+        ("media_assets", "duration", "REAL DEFAULT 0"),
+        ("media_assets", "date_modified", "TIMESTAMP"),
+        ("media_assets", "rating", "INTEGER DEFAULT 0"),
+        ("media_assets", "custom_fields", "TEXT DEFAULT '{}'"),
+        ("video_markers", "thumbnail_path", "TEXT"),
+        ("video_markers", "marker_type", "TEXT NOT NULL DEFAULT 'point'"),
+        ("characters", "bio", "TEXT"),
+        ("characters", "tags", "TEXT"),
+        ("characters", "root_folder", "TEXT"),
+        ("characters", "favorite", "BOOLEAN NOT NULL DEFAULT 0"),
+        ("characters", "hidden", "BOOLEAN NOT NULL DEFAULT 0"),
+        ("characters", "archived", "BOOLEAN NOT NULL DEFAULT 0"),
+        ("characters", "updated_at", "TIMESTAMP"),
+        # See scan_locations.created_at above. Character-link writers explicitly
+        # set linked_at so upgraded and fresh databases have identical behavior.
+        ("character_media", "linked_at", "TIMESTAMP"),
+        ("character_visual_details", "group_id", "INTEGER NOT NULL DEFAULT 1"),
+        ("character_visual_details", "shape", "TEXT NOT NULL DEFAULT 'rect'"),
+        ("tags", "avatar_id", "INTEGER"),
+        ("tags", "aliases", "TEXT"),
+        ("tags", "parent_id", "INTEGER"),
+        ("tags", "description", "TEXT DEFAULT ''"),
+        ("tags", "favorite", "BOOLEAN NOT NULL DEFAULT 0"),
+        ("studios", "description", "TEXT DEFAULT ''"),
+        ("studios", "url", "TEXT DEFAULT ''"),
+        ("studios", "favorite", "BOOLEAN NOT NULL DEFAULT 0"),
+        ("studios", "image_id", "INTEGER"),
+        ("studios", "parent_id", "INTEGER"),
+    ]
+    for table_name, column_name, definition in migrations:
+        _ensure_column(conn, table_name, column_name, definition)
+
+    conn.execute(
+        "UPDATE scan_locations SET created_at = CURRENT_TIMESTAMP WHERE created_at IS NULL"
+    )
+    conn.execute(
+        "UPDATE characters SET updated_at = created_at WHERE updated_at IS NULL"
+    )
+    migrate_reserved_media_state_tags(conn)
+
+
+def _migration_20261016_backfill_media_dimensions(conn):
+    rows = conn.execute(
+        "SELECT id, resolution FROM media_assets "
+        "WHERE resolution IS NOT NULL AND resolution != '' "
+        "AND (width IS NULL OR height IS NULL)"
+    ).fetchall()
+    for row in rows:
+        resolution = str(row["resolution"] or "")
+        if "x" not in resolution.lower():
+            continue
+        try:
+            width_text, height_text = resolution.lower().split("x", 1)
+            width, height = int(width_text), int(height_text)
+        except ValueError:
+            continue
+        conn.execute(
+            "UPDATE media_assets SET width = ?, height = ? WHERE id = ?",
+            (width, height, row["id"]),
+        )
+
 def get_db_connection():
     conn = sqlite3.connect(DB_NAME, timeout=15)
     conn.row_factory = sqlite3.Row
@@ -15,8 +139,6 @@ def get_db_connection():
     # Keep this on for every API/scanner connection so link tables cannot silently
     # accumulate orphan rows.
     conn.execute("PRAGMA foreign_keys=ON;")
-    # Enable WAL mode for high-concurrency access
-    conn.execute("PRAGMA journal_mode=WAL;")
     conn.execute("PRAGMA busy_timeout=15000;")
     return conn
 
@@ -96,6 +218,37 @@ def sync_media_taxonomy_tags(conn, media_id: int, tag_names):
     return normalized
 
 
+def replace_media_taxonomy_tags(conn, media_id: int, tag_names):
+    """Replace one asset's taxonomy links inside the caller-owned transaction."""
+    normalized = []
+    seen = set()
+    for raw_name in tag_names or []:
+        name = str(raw_name).strip()
+        key = name.casefold()
+        if not name or key in seen:
+            continue
+        seen.add(key)
+        normalized.append(name)
+
+    conn.execute("DELETE FROM media_tags WHERE media_id = ?", (media_id,))
+    for name in normalized:
+        row = conn.execute("SELECT id FROM tags WHERE name = ?", (name,)).fetchone()
+        if row:
+            tag_id = row["id"]
+            conn.execute("UPDATE tags SET is_active = 1 WHERE id = ?", (tag_id,))
+        else:
+            cursor = conn.execute(
+                "INSERT INTO tags (name, is_active) VALUES (?, 1)",
+                (name,),
+            )
+            tag_id = cursor.lastrowid
+        conn.execute(
+            "INSERT OR IGNORE INTO media_tags (media_id, tag_id) VALUES (?, ?)",
+            (media_id, tag_id),
+        )
+    return normalized
+
+
 def delete_media_asset_record(conn, asset_id: int):
     """Delete one media row and all relationships that point at it.
 
@@ -110,22 +263,37 @@ def delete_media_asset_record(conn, asset_id: int):
     conn.execute("UPDATE tags SET avatar_id = NULL WHERE avatar_id = ?", (asset_id,))
     conn.execute("UPDATE studios SET image_id = NULL WHERE image_id = ?", (asset_id,))
     conn.execute("DELETE FROM media_tags WHERE media_id = ?", (asset_id,))
+    visual_detail_rows = conn.execute(
+        "SELECT id FROM character_visual_details WHERE media_asset_id = ?", (asset_id,)
+    ).fetchall()
     conn.execute("DELETE FROM character_visual_details WHERE media_asset_id = ?", (asset_id,))
     conn.execute("DELETE FROM character_media WHERE media_asset_id = ?", (asset_id,))
     marker_rows = conn.execute(
         "SELECT thumbnail_path FROM video_markers WHERE media_id = ?", (asset_id,)
     ).fetchall()
     conn.execute("DELETE FROM video_markers WHERE media_id = ?", (asset_id,))
-    for marker_row in marker_rows:
-        thumbnail_path = marker_row["thumbnail_path"]
-        if thumbnail_path:
-            try:
-                os.remove(thumbnail_path)
-            except OSError:
-                pass
     conn.execute("DELETE FROM media_movies WHERE media_id = ?", (asset_id,))
     conn.execute("DELETE FROM media_source_membership WHERE media_id = ?", (asset_id,))
     conn.execute("DELETE FROM media_assets WHERE id = ?", (asset_id,))
+    # Filesystem side effects must happen only after the caller commits.  Doing
+    # them here used to make a later DB rollback restore marker rows that pointed
+    # at thumbnails which had already been deleted.
+    sidecars = [row["thumbnail_path"] for row in marker_rows if row["thumbnail_path"]]
+    visual_detail_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "visual_details")
+    sidecars.extend(
+        os.path.join(visual_detail_dir, f"{row['id']}.png")
+        for row in visual_detail_rows
+    )
+    return sidecars
+
+
+def remove_media_asset_sidecars(paths):
+    """Best-effort cleanup for derivative files after a successful DB commit."""
+    for thumbnail_path in paths or []:
+        try:
+            os.remove(thumbnail_path)
+        except OSError:
+            pass
 
 
 def migrate_reserved_media_state_tags(conn):
@@ -166,6 +334,9 @@ def migrate_reserved_media_state_tags(conn):
 
 def init_db():
     conn = get_db_connection()
+    # journal_mode is persistent database state. Setting it on every connection
+    # performs needless coordination work and can contend with active readers.
+    conn.execute("PRAGMA journal_mode=WAL;")
     cursor = conn.cursor()
     cursor.execute('''
         CREATE TABLE IF NOT EXISTS media_assets (
@@ -514,112 +685,28 @@ def init_db():
         )
     ''')
     
-    # Migration for file_hash deduplication
     try:
-        cursor.execute('ALTER TABLE ai_session_images ADD COLUMN file_hash TEXT')
-    except sqlite3.OperationalError:
-        pass # Column already exists or error
-    # Migration for source_domain and tags
-    try:
-        cursor.execute('ALTER TABLE media_assets ADD COLUMN source_domain TEXT')
-    except sqlite3.OperationalError:
-        pass
-    try:
-        cursor.execute('ALTER TABLE media_assets ADD COLUMN tags TEXT')
-    except sqlite3.OperationalError:
-        pass
-    try:
-        cursor.execute('ALTER TABLE media_assets ADD COLUMN album TEXT')
-    except sqlite3.OperationalError:
-        pass
-    try:
-        cursor.execute('ALTER TABLE media_assets ADD COLUMN is_favorite BOOLEAN DEFAULT 0')
-    except sqlite3.OperationalError:
-        pass
-    try:
-        cursor.execute('ALTER TABLE media_assets ADD COLUMN is_hidden BOOLEAN DEFAULT 0')
-    except sqlite3.OperationalError:
-        pass
-
-    cursor.execute("PRAGMA table_info(saved_filters)")
-    saved_filter_columns = {row[1] for row in cursor.fetchall()}
-    if 'kind' not in saved_filter_columns:
-        cursor.execute("ALTER TABLE saved_filters ADD COLUMN kind TEXT NOT NULL DEFAULT 'filter'")
-
-    # FAV/HIDDEN used to be represented as ordinary taxonomy tags. Promote
-    # those relationships once the dedicated columns are guaranteed to exist.
-    migrate_reserved_media_state_tags(conn)
-
-    try:
-        cursor.execute('ALTER TABLE media_assets ADD COLUMN album_id INTEGER REFERENCES albums(id)')
-    except sqlite3.OperationalError:
-        pass
-    try:
-        cursor.execute('ALTER TABLE media_assets ADD COLUMN studio_id INTEGER REFERENCES studios(id)')
-    except sqlite3.OperationalError:
-        pass
-    cursor.execute("PRAGMA table_info(scan_locations)")
-    scan_location_columns = {row[1] for row in cursor.fetchall()}
-    if 'include_subfolders' not in scan_location_columns:
-        cursor.execute(
-            'ALTER TABLE scan_locations ADD COLUMN include_subfolders BOOLEAN NOT NULL DEFAULT 1'
+        _run_schema_migration(
+            conn,
+            "2026-10-16-legacy-columns-v1",
+            _migration_20261016_legacy_columns,
         )
-    if 'created_at' not in scan_location_columns:
-        cursor.execute('ALTER TABLE scan_locations ADD COLUMN created_at TIMESTAMP')
-    cursor.execute(
-        'UPDATE scan_locations SET created_at = CURRENT_TIMESTAMP WHERE created_at IS NULL'
-    )
-    try:
-        cursor.execute('ALTER TABLE characters ADD COLUMN alias TEXT')
-    except sqlite3.OperationalError:
-        pass
-    for col_def in [
-        'ALTER TABLE media_assets ADD COLUMN size INTEGER DEFAULT 0',
-        'ALTER TABLE media_assets ADD COLUMN resolution TEXT',
-        'ALTER TABLE media_assets ADD COLUMN width INTEGER',
-        'ALTER TABLE media_assets ADD COLUMN height INTEGER',
-        'ALTER TABLE media_assets ADD COLUMN duration REAL DEFAULT 0',
-        'ALTER TABLE media_assets ADD COLUMN date_modified TIMESTAMP',
-        'ALTER TABLE media_assets ADD COLUMN rating INTEGER DEFAULT 0',
-        'ALTER TABLE media_assets ADD COLUMN custom_fields TEXT DEFAULT \'{}\'',
-        'ALTER TABLE video_markers ADD COLUMN thumbnail_path TEXT',
-        "ALTER TABLE video_markers ADD COLUMN marker_type TEXT NOT NULL DEFAULT 'point'",
-        
-        # Ensure characters have missing fields
-        'ALTER TABLE characters ADD COLUMN bio TEXT',
-        'ALTER TABLE characters ADD COLUMN tags TEXT',
-        'ALTER TABLE characters ADD COLUMN root_folder TEXT',
-        'ALTER TABLE characters ADD COLUMN favorite BOOLEAN NOT NULL DEFAULT 0',
-        'ALTER TABLE characters ADD COLUMN hidden BOOLEAN NOT NULL DEFAULT 0',
-        'ALTER TABLE characters ADD COLUMN archived BOOLEAN NOT NULL DEFAULT 0',
-        'ALTER TABLE characters ADD COLUMN updated_at TIMESTAMP',
-        'ALTER TABLE character_media ADD COLUMN linked_at TIMESTAMP',
-        'ALTER TABLE character_visual_details ADD COLUMN group_id INTEGER NOT NULL DEFAULT 1',
-        "ALTER TABLE character_visual_details ADD COLUMN shape TEXT NOT NULL DEFAULT 'rect'",
-        'ALTER TABLE tags ADD COLUMN avatar_id INTEGER',
-        'ALTER TABLE tags ADD COLUMN aliases TEXT',
-        'ALTER TABLE tags ADD COLUMN parent_id INTEGER',
-        "ALTER TABLE tags ADD COLUMN description TEXT DEFAULT ''",
-        'ALTER TABLE tags ADD COLUMN favorite BOOLEAN NOT NULL DEFAULT 0',
-        "ALTER TABLE studios ADD COLUMN description TEXT DEFAULT ''",
-        "ALTER TABLE studios ADD COLUMN url TEXT DEFAULT ''",
-        'ALTER TABLE studios ADD COLUMN favorite BOOLEAN NOT NULL DEFAULT 0',
-        'ALTER TABLE studios ADD COLUMN image_id INTEGER',
-        'ALTER TABLE studios ADD COLUMN parent_id INTEGER',
-    ]:
-        try:
-            cursor.execute(col_def)
-        except sqlite3.OperationalError:
-            pass
-
-    cursor.execute('''
-        CREATE INDEX IF NOT EXISTS idx_character_visual_details_group
-        ON character_visual_details(group_id)
-    ''')
-
-    cursor.execute(
-        'UPDATE characters SET updated_at = created_at WHERE updated_at IS NULL'
-    )
-    # Use generic generic storage for JSON in SQLite TEXT columns
-    conn.commit()
-    conn.close()
+        _run_schema_migration(
+            conn,
+            "2026-10-16-media-dimensions-v1",
+            _migration_20261016_backfill_media_dimensions,
+        )
+        cursor.execute('''
+            CREATE INDEX IF NOT EXISTS idx_character_visual_details_group
+            ON character_visual_details(group_id)
+        ''')
+        cursor.execute('CREATE INDEX IF NOT EXISTS idx_character_media_media ON character_media(media_asset_id)')
+        cursor.execute('CREATE INDEX IF NOT EXISTS idx_media_tags_tag ON media_tags(tag_id)')
+        cursor.execute('CREATE INDEX IF NOT EXISTS idx_media_assets_created_at ON media_assets(created_at)')
+        cursor.execute('CREATE INDEX IF NOT EXISTS idx_media_assets_album ON media_assets(album_id)')
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()

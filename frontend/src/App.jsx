@@ -6,6 +6,8 @@ import { APP_NAV_ITEMS } from './config/appSurfaces';
 import { getOpenSurfaceMode } from './utils/openSurfaceMotion';
 import { WindowCloseIcon, WindowMaximizeIcon, WindowMinimizeIcon, WindowRestoreIcon } from './components/icons/ToolbarIcons.jsx';
 import CommandPalette from './components/CommandPalette.jsx';
+import { MEDIA_REFRESH_EVENT } from './lib/mediaLibraryEvents';
+import { confirmActivity, notifyActivity } from './lib/activityCenter';
 import './index.css';
 
 const MediaGrid = lazy(() => import('./components/MediaGrid'));
@@ -24,6 +26,16 @@ const SettingsDashboard = lazy(() => import('./components/SettingsDashboard'));
 const CharactersDashboard = lazy(() => import('./components/CharactersDashboard').then(module => ({ default: module.CharactersDashboard })));
 const MetadataCatalogDashboard = lazy(() => import('./components/MetadataCatalogWorkspace'));
 const CharacterVisualDetailEditor = lazy(() => import('./components/CharacterVisualDetailEditor'));
+
+// Props for a tab wrapper that stays mounted while hidden. visibility (not display:none)
+// keeps virtualized lists measured, so scroll position survives the round trip.
+const keepAliveProps = (active) => (active ? {
+  style: { opacity: 1, visibility: 'visible', transition: 'opacity 150ms ease-out' },
+} : {
+  style: { opacity: 0, visibility: 'hidden', pointerEvents: 'none', transition: 'opacity 150ms ease-out, visibility 0s linear 150ms' },
+  'aria-hidden': 'true',
+  inert: true,
+});
 
 const NAV_INDEX = Object.fromEntries(APP_NAV_ITEMS.map((item, index) => [item.id, index]));
 
@@ -76,7 +88,7 @@ function TabLoadingFallback() {
 }
 
 function AppContent() {
-  const { globalSettings, galleryUIState } = useSettings();
+  const { globalSettings } = useSettings();
   const enableAnimations = globalSettings?.enableAnimations ?? true;
   const navCardAnimation = enableAnimations ? (globalSettings?.navCardAnimation || 'slide') : 'none';
   const pageTransitionAnimation = enableAnimations ? (globalSettings?.pageTransitionAnimation || 'slide') : 'none';
@@ -88,9 +100,6 @@ function AppContent() {
   const brandFontId = globalSettings?.brandFontId || 'system';
   const showWelcomeScreen = globalSettings?.showWelcomeScreen ?? true;
   
-  const { sortBy, sortOrder } = galleryUIState;
-  
-  const [refreshTrigger, setRefreshTrigger] = useState(0);
   const [mediaList, setMediaList] = useState([]);
   const [groupedMedia, setGroupedMedia] = useState(null);
   
@@ -101,10 +110,15 @@ function AppContent() {
   const [charactersExternalRequest, setCharactersExternalRequest] = useState(null);
   const [toolsExternalRequest, setToolsExternalRequest] = useState(null);
   const [activeTab, setActiveTab] = useState(() => metadataTabFromHash() || (showWelcomeScreen ? "home" : "gallery"));
+  // Gallery/Characters stay mounted after their first visit so scroll position,
+  // selection and caches survive tab switches.
+  const [visitedTabs, setVisitedTabs] = useState(() => new Set([activeTab]));
   const [pageDirection, setPageDirection] = useState(1);
   const [brandFontFamily, setBrandFontFamily] = useState('');
   const [isWindowMaximized, setIsWindowMaximized] = useState(false);
   const activeTabRef = useRef(activeTab);
+  const homeFlushPromiseRef = useRef(null);
+  const settingsFlushPromiseRef = useRef(null);
   const navBookmarksRef = useRef(null);
 
   useEffect(() => {
@@ -182,10 +196,56 @@ function AppContent() {
     };
   }, [brandFontId]);
 
-  const activateTab = useCallback((nextTab) => {
+  const flushHomeBeforeLeave = useCallback(() => {
+    if (homeFlushPromiseRef.current) return homeFlushPromiseRef.current;
+    const promise = new Promise((resolve) => {
+      let settled = false;
+      const finish = (result) => {
+        if (settled) return;
+        settled = true;
+        resolve(result !== false);
+      };
+      const detail = { handled: false, complete: finish };
+      window.dispatchEvent(new CustomEvent('home-flush-request', { detail }));
+      if (!detail.handled) finish(true);
+    }).finally(() => {
+      homeFlushPromiseRef.current = null;
+    });
+    homeFlushPromiseRef.current = promise;
+    return promise;
+  }, []);
+
+  const flushSettingsBeforeLeave = useCallback(() => {
+    if (settingsFlushPromiseRef.current) return settingsFlushPromiseRef.current;
+    const promise = new Promise((resolve) => {
+      let settled = false;
+      const finish = (result) => {
+        if (settled) return;
+        settled = true;
+        resolve(result !== false);
+      };
+      const detail = { handled: false, complete: finish };
+      window.dispatchEvent(new CustomEvent('settings-flush-request', { detail }));
+      if (!detail.handled) finish(true);
+    }).finally(() => {
+      settingsFlushPromiseRef.current = null;
+    });
+    settingsFlushPromiseRef.current = promise;
+    return promise;
+  }, []);
+
+  const activateTab = useCallback(async (nextTab) => {
     const currentTab = activeTabRef.current;
     if (!nextTab || nextTab === currentTab) return;
     if (!APP_NAV_ITEMS.some(item => item.id === nextTab)) return;
+    if (currentTab === 'home') {
+      const saved = await flushHomeBeforeLeave();
+      if (!saved || activeTabRef.current !== currentTab) return;
+    }
+    if (currentTab === 'settings') {
+      const saved = await flushSettingsBeforeLeave();
+      if (!saved || activeTabRef.current !== currentTab) return;
+    }
     if (currentTab === 'gallery') setGalleryExternalRequest(null);
     if (currentTab === 'characters') setCharactersExternalRequest(null);
     if (currentTab === 'tools') setToolsExternalRequest(null);
@@ -202,10 +262,25 @@ function AppContent() {
     }
     setPageDirection((NAV_INDEX[nextTab] ?? 0) >= (NAV_INDEX[currentTab] ?? 0) ? 1 : -1);
     activeTabRef.current = nextTab;
+    setVisitedTabs(prev => (prev.has(nextTab) ? prev : new Set(prev).add(nextTab)));
     setActiveTab(nextTab);
-  }, []);
+  }, [flushHomeBeforeLeave, flushSettingsBeforeLeave]);
+
+  useEffect(() => {
+    const controls = window.electronAPI?.windowControls;
+    if (!controls?.onBeforeClose || !controls?.respondToCloseRequest) return undefined;
+    return controls.onBeforeClose(async () => {
+      let allowClose = true;
+      if (activeTabRef.current === 'home') allowClose = await flushHomeBeforeLeave();
+      if (activeTabRef.current === 'settings') allowClose = await flushSettingsBeforeLeave();
+      controls.respondToCloseRequest(allowClose).catch(error => {
+        console.error('Could not respond to desktop close request:', error);
+      });
+    });
+  }, [flushHomeBeforeLeave, flushSettingsBeforeLeave]);
 
   const mediaFetchRequestRef = useRef(0);
+  const hasLoadedMediaRef = useRef(false);
 
   useEffect(() => {
     let disposed = false;
@@ -218,8 +293,8 @@ function AppContent() {
 
         for (;;) {
           const url = new URL(`${API_BASE}/api/media`);
-          url.searchParams.append('sort_by', sortBy);
-          url.searchParams.append('order', sortOrder);
+          url.searchParams.append('sort_by', 'date_added');
+          url.searchParams.append('order', 'desc');
           url.searchParams.append('group_by', 'none');
           url.searchParams.append('limit', String(pageSize));
           url.searchParams.append('offset', String(offset));
@@ -238,6 +313,12 @@ function AppContent() {
 
           const items = Array.isArray(data.items) ? data.items : [];
           collected.push(...items);
+          // First load only: show page 1 immediately instead of waiting for the
+          // whole library. Later refreshes keep the old list until the new one is complete.
+          if (offset === 0 && !hasLoadedMediaRef.current) {
+            setGroupedMedia(null);
+            setMediaList(items.slice());
+          }
           if (!data.has_more || items.length === 0) break;
           offset += items.length;
         }
@@ -245,6 +326,7 @@ function AppContent() {
         if (disposed || requestId !== mediaFetchRequestRef.current) return;
         setGroupedMedia(null);
         setMediaList(collected);
+        hasLoadedMediaRef.current = true;
       } catch (error) {
         if (!disposed && requestId === mediaFetchRequestRef.current) {
           console.error('Error fetching media:', error);
@@ -252,10 +334,56 @@ function AppContent() {
       }
     };
 
+    const refreshMedia = async (event) => {
+      const ids = Array.isArray(event?.detail?.ids)
+        ? [...new Set(event.detail.ids.map(Number).filter(Number.isInteger))]
+        : [];
+      if (!ids.length || ids.length > 200) {
+        await fetchMedia();
+        return;
+      }
+
+      const requestId = ++mediaFetchRequestRef.current;
+      try {
+        const response = await fetch(`${API_BASE}/api/media/items?ids=${encodeURIComponent(ids.join(','))}`);
+        if (!response.ok) throw new Error(`Media item refresh failed (${response.status})`);
+        const data = await response.json();
+        if (disposed || requestId !== mediaFetchRequestRef.current) return;
+        const items = Array.isArray(data.items) ? data.items : [];
+        const replacements = new Map(items.map(item => [Number(item.id), item]));
+        const missing = new Set(Array.isArray(data.missing) ? data.missing.map(Number) : []);
+        const removeMissing = Boolean(event?.detail?.removeMissing);
+        const mergeList = (current) => current
+          .filter(item => !(removeMissing && missing.has(Number(item.id))))
+          .map(item => replacements.get(Number(item.id)) || item);
+
+        setMediaList(mergeList);
+        setViewerMediaScope(current => Array.isArray(current) ? mergeList(current) : current);
+        setSelectedMedia(current => current ? (replacements.get(Number(current.id)) || current) : current);
+      } catch (error) {
+        console.warn('Precise media refresh failed; falling back to full library refresh.', error);
+        await fetchMedia();
+      }
+    };
+
     // Initial fetch
     fetchMedia();
-    // Refresh when sort/group changes OR explicit refresh events (scan, delete, rename, etc.)
-    window.addEventListener('media-needs-refresh', fetchMedia);
+    // Small mutations refresh only their canonical rows. Scans/imports and legacy
+    // callers still emit an unscoped event, which deliberately falls back to a
+    // full library reload.
+    window.addEventListener(MEDIA_REFRESH_EVENT, refreshMedia);
+
+    // Deleted items disappear immediately; a failed delete is restored by the
+    // task_complete -> media-needs-refresh flow.
+    const handleOptimisticRemove = (event) => {
+      const ids = new Set((event?.detail?.ids || []).map(Number));
+      if (!ids.size) return;
+      const keep = (item) => !ids.has(Number(item.id));
+      setMediaList(prev => prev.filter(keep));
+      setViewerMediaScope(cur => Array.isArray(cur) ? cur.filter(keep) : cur);
+      setSelectedMedia(cur => cur && ids.has(Number(cur.id)) ? null : cur);
+    };
+    window.addEventListener('media-optimistic-remove', handleOptimisticRemove);
     
     const handleSwitchToGallery = (event) => {
       if (event?.detail?.type === 'openGallery') {
@@ -277,11 +405,12 @@ function AppContent() {
     return () => {
       disposed = true;
       mediaFetchRequestRef.current += 1;
-      window.removeEventListener('media-needs-refresh', fetchMedia);
+      window.removeEventListener(MEDIA_REFRESH_EVENT, refreshMedia);
+      window.removeEventListener('media-optimistic-remove', handleOptimisticRemove);
       window.removeEventListener('switch-to-gallery', handleSwitchToGallery);
       window.removeEventListener('my-space-navigate', handleInternalNavigate);
     };
-  }, [refreshTrigger, sortBy, sortOrder, activateTab]);
+  }, [activateTab]);
 
   const handleScan = useCallback(async () => {
     try {
@@ -293,7 +422,6 @@ function AppContent() {
           clip_duration: globalSettings.videoPreviewDuration ?? 2,
         }),
       });
-      setRefreshTrigger(prev => prev + 1);
     } catch (error) {
       console.error('Error triggering scan:', error);
     }
@@ -387,7 +515,12 @@ function AppContent() {
   }, [openPaletteMetadata]);
 
   const handleDeleteMedia = async (id) => {
-      if(!confirm("Delete this file?")) return;
+      const confirmed = await confirmActivity('The file will be removed from disk.', {
+          title: 'Delete this file?',
+          confirmLabel: 'Yes, delete',
+          tone: 'danger',
+      });
+      if (!confirmed) return;
       try {
           const response = await fetch(`${API_BASE}/api/media/${id}`, { method: 'DELETE' });
           if (!response.ok) {
@@ -404,7 +537,12 @@ function AppContent() {
           if(selectedMedia?.id === id) handleCloseViewer();
       } catch(error) {
           console.error("Delete error:", error);
-          alert("Delete failed");
+          notifyActivity({
+              level: 'error',
+              source: 'Gallery',
+              title: 'Delete failed',
+              message: error.message || 'Could not delete the file',
+          });
       }
   };
   
@@ -433,6 +571,10 @@ function AppContent() {
       if (targetKind === 'url') {
           const target = String(shortcut.target || '').trim();
           if (!target) return;
+          if (window.electronAPI?.openExternal) {
+              window.electronAPI.openExternal(target).catch(error => console.error('Could not open external link:', error));
+              return;
+          }
           if (shortcut.openInNewWindow) window.open(target, '_blank', 'noopener,noreferrer');
           else window.location.assign(target);
           return;
@@ -542,21 +684,6 @@ function AppContent() {
         </Suspense>
       )}
       <Suspense fallback={<TabLoadingFallback />}>
-        {activeTab === 'gallery' && (
-             <div className="h-full w-full overflow-hidden">
-                <MediaGrid 
-                    mediaList={mediaList} 
-                    groupedMedia={groupedMedia}
-                    onSelect={handleSelect}  
-                    onDelete={handleDeleteMedia}
-                    onScan={handleScan}
-                    isActive={activeTab === 'gallery'}
-                    isViewerOpen={!!selectedMedia}
-                    enableAnimations={enableAnimations}
-                    externalRequest={galleryExternalRequest}
-                />
-             </div>
-        )}
         {activeTab === 'mods' && (
              <ModsDashboard isActive={activeTab === 'mods'} enableAnimations={enableAnimations} />
         )}
@@ -566,17 +693,6 @@ function AppContent() {
         {activeTab === 'automation' && (
              <div className="h-full overflow-y-auto scrollbar-thin scrollbar-thumb-white/20">
                 <RulesManager enableAnimations={enableAnimations} />
-             </div>
-        )}
-        {activeTab === 'characters' && (
-             <div className="h-full w-full overflow-hidden">
-                <CharactersDashboard
-                    isActive={activeTab === 'characters'}
-                    mediaList={mediaList}
-                    onSelect={handleSelect}
-                    onCreateVisualDetail={openVisualDetailForCharacter}
-                    externalRequest={charactersExternalRequest}
-                />
              </div>
         )}
         {activeTab === 'tags' && (
@@ -619,6 +735,43 @@ function AppContent() {
     </Suspense>
   );
 
+  // Gallery and Characters stay mounted (hidden) after their first visit. They live
+  // outside the keyed page-transition wrapper below, which remounts per tab.
+  const keepAliveTabs = (
+    <>
+        {(activeTab === 'gallery' || visitedTabs.has('gallery')) && (
+          <Suspense fallback={activeTab === 'gallery' ? <TabLoadingFallback /> : null}>
+             <div className="absolute inset-0 overflow-hidden" {...keepAliveProps(activeTab === 'gallery')}>
+                <MediaGrid 
+                    mediaList={mediaList} 
+                    groupedMedia={groupedMedia}
+                    onSelect={handleSelect}  
+                    onDelete={handleDeleteMedia}
+                    onScan={handleScan}
+                    isActive={activeTab === 'gallery'}
+                    isViewerOpen={!!selectedMedia}
+                    enableAnimations={enableAnimations}
+                    externalRequest={galleryExternalRequest}
+                />
+             </div>
+          </Suspense>
+        )}
+        {(activeTab === 'characters' || visitedTabs.has('characters')) && (
+          <Suspense fallback={activeTab === 'characters' ? <TabLoadingFallback /> : null}>
+             <div className="absolute inset-0 overflow-hidden" {...keepAliveProps(activeTab === 'characters')}>
+                <CharactersDashboard
+                    isActive={activeTab === 'characters'}
+                    mediaList={mediaList}
+                    onSelect={handleSelect}
+                    onCreateVisualDetail={openVisualDetailForCharacter}
+                    externalRequest={charactersExternalRequest}
+                />
+             </div>
+          </Suspense>
+        )}
+    </>
+  );
+
   const pageStage = (
     <div className="flex-1 min-h-0 relative overflow-hidden">
       {pageTransitionAnimation === 'none' ? (
@@ -641,6 +794,7 @@ function AppContent() {
           </motion.div>
         </AnimatePresence>
       )}
+      {keepAliveTabs}
       {viewerOverlay}
     </div>
   );
@@ -719,7 +873,11 @@ function AppContent() {
               </button>
               <button
                 type="button"
-                onClick={() => window.electronAPI.windowControls.close()}
+                onClick={async () => {
+                  if (activeTabRef.current === 'home' && !(await flushHomeBeforeLeave())) return;
+                  if (activeTabRef.current === 'settings' && !(await flushSettingsBeforeLeave())) return;
+                  window.electronAPI.windowControls.close();
+                }}
                 className="app-window-control app-window-control--close"
                 title="Close"
                 aria-label="Close window"
@@ -747,7 +905,7 @@ function AppContent() {
           mediaList={mediaList}
           existingDetail={visualDetailEditor?.existingDetail ?? null}
           onClose={closeVisualDetailEditor}
-          onSaved={() => setRefreshTrigger(value => value + 1)}
+          onSaved={() => {}}
         />
       </Suspense>
 

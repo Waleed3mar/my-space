@@ -1,6 +1,7 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { API_BASE } from '../config';
+import { useDialogFocus } from '../hooks/useDialogFocus';
 
 const ImageIcon = ({ className }) => <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" className={className}><path strokeLinecap="round" strokeLinejoin="round" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" /></svg>;
 const XIcon = () => <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" className="w-5 h-5"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>;
@@ -8,6 +9,14 @@ const XIcon = () => <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" s
 export function MediaSelectorModal({ mediaList = [], isOpen, onClose, onSelect, title = "Select Image" }) {
     const [search, setSearch] = useState('');
     const searchRef = useRef(null);
+    const dialogRef = useRef(null);
+
+    useDialogFocus({
+        isOpen,
+        containerRef: dialogRef,
+        initialFocusRef: searchRef,
+        onClose,
+    });
 
     const matchingImages = useMemo(() => {
         let list = mediaList.filter(m => m.file_type === 'image');
@@ -19,19 +28,6 @@ export function MediaSelectorModal({ mediaList = [], isOpen, onClose, onSelect, 
     }, [mediaList, search]);
     const images = matchingImages.slice(0, 50);
 
-    useEffect(() => {
-        if (!isOpen) return undefined;
-        const handleKeyDown = (event) => {
-            if (event.key === 'Escape') onClose?.();
-        };
-        window.addEventListener('keydown', handleKeyDown);
-        const frame = window.requestAnimationFrame(() => searchRef.current?.focus());
-        return () => {
-            window.removeEventListener('keydown', handleKeyDown);
-            window.cancelAnimationFrame(frame);
-        };
-    }, [isOpen, onClose]);
-
     if (!isOpen) return null;
 
     return (
@@ -41,6 +37,7 @@ export function MediaSelectorModal({ mediaList = [], isOpen, onClose, onSelect, 
                 onMouseDown={(event) => event.target === event.currentTarget && onClose?.()}
             >
                 <motion.div 
+                    ref={dialogRef}
                     initial={{ opacity: 0, scale: 0.95 }}
                     animate={{ opacity: 1, scale: 1 }}
                     exit={{ opacity: 0, scale: 0.95 }}
@@ -48,6 +45,7 @@ export function MediaSelectorModal({ mediaList = [], isOpen, onClose, onSelect, 
                     role="dialog"
                     aria-modal="true"
                     aria-labelledby="media-selector-title"
+                    tabIndex={-1}
                 >
                     {/* Header */}
                     <div className="flex items-center justify-between p-4 border-b border-slate-800 bg-slate-950">

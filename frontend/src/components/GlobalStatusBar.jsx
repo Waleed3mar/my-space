@@ -92,6 +92,7 @@ export function GlobalStatusBar({ inFlow = false }) {
     const backendConnectionRef = useRef(null);
     const usbErrorRef = useRef('');
     const pairingRequestIdsRef = useRef(new Set());
+    const confirmationQueueRef = useRef([]);
 
     const unreadCount = useMemo(() => notifications.reduce((count, item) => count + (item.read ? 0 : 1), 0), [notifications]);
     const operationCount = queueData.queue.length + (queueData.current_task ? 1 : 0);
@@ -159,17 +160,21 @@ export function GlobalStatusBar({ inFlow = false }) {
         let usbError = '';
         let recentlySeenPeer = false;
         let desktopStatus = null;
+        let nativeTransportAvailable = false;
 
         try {
             const transport = await (window.electronAPI?.sync?.getDesktopTransport?.() ?? Promise.resolve(null));
-            usbTunnelReady = Boolean(transport?.usbTunnelReady);
-            usbDeviceConnected = Boolean(transport?.usbDeviceConnected);
-            usbError = transport?.usbError || '';
+            if (transport) {
+                nativeTransportAvailable = true;
+                usbTunnelReady = Boolean(transport.usbTunnelReady);
+                usbDeviceConnected = Boolean(transport.usbDeviceConnected);
+                usbError = transport.usbError || '';
+            }
         } catch {
             usbTunnelReady = false;
         }
 
-        if (!usbTunnelReady || !usbDeviceConnected || usbError) {
+        if (!nativeTransportAvailable) {
             try {
                 const response = await fetch(`${API_BASE}/api/sync/usb-status`, { cache: 'no-store' });
                 if (response.ok) {
@@ -252,10 +257,18 @@ export function GlobalStatusBar({ inFlow = false }) {
 
     useEffect(() => {
         const initialTimer = window.setTimeout(fetchDeviceConnection, 0);
-        const timer = window.setInterval(fetchDeviceConnection, 2500);
+        const timer = window.setInterval(() => {
+            if (document.visibilityState === 'hidden') return;
+            fetchDeviceConnection();
+        }, 2500);
+        const onVisibilityChange = () => {
+            if (document.visibilityState === 'visible') fetchDeviceConnection();
+        };
+        document.addEventListener('visibilitychange', onVisibilityChange);
         return () => {
             window.clearTimeout(initialTimer);
             window.clearInterval(timer);
+            document.removeEventListener('visibilitychange', onVisibilityChange);
         };
     }, [fetchDeviceConnection]);
 
@@ -280,7 +293,13 @@ export function GlobalStatusBar({ inFlow = false }) {
         const onActivity = (event) => {
             const detail = event.detail || {};
             if (detail.type === 'notification') pushNotification(detail);
-            if (detail.type === 'confirmation') setPendingConfirmation(detail);
+            if (detail.type === 'confirmation') {
+                setPendingConfirmation(current => {
+                    if (!current) return detail;
+                    confirmationQueueRef.current.push(detail);
+                    return current;
+                });
+            }
         };
         const onOpen = (event) => {
             const drawer = event.detail?.drawer || 'summary';
@@ -325,6 +344,10 @@ export function GlobalStatusBar({ inFlow = false }) {
                 setIsConnected(true);
                 if (backendConnectionRef.current === false) {
                     pushNotification({ level: 'success', source: 'Runtime', title: 'Desktop service reconnected', message: 'Frontend and backend are connected again.' });
+                    // The initial media request may have failed while the backend
+                    // was still starting. Rehydrate the library as soon as the
+                    // service proves it is reachable again.
+                    window.dispatchEvent(new Event('media-needs-refresh'));
                 }
                 backendConnectionRef.current = true;
                 fetchQueueState();
@@ -354,10 +377,17 @@ export function GlobalStatusBar({ inFlow = false }) {
 
                 appendLog(data);
 
+                if (data.status === 'task_complete') {
+                    fetchQueueState();
+                    if (data.task?.meta?.affects_media) {
+                        window.dispatchEvent(new Event('media-needs-refresh'));
+                    }
+                    return;
+                }
+
                 if (data.status === 'idle') {
                     setActiveTask(null);
                     fetchQueueState();
-                    window.dispatchEvent(new Event('media-needs-refresh'));
                     return;
                 }
 
@@ -405,7 +435,7 @@ export function GlobalStatusBar({ inFlow = false }) {
     const settleConfirmation = (accepted) => {
         if (!pendingConfirmation) return;
         pendingConfirmation.resolve?.(accepted);
-        setPendingConfirmation(null);
+        setPendingConfirmation(confirmationQueueRef.current.shift() || null);
     };
 
     const openFromButton = (event, drawer) => {

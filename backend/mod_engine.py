@@ -38,6 +38,7 @@ def process_mod_file(file_path, game_name, return_details=False):
     final_destination = ""
     mod_name = os.path.basename(file_path)
     backup_path = None
+    new_destination_installed = False
     
     try:
         # Extract archive
@@ -73,7 +74,18 @@ def process_mod_file(file_path, game_name, return_details=False):
         if matched_rule:
             installed_type = matched_rule.get("type", "Generic")
             target_rel_path = matched_rule.get("target")
+            if not game_root:
+                raise ValueError(f"Game '{game_name}' has no root_path configured.")
+            if not target_rel_path:
+                raise ValueError("Matched mod rule has no target path configured.")
             destination_parent = os.path.join(game_root, target_rel_path)
+            game_root_abs = os.path.normcase(os.path.abspath(game_root))
+            destination_parent_abs = os.path.normcase(os.path.abspath(destination_parent))
+            try:
+                if os.path.commonpath([game_root_abs, destination_parent_abs]) != game_root_abs:
+                    raise ValueError("Mod rule target escapes the configured game root.")
+            except ValueError:
+                raise ValueError("Mod rule target escapes the configured game root.")
             
             # Ensure destination parent exists
             os.makedirs(destination_parent, exist_ok=True)
@@ -96,6 +108,7 @@ def process_mod_file(file_path, game_name, return_details=False):
             
             print(f"Moving {matched_path} to {final_destination}")
             shutil.move(matched_path, final_destination)
+            new_destination_installed = True
             
             print(f"Successfully installed {mod_name} as {installed_type}")
             
@@ -114,6 +127,7 @@ def process_mod_file(file_path, game_name, return_details=False):
             # The replacement is now durable. The backup remains inside the
             # extraction temp directory and is removed by the normal cleanup.
             backup_path = None
+            new_destination_installed = False
 
             message = f"Success: Installed '{mod_name}' as '{installed_type}' to '{final_destination}'"
             if return_details:
@@ -145,10 +159,21 @@ def process_mod_file(file_path, game_name, return_details=False):
             os.makedirs(os.path.dirname(final_destination), exist_ok=True)
             shutil.move(backup_path, final_destination)
             backup_path = None
-        raise e
+        elif new_destination_installed and final_destination and os.path.exists(final_destination):
+            # A fresh install that fails before the DB record is durable must not
+            # leave untracked mod files behind.
+            if os.path.isdir(final_destination):
+                shutil.rmtree(final_destination, ignore_errors=True)
+            else:
+                try:
+                    os.remove(final_destination)
+                except OSError:
+                    pass
+        raise
     finally:
-        # Cleanup
+        # Temp cleanup is best-effort and must never turn a successfully committed
+        # installation into an apparent failure.
         if os.path.exists(temp_dir):
-            shutil.rmtree(temp_dir)
+            shutil.rmtree(temp_dir, ignore_errors=True)
 
     return "Processing completed."

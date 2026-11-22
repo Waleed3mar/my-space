@@ -238,6 +238,11 @@ export const HomeDashboard = ({ onSelectMedia, onShortcutInvoke, mediaList, enab
     const configRef = useRef(config);
     const homeEtagRef = useRef(null);
     const saveConflictRef = useRef(false);
+    const saveStateRef = useRef(saveState);
+    const loadedRef = useRef(loaded);
+    const dirtyVersionRef = useRef(dirtyVersion);
+    const persistDocumentRef = useRef(null);
+    const savePromiseRef = useRef(Promise.resolve(true));
     const scrollerRef = useRef(null);
     const stageRef = useRef(null);
     const interactionRef = useRef(null);
@@ -256,6 +261,11 @@ export const HomeDashboard = ({ onSelectMedia, onShortcutInvoke, mediaList, enab
     const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
     const selectedItems = useMemo(() => items.filter(item => selectedIdSet.has(item.id)), [items, selectedIdSet]);
     const selectedItem = items.find(item => item.id === selectedId) || null;
+    const selectedWidgetSource = selectedItem?.type === CANVAS_ITEM_TYPES.WIDGET ? selectedItem.source : null;
+    const selectedWidgetMediaCount = useMemo(
+        () => (selectedWidgetSource ? resolveWidgetMedia({ source: selectedWidgetSource }, mediaList).length : 0),
+        [selectedWidgetSource, mediaList],
+    );
     const canUngroup = selectedItems.some(item => Boolean(item.groupId));
     const canUndo = historyRef.current.undo.length > 0;
     const canRedo = historyRef.current.redo.length > 0;
@@ -322,49 +332,59 @@ export const HomeDashboard = ({ onSelectMedia, onShortcutInvoke, mediaList, enab
         else replaceDocument(nextDocument, false);
     }, [activeBreakpoint, commitDocument, replaceDocument]);
 
-    const persistDocument = useCallback(async (documentToSave = documentRef.current) => {
-        if (!loaded || saveConflictRef.current) return false;
-        setSaveState('saving');
-        const nextConfig = { ...configRef.current, canvasDocument: documentToSave };
-        try {
-            const etag = homeEtagRef.current;
-            if (!etag) throw new Error('Home version is unavailable. Reload Home before saving.');
-            const response = await fetch(`${API_BASE}/api/settings/home_config`, {
-                method: 'PUT',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'If-Match': etag,
-                },
-                body: JSON.stringify({ value: JSON.stringify(nextConfig) }),
-            });
-            if ([409, 412, 428].includes(response.status)) {
-                const data = await response.json().catch(() => ({}));
-                const error = new Error(data.detail || 'Home changed on another device. Reload before saving.');
-                error.code = 'HOME_CONFIG_CONFLICT';
-                throw error;
+    const persistDocument = useCallback((documentToSave = documentRef.current) => {
+        if (!loaded || saveConflictRef.current) return Promise.resolve(false);
+        const runSave = async () => {
+            setSaveState('saving');
+            const nextConfig = { ...configRef.current, canvasDocument: documentToSave };
+            try {
+                const etag = homeEtagRef.current;
+                if (!etag) throw new Error('Home version is unavailable. Reload Home before saving.');
+                const response = await fetch(`${API_BASE}/api/settings/home_config`, {
+                    method: 'PUT',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'If-Match': etag,
+                    },
+                    body: JSON.stringify({ value: JSON.stringify(nextConfig) }),
+                });
+                if ([409, 412, 428].includes(response.status)) {
+                    const data = await response.json().catch(() => ({}));
+                    const error = new Error(data.detail || 'Home changed on another device. Reload before saving.');
+                    error.code = 'HOME_CONFIG_CONFLICT';
+                    throw error;
+                }
+                if (!response.ok) throw new Error(`Home settings save failed (${response.status})`);
+                homeEtagRef.current = response.headers.get('ETag') || etag;
+                saveConflictRef.current = false;
+                const isLatestDocument = documentToSave === documentRef.current;
+                const localConfig = isLatestDocument
+                    ? nextConfig
+                    : { ...nextConfig, canvasDocument: documentRef.current };
+                configRef.current = localConfig;
+                setConfig(localConfig);
+                setSaveState(isLatestDocument ? 'saved' : 'dirty');
+                return true;
+            } catch (error) {
+                const isConflict = error?.code === 'HOME_CONFIG_CONFLICT';
+                if (isConflict) saveConflictRef.current = true;
+                setSaveState(isConflict ? 'conflict' : 'error');
+                notifyActivity({
+                    level: 'error', source: 'Home', title: 'Could not save Home canvas',
+                    message: error.message || 'The Home canvas could not be saved.',
+                });
+                return false;
             }
-            if (!response.ok) throw new Error(`Home settings save failed (${response.status})`);
-            homeEtagRef.current = response.headers.get('ETag') || etag;
-            saveConflictRef.current = false;
-            const isLatestDocument = documentToSave === documentRef.current;
-            const localConfig = isLatestDocument
-                ? nextConfig
-                : { ...nextConfig, canvasDocument: documentRef.current };
-            configRef.current = localConfig;
-            setConfig(localConfig);
-            setSaveState(isLatestDocument ? 'saved' : 'dirty');
-            return true;
-        } catch (error) {
-            const isConflict = error?.code === 'HOME_CONFIG_CONFLICT';
-            if (isConflict) saveConflictRef.current = true;
-            setSaveState(isConflict ? 'conflict' : 'error');
-            notifyActivity({
-                level: 'error', source: 'Home', title: 'Could not save Home canvas',
-                message: error.message || 'The Home canvas could not be saved.',
-            });
-            return false;
-        }
+        };
+
+        const queued = savePromiseRef.current.catch(() => false).then(runSave);
+        savePromiseRef.current = queued;
+        return queued;
     }, [loaded]);
+    persistDocumentRef.current = persistDocument;
+    saveStateRef.current = saveState;
+    loadedRef.current = loaded;
+    dirtyVersionRef.current = dirtyVersion;
 
     useEffect(() => {
         let cancelled = false;
@@ -437,6 +457,31 @@ export const HomeDashboard = ({ onSelectMedia, onShortcutInvoke, mediaList, enab
         const timer = window.setTimeout(() => persistDocument(documentRef.current), 700);
         return () => window.clearTimeout(timer);
     }, [dirtyVersion, loaded, persistDocument, saveState]);
+
+    useEffect(() => {
+        const onFlushRequest = (event) => {
+            const detail = event.detail;
+            if (!detail || typeof detail.complete !== 'function') return;
+            detail.handled = true;
+            const complete = detail.complete;
+            if (!loadedRef.current || saveConflictRef.current) {
+                complete(!saveConflictRef.current);
+                return;
+            }
+            if (
+                saveStateRef.current === 'saved'
+                || (saveStateRef.current === 'error' && dirtyVersionRef.current === 0)
+            ) {
+                complete(true);
+                return;
+            }
+            Promise.resolve(persistDocumentRef.current?.(documentRef.current))
+                .then(result => complete(result !== false))
+                .catch(() => complete(false));
+        };
+        window.addEventListener('home-flush-request', onFlushRequest);
+        return () => window.removeEventListener('home-flush-request', onFlushRequest);
+    }, []);
 
     const releaseCapturedPointer = useCallback((session) => {
         if (!session?.captureTarget && !session?.stageElement) return;
@@ -1515,6 +1560,10 @@ export const HomeDashboard = ({ onSelectMedia, onShortcutInvoke, mediaList, enab
             const target = String(shortcut.target || '').trim();
             if (!target) return;
             if (shortcut.targetKind === 'url') {
+                if (window.electronAPI?.openExternal) {
+                    window.electronAPI.openExternal(target).catch(error => console.error('Could not open external link:', error));
+                    return;
+                }
                 if (shortcut.openInNewWindow) window.open(target, '_blank', 'noopener,noreferrer');
                 else window.location.assign(target);
                 return;
@@ -1709,7 +1758,7 @@ export const HomeDashboard = ({ onSelectMedia, onShortcutInvoke, mediaList, enab
                             <span>Layer <b>{selectedItem.z || 0}</b></span>
                             {selectedItems.length > 1 && <span>Selected <b>{selectedItems.length}</b></span>}
                             {selectedItem.type === CANVAS_ITEM_TYPES.WIDGET && (
-                                <span>Media <b>{resolveWidgetMedia(selectedItem, mediaList).length}</b></span>
+                                <span>Media <b>{selectedWidgetMediaCount}</b></span>
                             )}
                         </>
                     ) : (

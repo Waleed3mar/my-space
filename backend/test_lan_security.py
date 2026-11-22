@@ -147,6 +147,60 @@ class LanSecurityTests(unittest.TestCase):
             )
             self.assertEqual(response.status_code, 200, response.text)
 
+    def test_paired_lan_client_cannot_control_host_or_read_arbitrary_files(self):
+        arbitrary_path = os.path.join(self.tempdir.name, "desktop-secret.txt")
+        with open(arbitrary_path, "wb") as handle:
+            handle.write(b"desktop-only")
+
+        with self._remote_client() as client:
+            self._pair_remote_browser(client)
+
+            self.assertEqual(client.get("/api/browse_folder").status_code, 403)
+            self.assertEqual(
+                client.post("/api/tools/open_file", json={"file_path": arbitrary_path}).status_code,
+                403,
+            )
+            self.assertEqual(
+                client.post(
+                    "/api/tools/open_location",
+                    json={"path": arbitrary_path, "execute": True},
+                ).status_code,
+                403,
+            )
+            self.assertEqual(client.post("/api/media/1/open_native").status_code, 403)
+            self.assertEqual(
+                client.get("/api/serve", params={"filepath": arbitrary_path}).status_code,
+                403,
+            )
+            self.assertEqual(
+                client.post(
+                    "/api/home/background/import-url",
+                    json={"url": "http://127.0.0.1:9999/private"},
+                ).status_code,
+                403,
+            )
+            self.assertEqual(
+                client.post(
+                    "/api/import_asset_url",
+                    json={"url": "http://127.0.0.1:9999/private.png"},
+                ).status_code,
+                403,
+            )
+
+            conn = database.get_db_connection()
+            try:
+                conn.execute(
+                    "INSERT INTO media_assets (file_path, file_type, file_name) VALUES (?, 'image', ?)",
+                    (arbitrary_path, os.path.basename(arbitrary_path)),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+            catalog_file = client.get("/api/serve", params={"filepath": arbitrary_path})
+            self.assertEqual(catalog_file.status_code, 200, catalog_file.text)
+            self.assertEqual(catalog_file.content, b"desktop-only")
+
     def test_loopback_keeps_desktop_and_extension_api_access_frictionless(self):
         with TestClient(
             backend_app.app,

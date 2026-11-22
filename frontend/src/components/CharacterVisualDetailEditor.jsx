@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { API_BASE } from '../config';
 import { notifyActivity } from '../lib/activityCenter';
 import { CloseIcon, PlusIcon, VisualDetailIcon } from './icons/ToolbarIcons.jsx';
+import { useDialogFocus } from '../hooks/useDialogFocus';
 
 const MIN_CROP_SIZE = 0.04;
 
@@ -89,6 +90,7 @@ export default function CharacterVisualDetailEditor({
     onClose,
     onSaved,
 }) {
+    const dialogRef = useRef(null);
     const imageRef = useRef(null);
     const dragRef = useRef(null);
     const [characters, setCharacters] = useState([]);
@@ -201,18 +203,15 @@ export default function CharacterVisualDetailEditor({
         return () => { cancelled = true; };
     }, [isOpen, selectedCharacterId]);
 
-    useEffect(() => {
-        if (!isOpen) return undefined;
-        const handleKeyDown = (event) => {
-            if (event.key === 'Escape') {
-                event.preventDefault();
-                event.stopImmediatePropagation?.();
-                onClose?.();
-            }
-        };
-        window.addEventListener('keydown', handleKeyDown, true);
-        return () => window.removeEventListener('keydown', handleKeyDown, true);
-    }, [isOpen, onClose]);
+    const requestClose = () => {
+        if (!saving) onClose?.();
+    };
+
+    useDialogFocus({
+        isOpen,
+        containerRef: dialogRef,
+        onClose: requestClose,
+    });
 
     const selectedCharacter = characters.find(item => item.id === Number(selectedCharacterId));
     const imageCandidates = useMemo(() => {
@@ -330,7 +329,6 @@ export default function CharacterVisualDetailEditor({
             });
             const saved = await response.json().catch(() => ({}));
             if (!response.ok) throw new Error(saved.detail || `Save failed: HTTP ${response.status}`);
-            window.dispatchEvent(new Event('media-needs-refresh'));
             window.dispatchEvent(new CustomEvent('character-visual-details-updated', {
                 detail: { characterId: Number(selectedCharacterId) },
             }));
@@ -368,22 +366,29 @@ export default function CharacterVisualDetailEditor({
         <div
             className="fixed inset-0 z-[320] flex items-center justify-center bg-black/80 p-3 backdrop-blur-xl md:p-6"
             onMouseDown={(event) => {
-                if (event.target === event.currentTarget && !saving) onClose?.();
+                if (event.target === event.currentTarget) requestClose();
             }}
         >
-            <section className="flex h-full w-full max-w-[1500px] flex-col overflow-hidden rounded-[var(--ui-radius-xl)] border border-[var(--ui-stroke)] bg-[var(--ui-surface-drawer)] shadow-[var(--ui-shadow-floating)]">
+            <section
+                ref={dialogRef}
+                className="flex h-full w-full max-w-[1500px] flex-col overflow-hidden rounded-[var(--ui-radius-xl)] border border-[var(--ui-stroke)] bg-[var(--ui-surface-drawer)] shadow-[var(--ui-shadow-floating)]"
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="visual-detail-editor-title"
+                tabIndex={-1}
+            >
                 <header className="flex items-center gap-3 border-b border-[var(--ui-hairline)] bg-[var(--ui-surface-bar)] px-4 py-3">
                     <div className="flex h-9 w-9 items-center justify-center rounded-[var(--ui-radius-md)] bg-[color-mix(in_srgb,var(--ui-accent)_16%,transparent)] text-[var(--ui-accent)]">
                         <VisualDetailIcon />
                     </div>
                     <div className="min-w-0 flex-1">
-                        <h2 className="truncate text-base font-black text-[var(--ui-text)]">{existingDetail ? 'Edit Visual Detail' : 'Create Visual Detail'}</h2>
+                        <h2 id="visual-detail-editor-title" className="truncate text-base font-black text-[var(--ui-text)]">{existingDetail ? 'Edit Visual Detail' : 'Create Visual Detail'}</h2>
                         <p className="truncate text-xs text-[var(--ui-text-muted)]">
                             {selectedCharacter ? selectedCharacter.name : 'Choose a character'}
                             {selectedMedia ? ` · ${selectedMedia.file_name}` : ''}
                         </p>
                     </div>
-                    <button type="button" onClick={onClose} className="character-surface-icon-button character-surface-icon-button--danger" title="Cancel" aria-label="Cancel"><CloseIcon /></button>
+                    <button type="button" onClick={requestClose} disabled={saving} className="character-surface-icon-button character-surface-icon-button--danger" title="Cancel" aria-label="Cancel"><CloseIcon /></button>
                 </header>
 
                 {error ? <div className="mx-4 mt-3 rounded-[var(--ui-radius-md)] border border-rose-500/30 bg-rose-500/10 px-4 py-2 text-sm text-rose-200">{error}</div> : null}
@@ -557,7 +562,7 @@ export default function CharacterVisualDetailEditor({
                         {!needsCharacter && !existingDetail && (
                             <button type="button" onClick={() => selectedMedia ? setSelectedMedia(null) : setSelectedCharacterId(null)} className="rounded-[var(--ui-radius-md)] border border-[var(--ui-hairline)] bg-[var(--ui-surface-soft)] px-4 py-2 text-sm font-bold text-[var(--ui-text-secondary)] hover:text-[var(--ui-text)]">Back</button>
                         )}
-                        <button type="button" onClick={onClose} className="rounded-[var(--ui-radius-md)] border border-[var(--ui-hairline)] bg-[var(--ui-surface-soft)] px-4 py-2 text-sm font-bold text-[var(--ui-text-secondary)] hover:text-[var(--ui-text)]">Cancel</button>
+                        <button type="button" onClick={requestClose} disabled={saving} className="rounded-[var(--ui-radius-md)] border border-[var(--ui-hairline)] bg-[var(--ui-surface-soft)] px-4 py-2 text-sm font-bold text-[var(--ui-text-secondary)] hover:text-[var(--ui-text)] disabled:cursor-not-allowed disabled:opacity-40">Cancel</button>
                         {!needsCharacter && !needsMedia && (
                             <>
                                 {!existingDetail && (

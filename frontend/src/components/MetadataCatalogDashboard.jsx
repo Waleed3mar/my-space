@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { API_BASE } from '../config';
 import EntityListView from './EntityListView.jsx';
+import { confirmActivity } from '../lib/activityCenter';
 
 const META = {
     tags: { title: 'Tags', singular: 'Tag', endpoint: 'tags', accent: 'var(--section-tags)' },
@@ -39,10 +40,14 @@ export default function MetadataCatalogDashboard({ kind = 'tags', onOpenEntity }
     }, [meta.endpoint, meta.title]);
 
     useEffect(() => {
+        const handleMediaRefresh = (event) => {
+            if (Array.isArray(event?.detail?.ids) && !event.detail?.catalogs?.includes(kind)) return;
+            void load();
+        };
         load();
-        window.addEventListener('media-needs-refresh', load);
-        return () => window.removeEventListener('media-needs-refresh', load);
-    }, [load]);
+        window.addEventListener('media-needs-refresh', handleMediaRefresh);
+        return () => window.removeEventListener('media-needs-refresh', handleMediaRefresh);
+    }, [kind, load]);
 
     const visibleItems = useMemo(() => {
         const normalizedQuery = query.trim().toLowerCase();
@@ -74,7 +79,6 @@ export default function MetadataCatalogDashboard({ kind = 'tags', onOpenEntity }
             await requireJson(response, `${meta.singular} creation failed`);
             setNewName('');
             await load();
-            window.dispatchEvent(new Event('media-needs-refresh'));
         } catch (createError) {
             setError(createError.message || `${meta.singular} creation failed`);
         } finally {
@@ -102,7 +106,7 @@ export default function MetadataCatalogDashboard({ kind = 'tags', onOpenEntity }
     };
 
     const removeItem = async (item) => {
-        if (!window.confirm(`Delete ${meta.singular.toLowerCase()} “${item.name}”?`)) return;
+        if (!(await confirmActivity(`Delete ${meta.singular.toLowerCase()} “${item.name}”?`, { title: 'Delete item?', confirmLabel: 'Yes, delete', tone: 'danger' }))) return;
         setBusy(true);
         setError('');
         try {

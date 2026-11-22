@@ -72,7 +72,8 @@ function useElementVisibility(ref) {
 }
 
 function MediaWidget({ item, mediaList, onSelectMedia, onInteractionAction, editMode, enableAnimations }) {
-    const media = useMemo(() => resolveWidgetMedia(item, mediaList), [item, mediaList]);
+    const widgetSource = item.source;
+    const media = useMemo(() => resolveWidgetMedia({ source: widgetSource }, mediaList), [widgetSource, mediaList]);
     const [index, setIndex] = useState(0);
     const [previousIndex, setPreviousIndex] = useState(0);
     const [motionStep, setMotionStep] = useState(0);

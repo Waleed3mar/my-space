@@ -1590,7 +1590,8 @@ def _apply_character_media_change(conn, change: IncomingChange, peer: Dict[str, 
     local_key = f"{character_id}:{media_id}"
     if change.operation == "link":
         conn.execute(
-            "INSERT OR IGNORE INTO character_media(character_id, media_asset_id) VALUES (?, ?)",
+            "INSERT OR IGNORE INTO character_media"
+            "(character_id, media_asset_id, linked_at) VALUES (?, ?, CURRENT_TIMESTAMP)",
             (character_id, media_id),
         )
     else:

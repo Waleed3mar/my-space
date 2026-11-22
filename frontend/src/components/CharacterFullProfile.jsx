@@ -387,7 +387,7 @@ export default function CharacterFullProfile({
                                                         const selected = featuredIds.includes(item.id);
                                                         return (
                                                             <button key={item.id} onClick={() => toggleFeatured(item.id)} className={`relative aspect-[4/5] overflow-hidden rounded-[var(--ui-radius-md)] border-2 ${selected ? 'border-[var(--ui-accent)]' : 'border-[var(--ui-hairline)]'} bg-black/20`}>
-                                                                <img src={`${API_BASE}/api/thumbnail/${item.id}`} alt={item.file_name} className="w-full h-full object-cover" />
+                                                                <img src={`${API_BASE}/api/thumbnail/${item.id}${item.thumbnail_version ? `?v=${encodeURIComponent(item.thumbnail_version)}` : ''}`} loading="lazy" decoding="async" alt={item.file_name} className="w-full h-full object-cover" />
                                                                 <span className="absolute top-1 right-1 text-[10px] px-1.5 py-0.5 rounded-full bg-black/70 text-white">{selected ? `${featuredIds.indexOf(item.id) + 1}` : '+'}</span>
                                                             </button>
                                                         );
@@ -402,7 +402,7 @@ export default function CharacterFullProfile({
                                             <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
                                                 {featured.map(item => (
                                                     <button key={item.id} onClick={() => onSelectMedia?.(item, linkedMedia)} className="aspect-[4/5] overflow-hidden rounded-[var(--ui-radius-md)] border border-[var(--ui-hairline)] bg-black/20 group">
-                                                        <img src={`${API_BASE}/api/thumbnail/${item.id}`} alt={item.file_name} className="w-full h-full object-cover transition-transform group-hover:scale-105" />
+                                                        <img src={`${API_BASE}/api/thumbnail/${item.id}${item.thumbnail_version ? `?v=${encodeURIComponent(item.thumbnail_version)}` : ''}`} loading="lazy" decoding="async" alt={item.file_name} className="w-full h-full object-cover transition-transform group-hover:scale-105" />
                                                     </button>
                                                 ))}
                                             </div>
