@@ -1,0 +1,1434 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>مراجعة مشروع My Space وخطة الإصلاح والتطوير الشاملة</title>
+  <style>
+    :root {
+      --bg: #0b0f17;
+      --bg-elevated: #111827;
+      --bg-card: #141c2b;
+      --bg-card-hover: #192336;
+      --bg-code: #0d1320;
+      --text: #e6edf6;
+      --text-muted: #9aa7bd;
+      --text-soft: #75849e;
+      --border: #243044;
+      --border-strong: #32425c;
+      --accent: #38bdf8;
+      --accent-soft: rgba(56, 189, 248, 0.12);
+      --purple: #a78bfa;
+      --purple-soft: rgba(167, 139, 250, 0.12);
+      --danger: #fb7185;
+      --danger-soft: rgba(251, 113, 133, 0.12);
+      --warning: #fbbf24;
+      --warning-soft: rgba(251, 191, 36, 0.12);
+      --success: #34d399;
+      --success-soft: rgba(52, 211, 153, 0.12);
+      --shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+      --radius: 14px;
+      --radius-sm: 8px;
+      --font-sans: "Segoe UI", "Tahoma", "Noto Sans Arabic", "Cairo", system-ui, -apple-system, sans-serif;
+      --font-mono: "Cascadia Code", "Consolas", "SFMono-Regular", Menlo, Monaco, monospace;
+    }
+
+    html[data-theme="light"] {
+      --bg: #f4f7fb;
+      --bg-elevated: #ffffff;
+      --bg-card: #ffffff;
+      --bg-card-hover: #f8fafd;
+      --bg-code: #eef2f8;
+      --text: #101828;
+      --text-muted: #475467;
+      --text-soft: #667085;
+      --border: #e2e8f0;
+      --border-strong: #cbd5e1;
+      --accent: #0284c7;
+      --accent-soft: rgba(2, 132, 199, 0.1);
+      --purple: #6d28d9;
+      --purple-soft: rgba(109, 40, 217, 0.1);
+      --danger: #e11d48;
+      --danger-soft: rgba(225, 29, 72, 0.1);
+      --warning: #b45309;
+      --warning-soft: rgba(180, 83, 9, 0.1);
+      --success: #047857;
+      --success-soft: rgba(4, 120, 87, 0.1);
+      --shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html {
+      scroll-behavior: smooth;
+    }
+
+    body {
+      margin: 0;
+      font-family: var(--font-sans);
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.78;
+      font-size: 15.5px;
+      text-rendering: optimizeLegibility;
+      transition: background 0.2s ease, color 0.2s ease;
+    }
+
+    /* BiDi / RTL hygiene: isolate every English token, path, code, and number sequence */
+    code, .path, .ltr {
+      direction: ltr;
+      unicode-bidi: isolate;
+      display: inline-block;
+    }
+
+    code {
+      font-family: var(--font-mono);
+      font-size: 0.87em;
+      background: var(--bg-code);
+      border: 1px solid var(--border);
+      padding: 0.08em 0.42em;
+      border-radius: 6px;
+      color: var(--accent);
+      vertical-align: baseline;
+      line-height: 1.45;
+      margin: 0 0.08em;
+    }
+
+    a.file-link {
+      text-decoration: none;
+      color: inherit;
+    }
+
+    a.file-link code {
+      transition: border-color 0.15s ease, background 0.15s ease;
+    }
+
+    a.file-link:hover code {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+    }
+
+    .container {
+      width: min(1180px, 100%);
+      margin: 0 auto;
+      padding: 0 20px;
+    }
+
+    /* Hero Header */
+    .hero {
+      background:
+        radial-gradient(ellipse 65% 80% at 85% 0%, rgba(56, 189, 248, 0.18), transparent 60%),
+        radial-gradient(ellipse 55% 70% at 15% 10%, rgba(167, 139, 250, 0.14), transparent 60%),
+        var(--bg-elevated);
+      border-bottom: 1px solid var(--border);
+      padding: 36px 0 30px;
+    }
+
+    .hero-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+
+    .hero-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 0.84rem;
+      font-weight: 600;
+      color: var(--accent);
+      background: var(--accent-soft);
+      border: 1px solid rgba(56, 189, 248, 0.3);
+      padding: 5px 12px;
+      border-radius: 999px;
+      margin-bottom: 12px;
+    }
+
+    .hero h1 {
+      margin: 0 0 10px;
+      font-size: clamp(1.7rem, 3vw, 2.35rem);
+      line-height: 1.3;
+      letter-spacing: -0.01em;
+    }
+
+    .hero p.subtitle {
+      margin: 0;
+      color: var(--text-muted);
+      max-width: 780px;
+      font-size: 1.02rem;
+    }
+
+    .hero-actions {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+    }
+
+    .btn {
+      font-family: var(--font-sans);
+      font-size: 0.88rem;
+      font-weight: 600;
+      color: var(--text);
+      background: var(--bg-card);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-sm);
+      padding: 8px 14px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      transition: background 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
+    }
+
+    .btn:hover {
+      background: var(--bg-card-hover);
+      border-color: var(--accent);
+    }
+
+    .btn:active {
+      transform: translateY(1px);
+    }
+
+    /* Metric Strip */
+    .metrics-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(215px, 1fr));
+      gap: 14px;
+      margin-top: 24px;
+    }
+
+    .metric-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 15px 18px;
+      box-shadow: var(--shadow);
+    }
+
+    .metric-label {
+      font-size: 0.82rem;
+      color: var(--text-soft);
+      margin-bottom: 6px;
+      font-weight: 600;
+    }
+
+    .metric-value {
+      font-size: 1.38rem;
+      font-weight: 700;
+      color: var(--text);
+      line-height: 1.25;
+      margin-bottom: 4px;
+    }
+
+    .metric-note {
+      font-size: 0.82rem;
+      color: var(--text-muted);
+    }
+
+    /* Sticky Jump Nav */
+    .sticky-nav {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      background: color-mix(in srgb, var(--bg-elevated) 88%, transparent);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .nav-inner {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      overflow-x: auto;
+      padding: 10px 0;
+      scrollbar-width: thin;
+    }
+
+    .nav-link {
+      white-space: nowrap;
+      text-decoration: none;
+      color: var(--text-muted);
+      font-size: 0.9rem;
+      font-weight: 600;
+      padding: 6px 13px;
+      border-radius: 999px;
+      border: 1px solid transparent;
+      transition: all 0.15s ease;
+    }
+
+    .nav-link:hover,
+    .nav-link.active {
+      color: var(--accent);
+      background: var(--accent-soft);
+      border-color: rgba(56, 189, 248, 0.28);
+    }
+
+    /* Sections */
+    main {
+      padding: 28px 0 64px;
+    }
+
+    section.report-section {
+      margin-bottom: 42px;
+      scroll-margin-top: 72px;
+    }
+
+    .section-header {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 18px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .section-num {
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 700;
+      font-size: 0.95rem;
+      color: var(--accent);
+      background: var(--accent-soft);
+      border: 1px solid rgba(56, 189, 248, 0.3);
+      flex-shrink: 0;
+    }
+
+    .section-header h2 {
+      margin: 0;
+      font-size: 1.42rem;
+      line-height: 1.3;
+    }
+
+    .section-lead {
+      color: var(--text-muted);
+      margin: 0 0 18px;
+      max-width: 920px;
+    }
+
+    /* Tables */
+    .table-wrap {
+      overflow-x: auto;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+      margin-bottom: 18px;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      min-width: 680px;
+      text-align: right;
+    }
+
+    th, td {
+      padding: 13px 15px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+
+    thead th {
+      background: var(--bg-elevated);
+      color: var(--text-muted);
+      font-size: 0.84rem;
+      font-weight: 700;
+      letter-spacing: 0.01em;
+    }
+
+    tbody tr:last-child td {
+      border-bottom: none;
+    }
+
+    tbody tr:hover {
+      background: var(--bg-card-hover);
+    }
+
+    /* Status & Priority Badges */
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 0.78rem;
+      font-weight: 700;
+      padding: 3px 10px;
+      border-radius: 999px;
+      white-space: nowrap;
+    }
+
+    .badge-pass {
+      color: var(--success);
+      background: var(--success-soft);
+      border: 1px solid rgba(52, 211, 153, 0.3);
+    }
+
+    .badge-fail, .badge-p1 {
+      color: var(--danger);
+      background: var(--danger-soft);
+      border: 1px solid rgba(251, 113, 133, 0.32);
+    }
+
+    .badge-p2 {
+      color: var(--warning);
+      background: var(--warning-soft);
+      border: 1px solid rgba(251, 191, 36, 0.32);
+    }
+
+    .badge-p3 {
+      color: var(--accent);
+      background: var(--accent-soft);
+      border: 1px solid rgba(56, 189, 248, 0.32);
+    }
+
+    .badge-purple {
+      color: var(--purple);
+      background: var(--purple-soft);
+      border: 1px solid rgba(167, 139, 250, 0.32);
+    }
+
+    /* Test Status Strip */
+    .status-strip {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+      gap: 12px;
+      margin-top: 14px;
+    }
+
+    .status-item {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 13px 15px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .status-item .name {
+      font-weight: 600;
+      font-size: 0.92rem;
+    }
+
+    .status-item .detail {
+      display: block;
+      font-size: 0.8rem;
+      color: var(--text-muted);
+      font-weight: 400;
+    }
+
+    /* Critical Problem Cards */
+    .cards-stack {
+      display: grid;
+      gap: 18px;
+    }
+
+    .issue-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-right: 4px solid var(--danger);
+      border-radius: var(--radius);
+      padding: 20px 22px;
+      box-shadow: var(--shadow);
+    }
+
+    .issue-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+    }
+
+    .issue-head h3 {
+      margin: 0;
+      font-size: 1.15rem;
+      line-height: 1.4;
+    }
+
+    .split-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 14px;
+      margin-top: 10px;
+    }
+
+    .sub-box {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 14px 16px;
+    }
+
+    .sub-box.problem {
+      border-top: 2px solid var(--danger);
+    }
+
+    .sub-box.solution {
+      border-top: 2px solid var(--success);
+    }
+
+    .sub-box-title {
+      font-size: 0.85rem;
+      font-weight: 700;
+      margin: 0 0 8px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .sub-box.problem .sub-box-title {
+      color: var(--danger);
+    }
+
+    .sub-box.solution .sub-box-title {
+      color: var(--success);
+    }
+
+    .sub-box ul,
+    .sub-box ol {
+      margin: 0;
+      padding-right: 18px;
+      padding-left: 0;
+    }
+
+    .sub-box li {
+      margin-bottom: 7px;
+      font-size: 0.93rem;
+      color: var(--text);
+    }
+
+    .sub-box li:last-child {
+      margin-bottom: 0;
+    }
+
+    /* Filter Pills for Minor Issues */
+    .filter-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      margin-bottom: 14px;
+    }
+
+    .filter-label {
+      font-size: 0.86rem;
+      color: var(--text-soft);
+      font-weight: 600;
+      margin-left: 4px;
+    }
+
+    .filter-pill {
+      font-family: var(--font-sans);
+      font-size: 0.84rem;
+      font-weight: 600;
+      padding: 5px 12px;
+      border-radius: 999px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-card);
+      color: var(--text-muted);
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+
+    .filter-pill:hover {
+      border-color: var(--accent);
+      color: var(--text);
+    }
+
+    .filter-pill.active {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    tr.hidden-row {
+      display: none;
+    }
+
+    /* Phases Timeline */
+    .phases-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+      gap: 14px;
+      margin-top: 20px;
+    }
+
+    .phase-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-top: 3px solid var(--accent);
+      border-radius: var(--radius);
+      padding: 16px 18px;
+      box-shadow: var(--shadow);
+    }
+
+    .phase-card:nth-child(2) { border-top-color: var(--warning); }
+    .phase-card:nth-child(3) { border-top-color: var(--purple); }
+    .phase-card:nth-child(4) { border-top-color: var(--success); }
+
+    .phase-tag {
+      font-size: 0.78rem;
+      font-weight: 700;
+      color: var(--text-soft);
+      margin-bottom: 4px;
+    }
+
+    .phase-card h4 {
+      margin: 0 0 8px;
+      font-size: 1.02rem;
+    }
+
+    .phase-card p {
+      margin: 0;
+      font-size: 0.9rem;
+      color: var(--text-muted);
+    }
+
+    /* Development Roadmap Pillars */
+    .pillars-grid {
+      display: grid;
+      gap: 18px;
+    }
+
+    .pillar-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-right: 4px solid var(--purple);
+      border-radius: var(--radius);
+      padding: 20px 22px;
+      box-shadow: var(--shadow);
+    }
+
+    .pillar-card.pillar-2 { border-right-color: var(--accent); }
+    .pillar-card.pillar-3 { border-right-color: var(--success); }
+
+    .pillar-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 14px;
+    }
+
+    .pillar-head h3 {
+      margin: 0;
+      font-size: 1.16rem;
+    }
+
+    .features-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+      gap: 12px;
+    }
+
+    .feature-box {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 14px 16px;
+    }
+
+    .feature-box h4 {
+      margin: 0 0 6px;
+      font-size: 0.97rem;
+      color: var(--text);
+    }
+
+    .feature-box p {
+      margin: 0;
+      font-size: 0.9rem;
+      color: var(--text-muted);
+    }
+
+    /* Hotspots Visual Bar Chart */
+    .hotspots-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px 20px;
+      margin-top: 16px;
+      box-shadow: var(--shadow);
+    }
+
+    .hotspots-card h3 {
+      margin: 0 0 14px;
+      font-size: 1.02rem;
+    }
+
+    .bar-row {
+      display: grid;
+      grid-template-columns: 230px 1fr 78px;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 10px;
+      font-size: 0.88rem;
+    }
+
+    .bar-row:last-child {
+      margin-bottom: 0;
+    }
+
+    .bar-track {
+      height: 10px;
+      background: var(--bg-code);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      overflow: hidden;
+    }
+
+    .bar-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, var(--accent), var(--purple));
+    }
+
+    .bar-fill.hot {
+      background: linear-gradient(90deg, var(--warning), var(--danger));
+    }
+
+    .bar-count {
+      text-align: left;
+      font-family: var(--font-mono);
+      font-size: 0.84rem;
+      color: var(--text-muted);
+    }
+
+    /* Footer */
+    footer {
+      border-top: 1px solid var(--border);
+      padding: 22px 0 36px;
+      color: var(--text-soft);
+      font-size: 0.86rem;
+      text-align: center;
+    }
+
+    @media (max-width: 720px) {
+      .bar-row {
+        grid-template-columns: 1fr 72px;
+      }
+      .bar-track {
+        grid-column: 1 / -1;
+        order: 3;
+      }
+    }
+
+    /* Print Styles */
+    @media print {
+      :root, html[data-theme="dark"] {
+        --bg: #ffffff;
+        --bg-elevated: #ffffff;
+        --bg-card: #ffffff;
+        --bg-card-hover: #ffffff;
+        --bg-code: #f1f5f9;
+        --text: #0f172a;
+        --text-muted: #334155;
+        --text-soft: #475569;
+        --border: #cbd5e1;
+        --border-strong: #94a3b8;
+        --shadow: none;
+      }
+
+      body {
+        font-size: 11pt;
+        line-height: 1.55;
+      }
+
+      .sticky-nav, .hero-actions, .filter-bar {
+        display: none !important;
+      }
+
+      .issue-card, .pillar-card, .phase-card, .table-wrap, .metric-card, .hotspots-card {
+        break-inside: avoid;
+        page-break-inside: avoid;
+        box-shadow: none;
+      }
+
+      tr.hidden-row {
+        display: table-row !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <!-- Header / Hero -->
+  <header class="hero">
+    <div class="container">
+      <div class="hero-top">
+        <div>
+          <div class="hero-badge">تقرير مراجعة معمارية وتطوير شامل · <span class="ltr">My Space</span></div>
+          <h1>مراجعة مشروع <span class="ltr">My Space</span> وخطة الإصلاح والتطوير</h1>
+          <p class="subtitle">
+            تحليل تقني متكامل لفهم البنية الحالية، وحصر المشاكل الحرجة وحلولها الهندسية، وخطة إصلاح المشاكل الصغيرة حسب الأولوية،
+            بالإضافة إلى خارطة طريق عملية لتحويل التطبيق إلى منصة محلية مثالية وعامة لأي مستخدم وأي مجال.
+          </p>
+        </div>
+        <div class="hero-actions">
+          <button type="button" class="btn" id="themeToggle" aria-label="تبديل المظهر">
+            <span id="themeIcon">☀️</span>
+            <span id="themeLabel">الوضع الفاتح</span>
+          </button>
+          <button type="button" class="btn" onclick="window.print()">
+            <span>🖨️</span>
+            <span>طباعة / <span class="ltr">PDF</span></span>
+          </button>
+        </div>
+      </div>
+
+      <div class="metrics-grid">
+        <div class="metric-card">
+          <div class="metric-label">تاريخ المراجعة</div>
+          <div class="metric-value"><span class="ltr">2026-12-30</span></div>
+          <div class="metric-note">فحص مباشر للكود والاعتماديات والاختبارات</div>
+        </div>
+        <div class="metric-card">
+          <div class="metric-label">طبقات التطبيق</div>
+          <div class="metric-value">5 طبقات</div>
+          <div class="metric-note"><span class="ltr">Electron · React · FastAPI · Expo · MV3</span></div>
+        </div>
+        <div class="metric-card">
+          <div class="metric-label">أكبر بؤر التضخم</div>
+          <div class="metric-value"><span class="ltr">5,413</span> سطر</div>
+          <div class="metric-note"><code>index.css</code> · و<code>app.py</code> بـ <span class="ltr">5,062</span> سطر</div>
+        </div>
+        <div class="metric-card">
+          <div class="metric-label">المشاكل المرصودة</div>
+          <div class="metric-value">4 حرجة · 7 صغيرة</div>
+          <div class="metric-note">مع خطة إصلاح من 4 مراحل و3 محاور تطوير</div>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- Sticky Navigation -->
+  <nav class="sticky-nav" aria-label="التنقل بين أقسام التقرير">
+    <div class="container nav-inner">
+      <a class="nav-link active" href="#overview">1. فهم المشروع والمعمارية</a>
+      <a class="nav-link" href="#critical">2. المشاكل الكبيرة وحلولها</a>
+      <a class="nav-link" href="#minor">3. المشاكل الصغيرة وخطة الإصلاح</a>
+      <a class="nav-link" href="#roadmap">4. خطة التطوير الشاملة</a>
+    </div>
+  </nav>
+
+  <main class="container">
+    <!-- Section 1: Architecture & Overview -->
+    <section id="overview" class="report-section">
+      <div class="section-header">
+        <span class="section-num">1</span>
+        <h2>فهم المشروع ومعماريته الحالية</h2>
+      </div>
+      <p class="section-lead">
+        تطبيق <strong><span class="ltr">My Space</span></strong> هو نظام محلي أولاً (<span class="ltr">Local-First</span>) لإدارة وتنظيم مكتبات الوسائط الضخمة
+        (صور، فيديو، <code>GIF</code>) مع لوحة رئيسية حرة (<code>Home Canvas</code>)، ونظام كيانات وعلاقات
+        (<code>Characters</code>، <code>Tags</code>، <code>Albums</code>، <code>Studios</code>)، ومحرك قواعد أتمتة،
+        وأدوات إبداعية (<code>Video Eater</code>، <code>Perchance</code>، <code>Mods</code>)، ومزامنة محلية مع تطبيق أندرويد وإضافة متصفح كروم.
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>الطبقة</th>
+              <th>التقنية والحجم الفعلي</th>
+              <th>الملفات المحورية</th>
+              <th>ملاحظة معمارية</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>سطح المكتب</strong></td>
+              <td><code>Electron 28</code> (بدون تغليف إنتاجي)</td>
+              <td>
+                <a class="file-link" href="file:///D:/Programming/Big%20Apps/My%20Space/electron_app/main.js"><code>electron_app/main.js</code></a>
+              </td>
+              <td>يبدأ خادم بايثون ويدير نفق <code>ADB USB</code> ومنفذ <code>18472 / 18473</code>.</td>
+            </tr>
+            <tr>
+              <td><strong>الواجهة الأمامية</strong></td>
+              <td><code>React 19 + Vite 7 + Tailwind 3 + react-virtuoso</code></td>
+              <td>
+                <a class="file-link" href="file:///D:/Programming/Big%20Apps/My%20Space/frontend/src/App.jsx"><code>App.jsx</code></a>
+                ·
+                <a class="file-link" href="file:///D:/Programming/Big%20Apps/My%20Space/frontend/src/components/MediaGrid.jsx"><code>MediaGrid.jsx</code></a>
+              </td>
+              <td>لا توجد طبقة <span class="ltr">API Client</span> موحدة أو <span class="ltr">Query Cache</span>.</td>
+            </tr>
+            <tr>
+              <td><strong>الخادم الخلفي</strong></td>
+              <td><code>Python + FastAPI + SQLite WAL + WebSocket</code></td>
+              <td>
+                <a class="file-link" href="file:///D:/Programming/Big%20Apps/My%20Space/backend/app.py"><code>backend/app.py</code></a>
+                ·
+                <a class="file-link" href="file:///D:/Programming/Big%20Apps/My%20Space/backend/sync_api.py"><code>sync_api.py</code></a>
+              </td>
+              <td><code>app.py</code> يضم المسارات والمنطق وعمليات الملفات والـ <code>SQL</code> معاً.</td>
+            </tr>
+            <tr>
+              <td><strong>تطبيق الموبايل</strong></td>
+              <td><code>Expo / React Native + SQLite</code></td>
+              <td>
+                <a class="file-link" href="file:///D:/Programming/Big%20Apps/My%20Space/mobile/App.tsx"><code>mobile/App.tsx</code></a>
+                ·
+                <a class="file-link" href="file:///D:/Programming/Big%20Apps/My%20Space/mobile/src/services/syncService.ts"><code>syncService.ts</code></a>
+              </td>
+              <td>عميل محلي أولاً يتزامن عبر <code>USB</code> أو شبكة <code>LAN</code> المحلية.</td>
+            </tr>
+            <tr>
+              <td><strong>إضافة المتصفح</strong></td>
+              <td><code>Chrome Manifest V3</code></td>
+              <td>
+                <a class="file-link" href="file:///D:/Programming/Big%20Apps/My%20Space/extension/manifest.json"><code>manifest.json</code></a>
+                ·
+                <a class="file-link" href="file:///D:/Programming/Big%20Apps/My%20Space/extension/content.js"><code>content.js</code></a>
+              </td>
+              <td>التقاط صور وجلسات <code>Perchance</code> وقص أزمنة الفيديو.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- Hotspots Chart -->
+      <div class="hotspots-card">
+        <h3>أكبر الملفات في الكود النشط (مؤشر بؤر التعقيد والتضخم)</h3>
+        <div class="bar-row">
+          <div><code>frontend/src/index.css</code></div>
+          <div class="bar-track"><div class="bar-fill hot" style="width: 100%"></div></div>
+          <div class="bar-count"><span class="ltr">5,413 L</span></div>
+        </div>
+        <div class="bar-row">
+          <div><code>backend/app.py</code></div>
+          <div class="bar-track"><div class="bar-fill hot" style="width: 93.5%"></div></div>
+          <div class="bar-count"><span class="ltr">5,062 L</span></div>
+        </div>
+        <div class="bar-row">
+          <div><code>backend/sync_api.py</code></div>
+          <div class="bar-track"><div class="bar-fill" style="width: 48.7%"></div></div>
+          <div class="bar-count"><span class="ltr">2,634 L</span></div>
+        </div>
+        <div class="bar-row">
+          <div><code>MediaGrid.jsx</code></div>
+          <div class="bar-track"><div class="bar-fill" style="width: 40.4%"></div></div>
+          <div class="bar-count"><span class="ltr">2,185 L</span></div>
+        </div>
+        <div class="bar-row">
+          <div><code>SettingsDashboard.jsx</code></div>
+          <div class="bar-track"><div class="bar-fill" style="width: 31.8%"></div></div>
+          <div class="bar-count"><span class="ltr">1,721 L</span></div>
+        </div>
+        <div class="bar-row">
+          <div><code>HomeDashboard.jsx</code></div>
+          <div class="bar-track"><div class="bar-fill" style="width: 31.4%"></div></div>
+          <div class="bar-count"><span class="ltr">1,702 L</span></div>
+        </div>
+      </div>
+
+      <!-- Test Status -->
+      <div class="status-strip">
+        <div class="status-item">
+          <div>
+            <span class="name"><code>frontend lint</code></span>
+            <span class="detail">فحص <code>ESLint</code> للواجهة الأمامية</span>
+          </div>
+          <span class="badge badge-pass">✔ ناجح</span>
+        </div>
+        <div class="status-item">
+          <div>
+            <span class="name"><code>mobile typecheck</code></span>
+            <span class="detail">فحص أنواع <code>TypeScript</code> (<code>tsc --noEmit</code>)</span>
+          </div>
+          <span class="badge badge-pass">✔ ناجح</span>
+        </div>
+        <div class="status-item">
+          <div>
+            <span class="name"><code>backend pytest</code></span>
+            <span class="detail"><code>pytest</code> غير مثبت داخل <code>backend/venv</code></span>
+          </div>
+          <span class="badge badge-fail">✖ غير متاح</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 2: Critical Problems & Solutions -->
+    <section id="critical" class="report-section">
+      <div class="section-header">
+        <span class="section-num">2</span>
+        <h2>المشاكل الكبيرة (الحرجة) وحلولها</h2>
+      </div>
+      <p class="section-lead">
+        أربع مشكلات جذرية تؤثر على الأداء عند نمو المكتبة، وحدود الأمان والثقة، وقابلية الصيانة، واعتمادية البيانات والتشغيل.
+      </p>
+
+      <div class="cards-stack">
+        <!-- Card A -->
+        <article class="issue-card">
+          <div class="issue-head">
+            <h3>أ) اختناق أداء كارثي عند توسّع المكتبة (<code>O(N²) I/O Storm</code>)</h3>
+            <span class="badge badge-fail">حرج · الأداء والتوسع</span>
+          </div>
+          <div class="split-grid">
+            <div class="sub-box problem">
+              <div class="sub-box-title">⚠️ وصف المشكلة والدليل</div>
+              <ul>
+                <li>
+                  عند فتح التطبيق، يقوم
+                  <a class="file-link" href="file:///D:/Programming/Big%20Apps/My%20Space/frontend/src/App.jsx#L287-L329"><code>App.jsx:287-329</code></a>
+                  بسحب المكتبة كاملة في حلقة بصفحات <code>750</code> عنصر وتخزينها كلها في الذاكرة.
+                </li>
+                <li>
+                  في كل صفحة، يستدعي
+                  <a class="file-link" href="file:///D:/Programming/Big%20Apps/My%20Space/backend/app.py#L1627-L1695"><code>app.py:1627-1695</code></a>
+                  الدالة <code>build_derivative_index()</code> في
+                  <a class="file-link" href="file:///D:/Programming/Big%20Apps/My%20Space/backend/media_catalog.py#L29-L34"><code>media_catalog.py:29-34</code></a>
+                  التي تفحص كامل مجلدي المصغّرات والمعاينات عبر <code>os.scandir</code> + <code>stat</code>.
+                </li>
+                <li>
+                  يضاف إليها <code>os.stat(file_path)</code> لكل صف مع استعلامين فرعيين (<code>json_group_array</code>) لكل صف.
+                </li>
+                <li>
+                  عند <code>30,000</code> ملف ← أكثر من مليون عملية <code>stat()</code> عند بدء التشغيل، مع تدهور <code>OFFSET</code> تربيعياً وغياب البحث المفهرس.
+                </li>
+              </ul>
+            </div>
+            <div class="sub-box solution">
+              <div class="sub-box-title">✅ الحل الهندسي المقترح</div>
+              <ul>
+                <li>
+                  نقل البحث والفلترة والترتيب والتجميع بالكامل إلى الخادم مع <strong><code>Keyset / Cursor Pagination</code></strong>.
+                </li>
+                <li>
+                  إضافة فهرس <strong><code>SQLite FTS5</code></strong> للبحث النصي الفوري على الأسماء والوسوم والشخصيات والبيانات المخصصة.
+                </li>
+                <li>
+                  تخزين <code>thumbnail_version</code> و<code>preview_version</code> و<code>source_available</code> كأعمدة مباشرة في جدول <code>media_assets</code>
+                  (تُحدَّث فقط عند الفحص أو توليد المشتقات أو مراقب الملفات).
+                </li>
+                <li>إلغاء <code>os.stat</code> و<code>os.scandir</code> من مسار القراءة اليومي تماماً.</li>
+              </ul>
+            </div>
+          </div>
+        </article>
+
+        <!-- Card B -->
+        <article class="issue-card">
+          <div class="issue-head">
+            <h3>ب) ثغرات أمنية وحدود ثقة ضعيفة</h3>
+            <span class="badge badge-fail">حرج · الأمان والخصوصية</span>
+          </div>
+          <div class="split-grid">
+            <div class="sub-box problem">
+              <div class="sub-box-title">⚠️ وصف المشكلة والدليل</div>
+              <ul>
+                <li>
+                  <a class="file-link" href="file:///D:/Programming/Big%20Apps/My%20Space/backend/app.py#L1726-L1735"><code>app.py:1726-1735</code></a>:
+                  نقطة <code>/api/serve</code> على <code>localhost</code> تسمح بقراءة أي ملف في نظام التشغيل بلا قيد جذور،
+                  و<code>/api/tools/open_file</code> تشغّل أي ملف عبر <code>os.startfile</code>.
+                </li>
+                <li>
+                  <a class="file-link" href="file:///D:/Programming/Big%20Apps/My%20Space/backend/js_postprocess_runner.js"><code>js_postprocess_runner.js</code></a>:
+                  يستخدم <code>node:vm</code> لتشغيل كود <code>JS</code> من إضافات خارجية (ووثائق <code>Node</code> تحذّر صراحة أنه ليس <code>Sandbox</code> أمنياً)،
+                  فضلاً عن إطلاق عملية نظام جديدة لكل حقل عبر <code>subprocess.run</code>.
+                </li>
+                <li>
+                  <a class="file-link" href="file:///D:/Programming/Big%20Apps/My%20Space/backend/mod_engine.py#L43-L45"><code>mod_engine.py:43-45</code></a>:
+                  استخراج الأرشيفات عبر <code>patoolib.extract_archive</code> بدون فحص <strong><code>Zip-Slip</code></strong> أو الروابط الرمزية الهاربة.
+                </li>
+                <li>
+                  <a class="file-link" href="file:///D:/Programming/Big%20Apps/My%20Space/backend/sync_api.py#L2337-L2356"><code>sync_api.py:2337-2356</code></a>:
+                  كوكيز ورموز مصادقة <code>LAN</code> والمزامنة تمر عبر <code>HTTP</code> غير مشفّر (<code>secure=False</code>)، مما يعرّضها للتنصت على الشبكة المحلية.
+                </li>
+                <li>
+                  <a class="file-link" href="file:///D:/Programming/Big%20Apps/My%20Space/extension/manifest.json#L12-L26"><code>manifest.json:12-26</code></a>:
+                  إضافة كروم تطلب <code>&lt;all_urls&gt;</code> وتحقن <code>1,313</code> سطر <code>JS</code> في كل إطار (<code>all_frames: true</code>) لكل موقع يزوره المستخدم (بنوك، بريد، إلخ).
+                </li>
+              </ul>
+            </div>
+            <div class="sub-box solution">
+              <div class="sub-box-title">✅ الحل الهندسي المقترح</div>
+              <ul>
+                <li>
+                  تقييد <code>/api/serve</code> حصراً بالمجلدات المصرح بها أو عبر <code>media_id</code> فقط، وقصر <code>open_file</code> على الملفات المفهرسة مع حظر الامتدادات التنفيذية
+                  (<code>.exe</code>، <code>.bat</code>، <code>.ps1</code>، <code>.cmd</code>).
+                </li>
+                <li>
+                  استبدال <code>node:vm</code> ببيئة معزولة حقيقية (<code>QuickJS / WASM</code> أو <code>Worker</code> معزول) مع قناة <code>IPC</code> دائمة بدلاً من تشغيل عملية لكل حقل.
+                </li>
+                <li>فحص جميع مسارات الأرشيف قبل فك الضغط في <code>mod_engine.py</code> ورفض <code>..</code> والروابط الرمزية الخارجة عن الهدف.</li>
+                <li>دعم <strong><code>HTTPS / TLS</code> محلي</strong> بشهادة ذاتية مثبّتة (<code>Certificate Pinning</code>) عند الاقتران مع الموبايل/<code>LAN</code>.</li>
+                <li>تحويل إضافة كروم إلى <code>activeTab</code> + حقن عند الطلب عبر <code>chrome.scripting</code> أو قائمة مواقع مسموحة يختارها المستخدم.</li>
+              </ul>
+            </div>
+          </div>
+        </article>
+
+        <!-- Card C -->
+        <article class="issue-card">
+          <div class="issue-head">
+            <h3>ج) تضخم معماري حاد واختلاط المسؤوليات (<code>Monolith</code>)</h3>
+            <span class="badge badge-fail">حرج · المعمارية والصيانة</span>
+          </div>
+          <div class="split-grid">
+            <div class="sub-box problem">
+              <div class="sub-box-title">⚠️ وصف المشكلة والدليل</div>
+              <ul>
+                <li><code>backend/app.py</code> (<code>5,062</code> سطر) يخلط تعريف المسارات مع منطق الأعمال وعمليات الملفات وقاعدة البيانات.</li>
+                <li><code>backend/sync_api.py</code> (<code>2,634</code> سطر) يشغّل <code>reconcile_desktop_metadata_changes</code> (مسح كامل لجداول الوسوم والشخصيات والعلاقات) في كل مزامنة.</li>
+                <li>
+                  تضخم ملفات الواجهة: <code>index.css</code> (<code>5,413</code> سطر)، <code>MediaGrid.jsx</code> (<code>2,185</code>)،
+                  <code>SettingsDashboard.jsx</code> (<code>1,721</code>)، <code>HomeDashboard.jsx</code> (<code>1,702</code>).
+                </li>
+                <li>غياب طبقة <code>API Client</code> موحدة؛ كل مكون يستدعي <code>fetch</code> مباشرة بدون <code>Caching</code> أو إلغاء طلبات موحد.</li>
+              </ul>
+            </div>
+            <div class="sub-box solution">
+              <div class="sub-box-title">✅ الحل الهندسي المقترح</div>
+              <ul>
+                <li>
+                  تفكيك <code>backend/</code> إلى معمارية طبقية واضحة:
+                  <code>routers/</code> (<code>media, taxonomy, characters, tasks, tools, settings</code>) + <code>services/</code> + <code>repositories/</code> + <code>schemas/</code>.
+                </li>
+                <li>تتبع تغييرات المزامنة فورياً عبر <strong><code>SQLite Triggers / Change Log</code></strong> بدلاً من المسح الكامل للجداول.</li>
+                <li>تقسيم <code>index.css</code> إلى <code>Design Tokens + CSS Modules</code>.</li>
+                <li>تبني <strong><code>TanStack Query</code> + <code>Zustand</code></strong> في الواجهة لتوحيد التخزين المؤقت وتفكيك المكونات الضخمة.</li>
+              </ul>
+            </div>
+          </div>
+        </article>
+
+        <!-- Card D -->
+        <article class="issue-card">
+          <div class="issue-head">
+            <h3>د) هشاشة محرك المهام والـ <code>Threading</code> وغياب الأمان عند الحذف</h3>
+            <span class="badge badge-fail">حرج · الاعتمادية والتشغيل</span>
+          </div>
+          <div class="split-grid">
+            <div class="sub-box problem">
+              <div class="sub-box-title">⚠️ وصف المشكلة والدليل</div>
+              <ul>
+                <li>
+                  <a class="file-link" href="file:///D:/Programming/Big%20Apps/My%20Space/backend/app.py#L94-L167"><code>app.py:94-167</code></a>:
+                  <code>global_tasks</code> كائن في الذاكرة فقط (<code>max_concurrent=1</code> مقفول)، يضيع عند إعادة التشغيل، بلا سجل دائم أو إعادة محاولة.
+                </li>
+                <li>
+                  <a class="file-link" href="file:///D:/Programming/Big%20Apps/My%20Space/backend/app.py#L22-L23"><code>app.py:22-23</code></a> و<a class="file-link" href="file:///D:/Programming/Big%20Apps/My%20Space/backend/app.py#L651-L665"><code>L651-L665</code></a>:
+                  استيراد وتشغيل <code>tkinter</code> داخل خيوط <code>FastAPI</code> غير آمن برمجياً ويمنع التشغيل على <code>Linux / Docker</code> بدون واجهة رسومية.
+                </li>
+                <li>
+                  <a class="file-link" href="file:///D:/Programming/Big%20Apps/My%20Space/backend/app.py#L1818-L1867"><code>app.py:1818-1867</code></a>:
+                  حذف الوسائط <strong>نهائي من القرص مباشرة</strong> بدون سلة محذوفات ولا إمكانية تراجع (<code>Undo</code>).
+                </li>
+                <li>
+                  <a class="file-link" href="file:///D:/Programming/Big%20Apps/My%20Space/package.json#L19"><code>package.json:19</code></a> و<a class="file-link" href="file:///D:/Programming/Big%20Apps/My%20Space/electron_app/main.js#L186-L190"><code>main.js:186-190</code></a>:
+                  <code>Electron 28</code> منتهي الدعم الأمني (<code>EOL</code>)، ولا يوجد تغليف إنتاجي/مثبّت أو تحميل تلقائي لـ <code>frontend/dist</code>.
+                </li>
+              </ul>
+            </div>
+            <div class="sub-box solution">
+              <div class="sub-box-title">✅ الحل الهندسي المقترح</div>
+              <ul>
+                <li>بناء طابور مهام دائم في <code>SQLite</code> (جدول <code>jobs</code>) مع تقدم وإلغاء مستقل لكل مهمة وتنفيذ متوازٍ مضبوط (<code>Semaphore</code>).</li>
+                <li>حذف <code>tkinter</code> تماماً من الخادم والاعتماد على <code>Electron IPC (app:select-folder)</code> أو بديل ويب في وضع المتصفح.</li>
+                <li>تفعيل <strong><code>Soft Delete / Trash</code></strong> (أو <code>send2trash</code> لسلة النظام) مع استعادة فورية وسجل تراجع.</li>
+                <li>ترقية <code>Electron</code> لأحدث إصدار <code>LTS</code> وإعداد <code>electron-builder</code> مع تحميل <code>frontend/dist</code> في الإنتاج وتغليف <code>Python</code>.</li>
+              </ul>
+            </div>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <!-- Section 3: Minor Problems & Fix Plan -->
+    <section id="minor" class="report-section">
+      <div class="section-header">
+        <span class="section-num">3</span>
+        <h2>المشاكل الصغيرة وخطة إصلاحها</h2>
+      </div>
+      <p class="section-lead">
+        سبع ملاحظات ومشاكل متوسطة/صغيرة مصنّفة حسب الأولوية، تليها خطة تنفيذ متدرجة من 4 مراحل قصيرة ومباشرة.
+      </p>
+
+      <div class="filter-bar" role="group" aria-label="تصفية حسب الأولوية">
+        <span class="filter-label">تصفية الأولوية:</span>
+        <button type="button" class="filter-pill active" data-priority="all">الكل (7)</button>
+        <button type="button" class="filter-pill" data-priority="P1">عاجل (<code>P1</code> · 3)</button>
+        <button type="button" class="filter-pill" data-priority="P2">متوسط (<code>P2</code> · 3)</button>
+        <button type="button" class="filter-pill" data-priority="P3">تحسين (<code>P3</code> · 1)</button>
+      </div>
+
+      <div class="table-wrap">
+        <table id="minorIssuesTable">
+          <thead>
+            <tr>
+              <th>الأولوية</th>
+              <th>المشكلة والمكان</th>
+              <th>الإصلاح المطلوب</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr data-priority="P1">
+              <td><span class="badge badge-p1">P1</span></td>
+              <td>
+                تجاهل <code>MY_SPACE_FFMPEG_BIN</code> و<code>MY_SPACE_THUMB_CACHE</code> في
+                <a class="file-link" href="file:///D:/Programming/Big%20Apps/My%20Space/backend/scanner.py#L33-L52"><code>scanner.py:33-52</code></a>
+                (واشتراط <code>.exe</code> للويندوز) رغم توثيقها في <code>README</code>، ووجود مجلدي كاش مصغّرات منفصلين مع <code>sync_api.py</code>.
+              </td>
+              <td>إنشاء وحدة <code>backend/config.py</code> مركزية تقرأ كل متغيرات البيئة وتوحّد مسار <code>FFmpeg</code> (عابر للأنظمة) وكاش المصغّرات.</td>
+            </tr>
+            <tr data-priority="P1">
+              <td><span class="badge badge-p1">P1</span></td>
+              <td>
+                تعليق إغلاق النافذة في
+                <a class="file-link" href="file:///D:/Programming/Big%20Apps/My%20Space/electron_app/main.js#L228-L237"><code>main.js:228-237</code></a>
+                إذا تجمدت الواجهة ولم ترد بـ <code>window:close-response</code>؛ و<code>pythonProcess.kill()</code> لا يقتل العمليات الفرعية (<code>ffmpeg / yt-dlp</code>) على ويندوز.
+              </td>
+              <td>إضافة مهلة أمان (مثلاً <code>3s</code>) للإغلاق القسري، وقتل شجرة العمليات كاملة (<code>taskkill /T /F</code> على ويندوز أو <code>Process Group</code>).</td>
+            </tr>
+            <tr data-priority="P1">
+              <td><span class="badge badge-p1">P1</span></td>
+              <td>
+                غياب <code>pytest</code> في <code>backend/venv</code> وخطر تشغيل <code>test_install.py</code> / <code>test_perchance.py</code> على قاعدة البيانات الحقيقية.
+              </td>
+              <td>إضافة <code>conftest.py</code> يجبر كل الاختبارات على قاعدة بيانات مؤقتة معزولة تلقائياً، وتثبيت <code>requirements-dev.txt</code>، وتفعيل <code>CI</code>.</td>
+            </tr>
+            <tr data-priority="P2">
+              <td><span class="badge badge-p2">P2</span></td>
+              <td>
+                استخدام <code>@app.on_event("startup")</code> المهجور في
+                <a class="file-link" href="file:///D:/Programming/Big%20Apps/My%20Space/backend/app.py#L554"><code>app.py:554</code></a>
+                دون إيقاف نظيف لعمال الخلفية عند الإغلاق.
+              </td>
+              <td>الترحيل إلى <code>FastAPI lifespan</code> مع إلغاء وإغلاق مهام الخلفية بانتظام عند إيقاف الخادم.</td>
+            </tr>
+            <tr data-priority="P2">
+              <td><span class="badge badge-p2">P2</span></td>
+              <td>
+                اعتماديات ميتة غير مستخدمة في
+                <a class="file-link" href="file:///D:/Programming/Big%20Apps/My%20Space/frontend/package.json#L13-L20"><code>frontend/package.json:13-20</code></a>:
+                <code>masonic</code> و<code>@egjs/react-infinitegrid</code>.
+              </td>
+              <td>إزالتهما عبر <code>npm uninstall</code> لتقليص حجم الحزمة وزمن التثبيت والصيانة.</td>
+            </tr>
+            <tr data-priority="P2">
+              <td><span class="badge badge-p2">P2</span></td>
+              <td>
+                فوضى المستودع وملفات مهجورة: <code>_EX/stash-latest_develop/</code> (مشروع آخر كامل يلوّث البحث والفهرسة)، المسار الوهمي <code>/api/knowledge/add</code> في
+                <a class="file-link" href="file:///D:/Programming/Big%20Apps/My%20Space/backend/app.py#L1204"><code>app.py:1204</code></a>،
+                <code>Downloader.py</code>، <code>debug_electron.js</code>، <code>backend/media.db.before-home-recovery</code>،
+                وجدول <code>settings</code> المكرر بجانب <code>global_settings</code> في
+                <a class="file-link" href="file:///D:/Programming/Big%20Apps/My%20Space/backend/database.py#L395-L405"><code>database.py:395-405</code></a>.
+              </td>
+              <td>أرشفة/نقل <code>_EX/</code> خارج المستودع (أو تجاهله بـ <code>.gitignore</code>)، حذف المسار الوهمي، تنظيف الملفات المؤقتة، وتوحيد جدول الإعدادات في <code>migration</code> نظيف.</td>
+            </tr>
+            <tr data-priority="P3">
+              <td><span class="badge badge-p3">P3</span></td>
+              <td>
+                نقص واجهة حل التعارضات في تطبيق الموبايل (التعديلات المرفوضة تبقى بحالة <code>blocked</code> فقط) وعدم اكتمال الحذف وتعديل العلاقات من الهاتف.
+              </td>
+              <td>إضافة شاشة <code>Sync Conflicts</code> (خيار: احتفظ بالمحلي / بالخادم / دمج) واستكمال عمليات <code>CRUD</code> للعلاقات على الموبايل.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- 4-Phase Fix Roadmap -->
+      <div class="phases-grid">
+        <div class="phase-card">
+          <div class="phase-tag">المرحلة 1 · التثبيت والأمان السريع</div>
+          <h4>إغلاق الثغرات وتثبيت البيئة</h4>
+          <p>إنشاء <code>conftest.py</code> و<code>config.py</code>، وإصلاح إغلاق <code>Electron</code> وشجرة العمليات، وتقييد <code>/api/serve</code> و<code>open_file</code>، وإضافة فحص <code>Zip-Slip</code>.</p>
+        </div>
+        <div class="phase-card">
+          <div class="phase-tag">المرحلة 2 · التنظيف</div>
+          <h4>تخفيف الكود والمستودع</h4>
+          <p>إزالة الاعتماديات الميتة، وحذف المسار الوهمي، وعزل <code>_EX/</code> عن الفهرسة، والترحيل إلى <code>lifespan</code>، وإزالة <code>tkinter</code> من الخادم.</p>
+        </div>
+        <div class="phase-card">
+          <div class="phase-tag">المرحلة 3 · الأداء</div>
+          <h4>إنهاء اختناق <span class="ltr">I/O</span> والتوسع</h4>
+          <p>بناء فهرس <code>FTS5</code>، وتخزين نسخ الكاش داخل <code>SQLite</code>، ونقل البحث والفلترة والتجميع للخادم مع <code>Cursor Pagination</code>.</p>
+        </div>
+        <div class="phase-card">
+          <div class="phase-tag">المرحلة 4 · الهيكلة</div>
+          <h4>تفكيك التضخم وحماية البيانات</h4>
+          <p>تفكيك <code>app.py</code> و<code>MediaGrid.jsx</code> و<code>index.css</code>، وبناء طابور مهام دائم في <code>SQLite</code>، وتفعيل سلة المحذوفات والتراجع.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 4: Perfection & Generalization Development Plan -->
+    <section id="roadmap" class="report-section">
+      <div class="section-header">
+        <span class="section-num">4</span>
+        <h2>خطة التطوير الشاملة (مثالية وعامة لأي مجال)</h2>
+      </div>
+      <p class="section-lead">
+        حالياً التطبيق مصمَّم كأداة شخصية متخصصة (ويندوز + <code>Stash / Perchance / Skyrim Mods</code> + شخصيات).
+        المحاور الثلاثة التالية تحوّله إلى <strong>منصة عالمية محلية أولاً (<span class="ltr">Universal Local-First Personal &amp; Creative OS</span>)</strong> قابلة للتخصيص لأي مستخدم وأي مجال.
+      </p>
+
+      <div class="pillars-grid">
+        <!-- Pillar 1 -->
+        <article class="pillar-card pillar-1">
+          <div class="pillar-head">
+            <h3>المحور 1: التعميم الكامل (من أداة شخصية ← منصة لأي مجال)</h3>
+            <span class="badge badge-purple">المرونة والانتشار</span>
+          </div>
+          <div class="features-grid">
+            <div class="feature-box">
+              <h4>قوالب مساحات العمل (<code>Multi-Vault &amp; Templates</code>)</h4>
+              <p>دعم عدة خزائن مستقلة (<code>Vaults</code>) لكل مستخدم أو مشروع بقاعدة بيانات ومجلدات وإعدادات منفصلة، مع قوالب جاهزة عند أول تشغيل: <em>مصور/فيديوغراف</em>، <em>مصمم/مرجع بصري (بديل <code>Eagle/PureRef</code>)</em>، <em>باحث ومؤرشف مستندات</em>، <em>أرشيف عائلي</em>، <em>مكتبة شخصيات وألعاب</em>، أو <em>مساحة مخصصة</em>.</p>
+            </div>
+            <div class="feature-box">
+              <h4>محرك كيانات مرن (<code>Generic Entity Engine</code>)</h4>
+              <p>تحويل <code>Characters</code> و<code>Studios</code> من كيانات مثبّتة في الكود إلى أنواع كيانات قابلة للتعريف (<code>Custom Entity Types</code>) بحقول ديناميكية وعلاقات حرة (مثل: <code>Clients / Projects</code> للمصمم، <code>Papers / Authors</code> للباحث، <code>Characters / Games</code> لهواة الألعاب).</p>
+            </div>
+            <div class="feature-box">
+              <h4>تعميم أنواع الملفات (<code>Universal Asset Engine</code>)</h4>
+              <p>توسيع الفهرس خارج الصور والفيديو ليشمل <strong>الصوتيات</strong> (مع <code>Waveform</code>)، وملفات <strong><code>PDF</code> والمستندات</strong>، و<strong>الخطوط</strong>، و<strong>النماذج ثلاثية الأبعاد (<code>GLB / OBJ</code>)</strong>، و<strong>ملاحظات <code>Markdown</code></strong> بنفس المعرض والوسوم والقواعد.</p>
+            </div>
+            <div class="feature-box">
+              <h4>إضافات معيارية (<code>Modular Plugin SDK</code>)</h4>
+              <p>فصل <code>Mods Manager</code> و<code>Perchance</code> و<code>Video Eater</code> و<code>Stash Scrapers</code> كوحدات اختيارية تُفعَّل حسب رغبة المستخدم عبر <code>SDK</code> معزول بصلاحيات واضحة، ليبقى القلب خفيفاً ونظيفاً.</p>
+            </div>
+            <div class="feature-box">
+              <h4>تعدد المنصات واللغات (<code>Cross-Platform &amp; i18n / RTL</code>)</h4>
+              <p>دعم أصيل لـ <code>Windows / macOS / Linux</code> مع وضع <code>Docker / Headless Server</code> للاستضافة المنزلية (<code>NAS / Homelab</code>)، ونظام ترجمة <code>i18n</code> كامل مع دعم عربي <code>RTL</code> أصيل في كل الشاشات واللوحة الرئيسية.</p>
+            </div>
+          </div>
+        </article>
+
+        <!-- Pillar 2 -->
+        <article class="pillar-card pillar-2">
+          <div class="pillar-head">
+            <h3>المحور 2: الذكاء والأداء الخارق (<code>Perfection Tier</code>)</h3>
+            <span class="badge badge-p3">ذكاء محلي 100%</span>
+          </div>
+          <div class="features-grid">
+            <div class="feature-box">
+              <h4>مراقب ملفات فوري (<code>Real-Time File Watcher</code>)</h4>
+              <p>دمج <code>watchdog</code> لاكتشاف الملفات المضافة أو المنقولة أو المحذوفة لحظياً بلا إعادة فحص كاملة، مع بصمة محتوى (<code>BLAKE3 + pHash</code>) تمنع فقدان الوسوم والبيانات عند نقل الملفات خارج التطبيق.</p>
+            </div>
+            <div class="feature-box">
+              <h4>بحث دلالي وبصري محلي (<code>Offline Local AI</code>)</h4>
+              <p>خيار اختياري يعمل محلياً بالكامل بلا سحابة: بحث بالنص أو بالصورة عبر <code>CLIP / SigLIP</code> على <code>ONNX Runtime</code>، وكشف المكررات والمتشابهات بصرياً (<code>Perceptual Hashing</code>) مع أداة دمج ذكية.</p>
+            </div>
+            <div class="feature-box">
+              <h4>توسيم ذكي، <code>OCR</code> وتفريغ صوتي للفيديو</h4>
+              <p>توليد وسوم تلقائية، واستخراج نصوص الصور (<code>OCR</code>)، وتفريغ صوتي محلي للفيديو عبر <code>Whisper</code> للبحث الفوري داخل محتوى المقاطع وربطه مباشرة بعلامات الزمن (<code>Video Markers</code>).</p>
+            </div>
+            <div class="feature-box">
+              <h4>استخراج لوحة الألوان (<code>Color Palette Search</code>)</h4>
+              <p>استخراج الألوان السائدة تلقائياً لكل صورة وإتاحة البحث والفلترة باللون؛ ميزة محورية للمصممين والمصورين وصنّاع المحتوى.</p>
+            </div>
+            <div class="feature-box">
+              <h4>تجربة معرض ومشاهدة عالمية</h4>
+              <p>قراءة وكتابة بيانات <code>EXIF / IPTC / XMP</code> للتوافق مع <code>Lightroom / Eagle / Apple Photos</code>، وعروض <code>Timeline / Calendar</code> و<code>Map View</code> و<code>Compare Side-by-Side</code> و<code>Moodboard / Infinite Canvas</code>، ومشاركة محلية مؤقتة بكلمة مرور، وتصدير ذكي (ألبوم مضغوط، معرض <code>HTML</code> مستقل، أو تحويل الصيغ).</p>
+            </div>
+          </div>
+        </article>
+
+        <!-- Pillar 3 -->
+        <article class="pillar-card pillar-3">
+          <div class="pillar-head">
+            <h3>المحور 3: المزامنة، الاعتمادية، وجودة المنتج</h3>
+            <span class="badge badge-pass">جاهزية الإنتاج</span>
+          </div>
+          <div class="features-grid">
+            <div class="feature-box">
+              <h4>مزامنة احترافية متعددة الأجهزة</h4>
+              <p>تشفير كامل (<code>TLS / mTLS</code>)، ومزامنة انتقائية ذكية حسب الألبوم أو الوسم أو سعة الهاتف (مع <code>Proxy</code> خفيف تلقائي للفيديوهات الثقيلة)، وواجهة بصرية لحل التعارضات، وتوسيع التطبيق إلى <code>iOS</code> بجانب <code>Android</code>.</p>
+            </div>
+            <div class="feature-box">
+              <h4>حماية البيانات (<code>Zero Data Loss</code>)</h4>
+              <p>سلة محذوفات داخلية مع <code>Undo / Redo</code> للعمليات الجماعية، ونسخ احتياطي آلي مجدول لقاعدة البيانات عبر <code>SQLite Backup API</code> مع استعادة بضغطة زر.</p>
+            </div>
+            <div class="feature-box">
+              <h4>توزيع احترافي وخط <code>CI / CD</code></h4>
+              <p>حزم تثبيت جاهزة (<code>.exe / .msi</code>، <code>.dmg</code>، <code>.AppImage</code>، <code>Docker</code>) مع تحديثات تلقائية، وخط <code>CI / CD</code> يشغّل اختبارات <code>Backend + Frontend + Mobile + E2E (Playwright)</code> تلقائياً على كل تعديل.</p>
+            </div>
+          </div>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container">
+      تقرير مراجعة وتخطيط معماري لمشروع <code>My Space</code> · ملف <code>HTML</code> مستقل يعمل دون اتصال بالإنترنت · <span class="ltr">2026-12-30</span>
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      const root = document.documentElement;
+      const toggleBtn = document.getElementById('themeToggle');
+      const themeIcon = document.getElementById('themeIcon');
+      const themeLabel = document.getElementById('themeLabel');
+
+      const applyTheme = (theme) => {
+        root.setAttribute('data-theme', theme);
+        const isLight = theme === 'light';
+        themeIcon.textContent = isLight ? '🌙' : '☀️';
+        themeLabel.textContent = isLight ? 'الوضع الداكن' : 'الوضع الفاتح';
+      };
+
+      const saved = (() => {
+        try { return localStorage.getItem('myspace-report-theme'); } catch { return null; }
+      })();
+      if (saved === 'light' || saved === 'dark') applyTheme(saved);
+
+      toggleBtn.addEventListener('click', () => {
+        const next = root.getAttribute('data-theme') === 'light' ? 'dark' : 'light';
+        applyTheme(next);
+        try { localStorage.setItem('myspace-report-theme', next); } catch {}
+      });
+
+      // Minor issues priority filter
+      const pills = Array.from(document.querySelectorAll('.filter-pill'));
+      const rows = Array.from(document.querySelectorAll('#minorIssuesTable tbody tr'));
+
+      pills.forEach((pill) => {
+        pill.addEventListener('click', () => {
+          const target = pill.dataset.priority;
+          pills.forEach((p) => p.classList.toggle('active', p === pill));
+          rows.forEach((row) => {
+            const match = target === 'all' || row.dataset.priority === target;
+            row.classList.toggle('hidden-row', !match);
+          });
+        });
+      });
+
+      // Active nav link highlight on scroll
+      const navLinks = Array.from(document.querySelectorAll('.nav-link'));
+      const sections = navLinks
+        .map((link) => document.querySelector(link.getAttribute('href')))
+        .filter(Boolean);
+
+      if ('IntersectionObserver' in window) {
+        const observer = new IntersectionObserver(
+          (entries) => {
+            const visible = entries
+              .filter((e) => e.isIntersecting)
+              .sort((a, b) => b.intersectionRatio - a.intersectionRatio)[0];
+            if (!visible) return;
+            const id = '#' + visible.target.id;
+            navLinks.forEach((link) => link.classList.toggle('active', link.getAttribute('href') === id));
+          },
+          { rootMargin: '-15% 0px -65% 0px', threshold: [0.1, 0.4, 0.7] }
+        );
+        sections.forEach((section) => observer.observe(section));
+      }
+    })();
+  </script>
+</body>
+</html>
