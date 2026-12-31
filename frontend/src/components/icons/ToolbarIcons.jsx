@@ -247,3 +247,104 @@ export const WindowCloseIcon = ({ className }) => (
         <path d="M3.5 3.5l9 9M12.5 3.5l-9 9" />
     </svg>
 );
+
+export const NavSurfaceIcon = ({ surfaceId, className }) => {
+    const svgProps = {
+        viewBox: '0 0 24 24',
+        fill: 'none',
+        className: iconClass(className),
+        stroke: 'currentColor',
+        strokeWidth: '1.9',
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+        'aria-hidden': 'true',
+        focusable: 'false',
+    };
+
+    switch (surfaceId) {
+        case 'home':
+            return (
+                <svg {...svgProps}>
+                    <path d="M3 10.5L12 3l9 7.5" />
+                    <path d="M5 9.5V20a1 1 0 001 1h4.5v-5.5h3V21H18a1 1 0 001-1V9.5" />
+                </svg>
+            );
+        case 'gallery':
+            return (
+                <svg {...svgProps}>
+                    <rect x="3" y="4" width="18" height="16" rx="2" />
+                    <circle cx="8.5" cy="9" r="1.5" />
+                    <path d="M5 17l4-4 3 3 2.5-2.5L19 18" />
+                </svg>
+            );
+        case 'mods':
+            return (
+                <svg {...svgProps}>
+                    <path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z" />
+                    <path d="M12 12l8-4.5M12 12v9M12 12L4 7.5" />
+                </svg>
+            );
+        case 'tools':
+            return (
+                <svg {...svgProps}>
+                    <path d="M14.5 4.5l5 5L8 21H3v-5L14.5 4.5z" />
+                    <path d="M12.5 6.5l5 5" />
+                    <path d="M5 3v3M3.5 4.5h3M19 15v3M17.5 16.5h3" />
+                </svg>
+            );
+        case 'automation':
+            return (
+                <svg {...svgProps}>
+                    <polygon points="13 2 4 14 11 14 10 22 20 10 13 10 13 2" />
+                </svg>
+            );
+        case 'characters':
+            return (
+                <svg {...svgProps}>
+                    <circle cx="9" cy="8" r="3" />
+                    <path d="M3.5 19c.6-3.2 2.4-5 5.5-5s4.9 1.8 5.5 5" />
+                    <circle cx="17" cy="9" r="2.2" />
+                    <path d="M15 14.5c3.2-.5 5.1 1 5.5 4.5" />
+                </svg>
+            );
+        case 'tags':
+            return (
+                <svg {...svgProps}>
+                    <path d="M3 7v5l8.5 8.5a2 2 0 002.8 0l6.2-6.2a2 2 0 000-2.8L12 3H7a4 4 0 00-4 4z" />
+                    <circle cx="7.5" cy="7.5" r="1" />
+                </svg>
+            );
+        case 'albums':
+            return (
+                <svg {...svgProps}>
+                    <path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2V7z" />
+                    <path d="M8 13h8" />
+                </svg>
+            );
+        case 'studios':
+            return (
+                <svg {...svgProps}>
+                    <rect x="3" y="6" width="18" height="14" rx="2" />
+                    <path d="M3 10h18" />
+                    <path d="M7.5 6l2 4M13.5 6l2 4" />
+                </svg>
+            );
+        case 'settings':
+            return (
+                <svg {...svgProps}>
+                    <circle cx="12" cy="12" r="3" />
+                    <path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 01-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09a1.65 1.65 0 00-1-1.51 1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09a1.65 1.65 0 001.51-1 1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 012.83-2.83l.06.06a1.65 1.65 0 001.82.33h.09a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 2.83l-.06.06a1.65 1.65 0 00-.33 1.82v.09a1.65 1.65 0 001.51 1H21a2 2 0 010 4h-.09a1.65 1.65 0 00-1.51 1z" />
+                </svg>
+            );
+        default:
+            return (
+                <svg {...svgProps}>
+                    <rect x="3" y="3" width="7" height="7" rx="1.5" />
+                    <rect x="14" y="3" width="7" height="7" rx="1.5" />
+                    <rect x="3" y="14" width="7" height="7" rx="1.5" />
+                    <rect x="14" y="14" width="7" height="7" rx="1.5" />
+                </svg>
+            );
+    }
+};
+

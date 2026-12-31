@@ -13,6 +13,13 @@ const DEFAULT_ROUNDED_UI = {
     }
 };
 
+const DEFAULT_TOP_NAV_BAR = {
+    displayMode: 'text',
+    expandOnHover: true,
+    hoverLabelBelow: false,
+    showActiveLabel: true,
+};
+
 const DEFAULT_CARD_PRESENTATION = {
     style: 'bordered',
     hover: 'zoom',
@@ -77,7 +84,8 @@ const DEFAULT_GLOBAL_SETTINGS = {
         padding: 12,
     },
     cardPresentation: DEFAULT_CARD_PRESENTATION,
-    roundedUI: DEFAULT_ROUNDED_UI
+    roundedUI: DEFAULT_ROUNDED_UI,
+    topNavBar: DEFAULT_TOP_NAV_BAR,
 };
 
 const readStoredObject = (key, fallback = {}) => {
@@ -94,6 +102,7 @@ const readStoredObject = (key, fallback = {}) => {
 const mergeGlobalSettings = (savedSettings = {}, legacyGallerySettings = {}) => {
     const savedCardPresentation = savedSettings.cardPresentation || {};
     const savedSections = savedCardPresentation.sections || {};
+    const savedTopNavBar = savedSettings.topNavBar || {};
     const legacyGalleryRadius = Number(legacyGallerySettings?.mediaBorderRadius);
     const shouldMigrateGalleryRadius = savedCardPresentation.radius === undefined
         && savedSections.gallery?.radius === undefined
@@ -131,7 +140,21 @@ const mergeGlobalSettings = (savedSettings = {}, legacyGallerySettings = {}) => 
                 ...DEFAULT_ROUNDED_UI.overrides,
                 ...(savedSettings.roundedUI?.overrides || {})
             }
-        }
+        },
+        topNavBar: {
+            ...DEFAULT_TOP_NAV_BAR,
+            ...savedTopNavBar,
+            displayMode: savedTopNavBar.displayMode === 'icons' ? 'icons' : 'text',
+            expandOnHover: typeof savedTopNavBar.expandOnHover === 'boolean'
+                ? savedTopNavBar.expandOnHover
+                : DEFAULT_TOP_NAV_BAR.expandOnHover,
+            hoverLabelBelow: typeof savedTopNavBar.hoverLabelBelow === 'boolean'
+                ? savedTopNavBar.hoverLabelBelow
+                : DEFAULT_TOP_NAV_BAR.hoverLabelBelow,
+            showActiveLabel: typeof savedTopNavBar.showActiveLabel === 'boolean'
+                ? savedTopNavBar.showActiveLabel
+                : DEFAULT_TOP_NAV_BAR.showActiveLabel,
+        },
     };
 };
 

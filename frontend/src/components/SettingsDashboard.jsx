@@ -6,6 +6,7 @@ import PluginsManager from './PluginsManager';
 import DesktopSyncSettings from './DesktopSyncSettings';
 import { confirmActivity, notifyActivity } from '../lib/activityCenter';
 import { useHomeSettingsConfig } from '../hooks/useHomeSettingsConfig';
+import { NavSurfaceIcon } from './icons/ToolbarIcons.jsx';
 
 const requireApiSuccess = async (response, fallbackMessage) => {
     const data = await response.json().catch(() => ({}));
@@ -58,7 +59,7 @@ const APPEARANCE_PAGE_META = {
     appearance_layout: {
         eyebrow: 'Appearance',
         title: 'Layout & Cards',
-        description: 'Shared corner language, entity surfaces, and card presentation.',
+        description: 'Top navigation bar, shared corner language, entity surfaces, and card presentation.',
     },
     appearance_motion: {
         eyebrow: 'Appearance',
@@ -78,6 +79,18 @@ const SettingsDashboard = () => {
     const [showMissingDimsModal, setShowMissingDimsModal] = useState(false);
     const [showRoundedAdvanced, setShowRoundedAdvanced] = useState(false);
     const roundedUI = globalSettings.roundedUI || { enabled: false, radius: 16, overrides: { activityBar: 'inherit', galleryToolbar: 'inherit' } };
+    const topNavBar = {
+        displayMode: globalSettings.topNavBar?.displayMode === 'icons' ? 'icons' : 'text',
+        expandOnHover: globalSettings.topNavBar?.expandOnHover ?? true,
+        hoverLabelBelow: globalSettings.topNavBar?.hoverLabelBelow ?? false,
+        showActiveLabel: globalSettings.topNavBar?.showActiveLabel ?? true,
+    };
+    const updateTopNavBar = (updates) => updateGlobalSettings({
+        topNavBar: {
+            ...topNavBar,
+            ...updates,
+        },
+    });
     const cardPresentation = globalSettings.cardPresentation || {
         style: 'bordered',
         hover: 'zoom',
@@ -512,6 +525,108 @@ const SettingsDashboard = () => {
                                     </div>
                                 </div>
 
+                                <div className={`appearance-setting-card p-6 space-y-5 ${activeTab === 'appearance_layout' ? '' : 'hidden'}`}>
+                                    <div>
+                                        <h4 className="font-medium text-lg">Top Navigation Bar</h4>
+                                        <p className="text-sm mt-1 appearance-setting-muted">Choose whether the primary top navigation bar displays section names or compact icons.</p>
+                                    </div>
+
+                                    <div className="appearance-nav-mode-grid">
+                                        <button
+                                            type="button"
+                                            onClick={() => updateTopNavBar({ displayMode: 'text' })}
+                                            className={`appearance-nav-mode-option ${topNavBar.displayMode === 'text' ? 'is-active' : ''}`}
+                                            aria-pressed={topNavBar.displayMode === 'text'}
+                                        >
+                                            <span className="appearance-nav-mode-option__preview" aria-hidden="true">
+                                                <span className="appearance-nav-mode-option__pill is-active">Home</span>
+                                                <span className="appearance-nav-mode-option__pill">Gallery</span>
+                                                <span className="appearance-nav-mode-option__pill">Tags</span>
+                                            </span>
+                                            <div>
+                                                <div className="appearance-nav-mode-option__title">Section names</div>
+                                                <div className="appearance-nav-mode-option__desc">Show full section titles in the top bar.</div>
+                                            </div>
+                                        </button>
+
+                                        <button
+                                            type="button"
+                                            onClick={() => updateTopNavBar({ displayMode: 'icons' })}
+                                            className={`appearance-nav-mode-option ${topNavBar.displayMode === 'icons' ? 'is-active' : ''}`}
+                                            aria-pressed={topNavBar.displayMode === 'icons'}
+                                        >
+                                            <span className="appearance-nav-mode-option__preview" aria-hidden="true">
+                                                <span className="appearance-nav-mode-option__pill is-icon is-active">
+                                                    <NavSurfaceIcon surfaceId="home" />
+                                                </span>
+                                                <span className="appearance-nav-mode-option__pill is-icon">
+                                                    <NavSurfaceIcon surfaceId="gallery" />
+                                                </span>
+                                                <span className="appearance-nav-mode-option__pill is-icon">
+                                                    <NavSurfaceIcon surfaceId="settings" />
+                                                </span>
+                                            </span>
+                                            <div>
+                                                <div className="appearance-nav-mode-option__title">Icons</div>
+                                                <div className="appearance-nav-mode-option__desc">Use compact section icons with optional labels.</div>
+                                            </div>
+                                        </button>
+                                    </div>
+
+                                    {topNavBar.displayMode === 'icons' && (
+                                        <div className="appearance-nav-suboptions">
+                                            <div className="appearance-nav-suboption-row">
+                                                <div>
+                                                    <div className="font-medium text-sm">Show name on hover</div>
+                                                    <p className="text-xs mt-0.5 appearance-setting-muted">Show a section's name when hovering over its icon (holds briefly before closing while moving between icons).</p>
+                                                </div>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => updateTopNavBar({ expandOnHover: !topNavBar.expandOnHover })}
+                                                    className={`settings-toggle ${topNavBar.expandOnHover ? 'is-on' : ''}`}
+                                                    aria-pressed={topNavBar.expandOnHover}
+                                                    aria-label="Show section name on hover"
+                                                >
+                                                    <span />
+                                                </button>
+                                            </div>
+
+                                            <div className={`appearance-nav-suboption-row ${!topNavBar.expandOnHover ? 'is-disabled' : ''}`}>
+                                                <div>
+                                                    <div className="font-medium text-sm">Show hover name below icon</div>
+                                                    <p className="text-xs mt-0.5 appearance-setting-muted">Display the hovered section's name in a floating pill underneath the icon instead of beside it.</p>
+                                                </div>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => updateTopNavBar({ hoverLabelBelow: !topNavBar.hoverLabelBelow })}
+                                                    className={`settings-toggle ${topNavBar.hoverLabelBelow ? 'is-on' : ''}`}
+                                                    aria-pressed={topNavBar.hoverLabelBelow}
+                                                    aria-label="Show hover name below icon"
+                                                    disabled={!topNavBar.expandOnHover}
+                                                >
+                                                    <span />
+                                                </button>
+                                            </div>
+
+                                            <div className="appearance-nav-suboption-row">
+                                                <div>
+                                                    <div className="font-medium text-sm">Show active section name</div>
+                                                    <p className="text-xs mt-0.5 appearance-setting-muted">Keep the currently open section's name visible next to its icon.</p>
+                                                </div>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => updateTopNavBar({ showActiveLabel: !topNavBar.showActiveLabel })}
+                                                    className={`settings-toggle ${topNavBar.showActiveLabel ? 'is-on' : ''}`}
+                                                    aria-pressed={topNavBar.showActiveLabel}
+                                                    aria-label="Show active section name"
+                                                >
+                                                    <span />
+                                                </button>
+                                            </div>
+                                        </div>
+                                    )}
+                                </div>
+
                                 <div className={`appearance-setting-card p-6 ${activeTab === 'appearance_layout' ? '' : 'hidden'}`}>
                                     <div className="flex items-start justify-between gap-6">
                                         <div>
@@ -808,7 +923,11 @@ const SettingsDashboard = () => {
                                     <div className="appearance-animation-grid">
                                         <label className="appearance-animation-control">
                                             <span>Section cards</span>
-                                            <small>How the active neon moves between section cards.</small>
+                                            <small>
+                                                {topNavBar.displayMode === 'icons'
+                                                    ? 'Neon slide applies only when Top Navigation Bar is set to Section names (disabled in Icons mode).'
+                                                    : 'How the active neon moves between section cards.'}
+                                            </small>
                                             <select
                                                 value={globalSettings.navCardAnimation || 'slide'}
                                                 onChange={(e) => updateGlobalSettings({ navCardAnimation: e.target.value })}

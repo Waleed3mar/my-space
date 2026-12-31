@@ -1,10 +1,11 @@
 import { lazy, Suspense, useState, useEffect, useRef, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import { SettingsProvider, useSettings } from './context/SettingsContext'
 import { AnimatePresence, LayoutGroup, motion } from 'framer-motion';
 import { API_BASE } from './config';
 import { APP_NAV_ITEMS } from './config/appSurfaces';
 import { getOpenSurfaceMode } from './utils/openSurfaceMotion';
-import { WindowCloseIcon, WindowMaximizeIcon, WindowMinimizeIcon, WindowRestoreIcon } from './components/icons/ToolbarIcons.jsx';
+import { NavSurfaceIcon, WindowCloseIcon, WindowMaximizeIcon, WindowMinimizeIcon, WindowRestoreIcon } from './components/icons/ToolbarIcons.jsx';
 import CommandPalette from './components/CommandPalette.jsx';
 import { MEDIA_REFRESH_EVENT } from './lib/mediaLibraryEvents';
 import { confirmActivity, notifyActivity } from './lib/activityCenter';
@@ -90,7 +91,16 @@ function TabLoadingFallback() {
 function AppContent() {
   const { globalSettings } = useSettings();
   const enableAnimations = globalSettings?.enableAnimations ?? true;
-  const navCardAnimation = enableAnimations ? (globalSettings?.navCardAnimation || 'slide') : 'none';
+  const topNavDisplayMode = globalSettings?.topNavBar?.displayMode === 'icons' ? 'icons' : 'text';
+  const topNavExpandOnHover = globalSettings?.topNavBar?.expandOnHover ?? true;
+  const topNavHoverLabelBelow = globalSettings?.topNavBar?.hoverLabelBelow ?? false;
+  const topNavShowActiveLabel = globalSettings?.topNavBar?.showActiveLabel ?? true;
+  const isIconsNavMode = topNavDisplayMode === 'icons';
+  const inlineHoverExpand = isIconsNavMode && topNavExpandOnHover && !topNavHoverLabelBelow;
+  const floatingHoverBelow = isIconsNavMode && topNavExpandOnHover && topNavHoverLabelBelow;
+  const [hoveredNavTooltip, setHoveredNavTooltip] = useState(null);
+  const configuredNavCardAnimation = enableAnimations ? (globalSettings?.navCardAnimation || 'slide') : 'none';
+  const navCardAnimation = isIconsNavMode && configuredNavCardAnimation === 'slide' ? 'none' : configuredNavCardAnimation;
   const pageTransitionAnimation = enableAnimations ? (globalSettings?.pageTransitionAnimation || 'slide') : 'none';
   const openSurfaceAnimation = getOpenSurfaceMode(globalSettings, enableAnimations);
   const brandNeonAnimation = enableAnimations && (globalSettings?.brandNeonAnimation ?? true);
@@ -799,6 +809,33 @@ function AppContent() {
     </div>
   );
 
+  const activeFloatingTooltip = floatingHoverBelow
+    && hoveredNavTooltip
+    && !(topNavShowActiveLabel && hoveredNavTooltip.id === activeTab)
+    ? hoveredNavTooltip
+    : null;
+
+  const showFloatingNavTooltip = (event, item) => {
+    if (!floatingHoverBelow) return;
+    if (topNavShowActiveLabel && activeTab === item.id) {
+      setHoveredNavTooltip(null);
+      return;
+    }
+    const rect = event.currentTarget.getBoundingClientRect();
+    const clampedLeft = Math.min(Math.max(rect.left + rect.width / 2, 56), window.innerWidth - 56);
+    setHoveredNavTooltip({
+      id: item.id,
+      label: item.label,
+      color: item.color,
+      left: clampedLeft,
+      top: rect.bottom + 10,
+    });
+  };
+
+  const clearFloatingNavTooltip = (id) => {
+    setHoveredNavTooltip((prev) => (prev?.id === id ? null : prev));
+  };
+
   return (
     <div className="app-window-shell h-screen w-screen relative overflow-hidden">
       <div className="app-window-surface bg-neutral-900 text-white flex flex-col overflow-hidden relative">
@@ -815,17 +852,33 @@ function AppContent() {
             }}
           >{brandText}</h1>
 
-          <div ref={navBookmarksRef} className="app-nav-bookmarks flex overflow-x-auto hide-scrollbar max-w-full flex-1 scroll-smooth" aria-label="Primary navigation">
+          <div
+            ref={navBookmarksRef}
+            className="app-nav-bookmarks flex overflow-x-auto hide-scrollbar max-w-full flex-1 scroll-smooth"
+            aria-label="Primary navigation"
+            data-nav-display={topNavDisplayMode}
+            data-nav-expand-hover={inlineHoverExpand ? 'true' : 'false'}
+            onScroll={() => setHoveredNavTooltip(null)}
+            data-nav-active-label={topNavShowActiveLabel ? 'true' : 'false'}
+            data-animations={enableAnimations ? 'true' : 'false'}
+          >
             {APP_NAV_ITEMS.map(({ id, label, color }) => {
               const isActive = activeTab === id;
+              const showTooltip = isIconsNavMode && !topNavExpandOnHover && !(isActive && topNavShowActiveLabel);
               return (
                 <button
                   key={id}
                   type="button"
                   onClick={() => activateTab(id)}
-                  className={`app-nav-bookmark shrink-0 px-2.5 md:px-3 text-[11px] md:text-xs font-semibold ${isActive ? 'is-active' : ''}`}
+                  className={`app-nav-bookmark shrink-0 ${isIconsNavMode ? '' : 'px-2.5 md:px-3 '}text-[11px] md:text-xs font-semibold ${isActive ? 'is-active' : ''}`}
                   style={{ '--nav-tab-color': color }}
                   aria-current={isActive ? 'page' : undefined}
+                  aria-label={isIconsNavMode ? label : undefined}
+                  title={showTooltip ? label : undefined}
+                  onMouseEnter={(e) => showFloatingNavTooltip(e, { id, label, color })}
+                  onMouseLeave={() => clearFloatingNavTooltip(id)}
+                  onFocus={(e) => showFloatingNavTooltip(e, { id, label, color })}
+                  onBlur={() => clearFloatingNavTooltip(id)}
                 >
                   {isActive && navCardAnimation === 'slide' && (
                     <motion.span
@@ -843,7 +896,16 @@ function AppContent() {
                     />
                   )}
                   {isActive && navCardAnimation === 'none' && <span className="app-nav-neon-indicator" />}
-                  <span className="app-nav-bookmark__label">{label}</span>
+                  {isIconsNavMode ? (
+                    <>
+                      <NavSurfaceIcon surfaceId={id} className="app-nav-bookmark__icon" />
+                      <span className="app-nav-bookmark__label-wrap" aria-hidden="true">
+                        <span className="app-nav-bookmark__label">{label}</span>
+                      </span>
+                    </>
+                  ) : (
+                    <span className="app-nav-bookmark__label">{label}</span>
+                  )}
                 </button>
               );
             })}
@@ -888,6 +950,22 @@ function AppContent() {
           )}
 
         </div>
+        {activeFloatingTooltip && typeof document !== 'undefined' && createPortal(
+          <div
+            key={activeFloatingTooltip.id}
+            role="tooltip"
+            className="app-nav-floating-tooltip"
+            data-animations={enableAnimations ? 'true' : 'false'}
+            style={{
+              left: `${activeFloatingTooltip.left}px`,
+              top: `${activeFloatingTooltip.top}px`,
+              '--nav-tab-color': activeFloatingTooltip.color,
+            }}
+          >
+            {activeFloatingTooltip.label}
+          </div>,
+          document.body
+        )}
       </div>
 
       {/* Main Content Area - conditionally wrap with LayoutGroup */}

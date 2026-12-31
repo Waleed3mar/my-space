@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { API_BASE } from '../config';
 import { getSurfaceLayoutProps } from '../utils/openSurfaceMotion';
@@ -101,6 +101,14 @@ export const MediaAssetCard = React.memo(({
     const fullVideoSrc = `${API_BASE}/api/media/${asset.id}/video`;
     const previewSources = getMediaPreviewSources(asset, API_BASE);
     const thumbnailSrc = previewSources.primary || buildMediaPlaceholder(asset);
+    const isInlinePlaceholder = thumbnailSrc.startsWith('data:');
+    const [loadedSrc, setLoadedSrc] = useState(null);
+    const isThumbLoading = !isInlinePlaceholder && loadedSrc !== thumbnailSrc;
+    const handleThumbRef = useCallback((node) => {
+        if (node && node.complete && node.naturalWidth > 0) {
+            setLoadedSrc(thumbnailSrc);
+        }
+    }, [thumbnailSrc]);
     const previewVideoSrc = `${API_BASE}/api/preview/${asset.id}${asset.preview_version ? `?v=${encodeURIComponent(asset.preview_version)}` : ''}`;
     const preferredVideoSrc = gallerySettings.hoverQuality === 'full' ? fullVideoSrc : previewVideoSrc;
     const videoSrc = isHoveredVideo ? preferredVideoSrc : null;
@@ -181,7 +189,10 @@ export const MediaAssetCard = React.memo(({
                 zIndex: isHovered ? 100 : 1 
             }}
         >
-            <div className={`overflow-hidden rounded-md bg-slate-900/50 relative flex items-center justify-center z-10 ${
+            <div
+                aria-busy={isThumbLoading && !(isVideo && isHoveredVideo) ? 'true' : undefined}
+                data-animations={enableAnimations ? 'true' : 'false'}
+                className={`media-thumb-frame overflow-hidden rounded-md bg-slate-900/50 relative flex items-center justify-center z-10 ${
                 isList ? 'h-full w-24 flex-shrink-0' : layoutMode === 'masonry' ? 'w-full h-auto block' : 'w-full aspect-square'
             }`} style={{
                 borderRadius: Math.max(0, mediaBorderRadius - itemPadding) + 'px',
@@ -242,11 +253,13 @@ export const MediaAssetCard = React.memo(({
                     ) : (
                         <img
                             key="thumb"
+                            ref={handleThumbRef}
                             src={thumbnailSrc}
                             data-fallback-src={previewSources.fallback || undefined}
+                            data-loading={isThumbLoading ? 'true' : 'false'}
                             alt={asset.file_name}
                             draggable={false}
-                            className={`block w-full object-cover bg-slate-900 ${enableAnimations ? 'transition-transform duration-300' : ''} ${enableAnimations && !selectionMode ? (isVideo ? '' : 'hover:scale-110') : ''} ${isBlurred ? 'blur-[16px] grayscale brightness-50' : ''}`}
+                            className={`media-thumb-img block w-full object-cover bg-slate-900 ${enableAnimations ? 'transition-[transform,opacity] duration-300' : ''} ${enableAnimations && !selectionMode ? (isVideo ? '' : 'hover:scale-110') : ''} ${isBlurred ? 'blur-[16px] grayscale brightness-50' : ''}`}
                             style={{
                                 height: '100%',
                                 width: '100%',
@@ -255,8 +268,13 @@ export const MediaAssetCard = React.memo(({
                             }}
                             loading="lazy"
                             decoding="async"
+                            onLoad={() => setLoadedSrc(thumbnailSrc)}
                             onError={(e) => {
+                                const hadFallback = Boolean(e.currentTarget.dataset.fallbackSrc);
                                 handleMediaPreviewError(e, asset, buildMediaPlaceholder);
+                                if (!hadFallback) {
+                                    setLoadedSrc(thumbnailSrc);
+                                }
                             }}
                         />
                     )}
@@ -371,6 +389,8 @@ export const MediaAssetCard = React.memo(({
         prevProps.asset.duration === nextProps.asset.duration &&
         prevProps.asset.resolution === nextProps.asset.resolution &&
         prevProps.asset.preview_version === nextProps.asset.preview_version &&
+        prevProps.asset.thumbnail_version === nextProps.asset.thumbnail_version &&
+        prevProps.asset.source_available === nextProps.asset.source_available &&
         prevProps.asset.tags === nextProps.asset.tags &&
         prevProps.asset.characters === nextProps.asset.characters &&
         prevProps.asset.character_count === nextProps.asset.character_count &&
