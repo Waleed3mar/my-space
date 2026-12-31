@@ -601,6 +601,22 @@ async def _batch(items, batch_size: int, process_fn,
     return results
 
 
+def _safe_derivative_version(path: str):
+    try:
+        st = os.stat(path)
+        return f"{st.st_mtime_ns:x}-{st.st_size:x}"
+    except OSError:
+        return None
+
+
+def _has_derivative_columns(conn) -> bool:
+    try:
+        cols = {row[1] for row in conn.execute('PRAGMA table_info("media_assets")').fetchall()}
+    except Exception:
+        return False
+    return {"thumbnail_version", "preview_version", "source_available"}.issubset(cols)
+
+
 # ─── Heavy Task: Video Previews ───────────────────────────────────────────────
 async def run_generate_video_previews(
     log_callback=None,
@@ -610,7 +626,13 @@ async def run_generate_video_previews(
 ):
     conn = get_db_connection()
     cursor = conn.cursor()
-    cursor.execute("SELECT id, file_path FROM media_assets WHERE file_type = 'video'")
+    track_derivatives = _has_derivative_columns(conn)
+    if track_derivatives:
+        cursor.execute(
+            "SELECT id, file_path, preview_version, source_available FROM media_assets WHERE file_type = 'video'"
+        )
+    else:
+        cursor.execute("SELECT id, file_path FROM media_assets WHERE file_type = 'video'")
     videos = cursor.fetchall()
     conn.close()
 
@@ -619,16 +641,36 @@ async def run_generate_video_previews(
         await log_callback(f"Checking {total} videos for missing previews...", 0)
 
     pending = []
+    pre_updates = []
     for row in videos:
         if _task_cancel_requested(cancel_requested):
             if log_callback:
                 await log_callback("Video preview generation cancelled.", None, "warning")
             return
-        out = preview_cache_path(row['id'], row['file_path'])
-        if os.path.exists(row['file_path']) and not preview_cache_is_current(
-            row['id'], row['file_path'], num_clips, clip_duration
-        ):
-            pending.append((row['id'], row['file_path'], out))
+        media_id = row['id']
+        fpath = row['file_path']
+        if not os.path.exists(fpath):
+            if track_derivatives and (row['source_available'] != 0 or row['preview_version'] is not None):
+                pre_updates.append((None, 0, media_id))
+            continue
+        out = preview_cache_path(media_id, fpath)
+        if not preview_cache_is_current(media_id, fpath, num_clips, clip_duration):
+            pending.append((media_id, fpath, out))
+        elif track_derivatives:
+            ver = _safe_derivative_version(out)
+            if row['preview_version'] != ver or row['source_available'] != 1:
+                pre_updates.append((ver, 1, media_id))
+
+    if pre_updates:
+        uconn = get_db_connection()
+        try:
+            uconn.executemany(
+                "UPDATE media_assets SET preview_version = ?, source_available = ? WHERE id = ?",
+                pre_updates,
+            )
+            uconn.commit()
+        finally:
+            uconn.close()
 
     if not pending:
         if log_callback:
@@ -649,10 +691,10 @@ async def run_generate_video_previews(
                 fpath, staged_out, num_clips=num_clips, clip_duration=clip_duration
             )
             if not ok:
-                return False
+                return (False, media_id, None)
             os.replace(staged_out, out)
             _write_preview_metadata(media_id, num_clips, clip_duration)
-            return True
+            return (True, media_id, _safe_derivative_version(out))
         finally:
             try:
                 if os.path.exists(staged_out):
@@ -669,7 +711,20 @@ async def run_generate_video_previews(
         progress_range=93,
         cancel_requested=cancel_requested,
     )
-    succeeded = sum(bool(result) for result in results)
+    if track_derivatives:
+        post_updates = [(ver, 1, media_id) for ok, media_id, ver in results if ok]
+        if post_updates:
+            uconn = get_db_connection()
+            try:
+                uconn.executemany(
+                    "UPDATE media_assets SET preview_version = ?, source_available = ? WHERE id = ?",
+                    post_updates,
+                )
+                uconn.commit()
+            finally:
+                uconn.close()
+
+    succeeded = sum(1 for ok, _, _ in results if ok)
     failed = len(results) - succeeded
 
     if log_callback:
@@ -692,7 +747,14 @@ async def run_generate_image_thumbnails(log_callback=None, cancel_requested=None
 
     conn = get_db_connection()
     cursor = conn.cursor()
-    cursor.execute("SELECT id, file_path, file_type FROM media_assets WHERE file_type IN ('image', 'video')")
+    track_derivatives = _has_derivative_columns(conn)
+    if track_derivatives:
+        cursor.execute(
+            "SELECT id, file_path, file_type, thumbnail_version, source_available "
+            "FROM media_assets WHERE file_type IN ('image', 'video')"
+        )
+    else:
+        cursor.execute("SELECT id, file_path, file_type FROM media_assets WHERE file_type IN ('image', 'video')")
     media = cursor.fetchall()
     conn.close()
 
@@ -701,20 +763,52 @@ async def run_generate_image_thumbnails(log_callback=None, cancel_requested=None
         await log_callback(f"Starting media thumbnail generation for {total} items...", 0)
 
     pending = []
+    pre_updates = []
+    missing_updates = []
     eligible = 0
     for row in media:
         if _task_cancel_requested(cancel_requested):
             if log_callback:
                 await log_callback("Thumbnail generation cancelled.", None, "warning")
             return
-        if row['file_type'] == 'image' and os.path.splitext(row['file_path'])[1].lower() == '.svg':
+        media_id = row['id']
+        fpath = row['file_path']
+        file_type = row['file_type']
+        if not os.path.exists(fpath):
+            if track_derivatives and (row['source_available'] != 0 or row['thumbnail_version'] is not None):
+                missing_updates.append((None, None, 0, media_id))
             continue
-        if not os.path.exists(row['file_path']):
+        if file_type == 'image' and os.path.splitext(fpath)[1].lower() == '.svg':
+            if track_derivatives:
+                ver = _safe_derivative_version(fpath)
+                if row['thumbnail_version'] != ver or row['source_available'] != 1:
+                    pre_updates.append((ver, 1, media_id))
             continue
         eligible += 1
-        out = thumbnail_cache_path(row['id'], row['file_path'])
-        if not cache_is_fresh(out, row['file_path']):
-            pending.append((row['file_path'], out, row['file_type']))
+        out = thumbnail_cache_path(media_id, fpath)
+        if not cache_is_fresh(out, fpath):
+            pending.append((media_id, fpath, out, file_type))
+        elif track_derivatives:
+            ver = _safe_derivative_version(out)
+            if row['thumbnail_version'] != ver or row['source_available'] != 1:
+                pre_updates.append((ver, 1, media_id))
+
+    if pre_updates or missing_updates:
+        uconn = get_db_connection()
+        try:
+            if missing_updates:
+                uconn.executemany(
+                    "UPDATE media_assets SET thumbnail_version = ?, preview_version = ?, source_available = ? WHERE id = ?",
+                    missing_updates,
+                )
+            if pre_updates:
+                uconn.executemany(
+                    "UPDATE media_assets SET thumbnail_version = ?, source_available = ? WHERE id = ?",
+                    pre_updates,
+                )
+            uconn.commit()
+        finally:
+            uconn.close()
 
     if not pending:
         if log_callback:
@@ -725,7 +819,7 @@ async def run_generate_image_thumbnails(log_callback=None, cancel_requested=None
         await log_callback(f"{eligible - len(pending)} cached. Generating {len(pending)} thumbnails...", 5)
 
     def _do_one(item):
-        fpath, out, file_type = item
+        media_id, fpath, out, file_type = item
         out_root, out_ext = os.path.splitext(out)
         staged_out = f"{out_root}.next{out_ext}"
         try:
@@ -736,9 +830,9 @@ async def run_generate_image_thumbnails(log_callback=None, cancel_requested=None
             else:
                 ok = generate_image_thumbnail(fpath, staged_out)
             if not ok:
-                return False
+                return (False, media_id, None)
             os.replace(staged_out, out)
-            return True
+            return (True, media_id, _safe_derivative_version(out))
         finally:
             try:
                 if os.path.exists(staged_out):
@@ -755,7 +849,20 @@ async def run_generate_image_thumbnails(log_callback=None, cancel_requested=None
         progress_range=93,
         cancel_requested=cancel_requested,
     )
-    succeeded = sum(bool(result) for result in results)
+    if track_derivatives:
+        post_updates = [(ver, 1, media_id) for ok, media_id, ver in results if ok]
+        if post_updates:
+            uconn = get_db_connection()
+            try:
+                uconn.executemany(
+                    "UPDATE media_assets SET thumbnail_version = ?, source_available = ? WHERE id = ?",
+                    post_updates,
+                )
+                uconn.commit()
+            finally:
+                uconn.close()
+
+    succeeded = sum(1 for ok, _, _ in results if ok)
     failed = len(results) - succeeded
 
     if log_callback:
@@ -829,9 +936,15 @@ def _run_source_scan_sync(source_id, log, cancel_requested):
         loc["path"] for loc in locations
         if loc["path"] and os.path.exists(loc["path"])
     ]
-    cursor.execute("SELECT id, file_path FROM media_assets")
+    track_derivatives = _has_derivative_columns(conn)
+    if track_derivatives:
+        cursor.execute("SELECT id, file_path, source_available FROM media_assets")
+    else:
+        cursor.execute("SELECT id, file_path FROM media_assets")
     existing = cursor.fetchall()
     ghost_assets = []
+    offline_ids = []
+    configured_roots = [loc["path"] for loc in locations if loc["path"]]
     for idx, asset in enumerate(existing):
         if _task_cancel_requested(cancel_requested):
             if log:
@@ -841,8 +954,12 @@ def _run_source_scan_sync(source_id, log, cancel_requested):
         managed_by_reachable_root = any(
             _path_is_within(asset['file_path'], root) for root in reachable_roots
         )
-        if managed_by_reachable_root and not os.path.exists(asset['file_path']):
-            ghost_assets.append((asset['id'], asset['file_path']))
+        if managed_by_reachable_root:
+            if not os.path.exists(asset['file_path']):
+                ghost_assets.append((asset['id'], asset['file_path']))
+        elif track_derivatives and any(_path_is_within(asset['file_path'], root) for root in configured_roots):
+            if asset['source_available'] != 0:
+                offline_ids.append((asset['id'],))
         if log and idx % 200 == 0:
             log(f"Integrity check... ({idx}/{len(existing)})",
                                5 + int(10 * idx / max(1, len(existing))))
@@ -851,6 +968,11 @@ def _run_source_scan_sync(source_id, log, cancel_requested):
     try:
         for asset_id, _file_path in ghost_assets:
             marker_sidecars.extend(delete_media_asset_record(conn, asset_id))
+        if offline_ids:
+            conn.executemany(
+                "UPDATE media_assets SET source_available = 0 WHERE id = ?",
+                offline_ids,
+            )
         conn.commit()
     except Exception:
         conn.rollback()
@@ -933,11 +1055,33 @@ def _run_source_scan_sync(source_id, log, cancel_requested):
                     original_path = file_path
                     final_path = file_path
                     try:
-                        cursor.execute("SELECT id FROM media_assets WHERE file_path = ?", (file_path,))
+                        if track_derivatives:
+                            cursor.execute(
+                                "SELECT id, source_available, thumbnail_version FROM media_assets WHERE file_path = ?",
+                                (file_path,),
+                            )
+                        else:
+                            cursor.execute("SELECT id FROM media_assets WHERE file_path = ?", (file_path,))
                         existing_asset = cursor.fetchone()
                         if existing_asset:
                             item_id = existing_asset["id"]
                             mark_media_source_managed(conn, item_id)
+                            if track_derivatives:
+                                if file_type == 'image' and ext == '.svg':
+                                    ver = _safe_derivative_version(file_path)
+                                    if (
+                                        existing_asset["source_available"] != 1
+                                        or existing_asset["thumbnail_version"] != ver
+                                    ):
+                                        cursor.execute(
+                                            "UPDATE media_assets SET source_available = 1, thumbnail_version = ? WHERE id = ?",
+                                            (ver, item_id),
+                                        )
+                                elif existing_asset["source_available"] != 1:
+                                    cursor.execute(
+                                        "UPDATE media_assets SET source_available = 1 WHERE id = ?",
+                                        (item_id,),
+                                    )
                             pending_existing += 1
                             if (
                                 pending_existing >= 500
@@ -979,6 +1123,16 @@ def _run_source_scan_sync(source_id, log, cancel_requested):
                                  resolution, width, height, duration)
                             )
                             item_id = cursor.lastrowid
+                            if track_derivatives:
+                                init_thumb_v = (
+                                    _safe_derivative_version(final_path)
+                                    if file_type == 'image' and os.path.splitext(final_path)[1].lower() == '.svg'
+                                    else None
+                                )
+                                cursor.execute(
+                                    "UPDATE media_assets SET thumbnail_version = ?, preview_version = NULL, source_available = 1 WHERE id = ?",
+                                    (init_thumb_v, item_id),
+                                )
 
                             # Tag actions are part of the same automatic-import rule
                             # pass. Persist them through the taxonomy link tables so

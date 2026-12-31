@@ -117,6 +117,22 @@ def save_perchance_session(metadata_json: str, image_files: List):
             ).fetchone()
             if media_row:
                 sync_media_taxonomy_tags(conn, media_row['id'], [title])
+                cols = {row[1] for row in cursor.execute('PRAGMA table_info("media_assets")').fetchall()}
+                if "source_available" in cols:
+                    thumb_v = None
+                    if file_type == "image" and ext == ".svg" and "thumbnail_version" in cols:
+                        st = os.stat(absolute_path)
+                        thumb_v = f"{st.st_mtime_ns:x}-{st.st_size:x}"
+                    if "thumbnail_version" in cols and thumb_v is not None:
+                        cursor.execute(
+                            "UPDATE media_assets SET source_available = 1, thumbnail_version = ? WHERE id = ?",
+                            (thumb_v, media_row['id']),
+                        )
+                    else:
+                        cursor.execute(
+                            "UPDATE media_assets SET source_available = 1 WHERE id = ?",
+                            (media_row['id'],),
+                        )
         except Exception as db_e:
             print("Failed to add to media_assets:", db_e)
             

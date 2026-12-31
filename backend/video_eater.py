@@ -268,6 +268,13 @@ def _execute_download(url: str, start_raw: str, end_raw: str, tags, log_callback
                 "SELECT id FROM media_assets WHERE file_path = ?",
                 (actual_file,),
             ).fetchone()
+            if media_row:
+                cols = {row[1] for row in c.execute('PRAGMA table_info("media_assets")').fetchall()}
+                if {"thumbnail_version", "preview_version", "source_available"}.issubset(cols):
+                    c.execute(
+                        "UPDATE media_assets SET thumbnail_version = NULL, preview_version = NULL, source_available = 1 WHERE id = ?",
+                        (media_row["id"],),
+                    )
             if not media_row:
                 raise RuntimeError("Video Eater could not register the downloaded media")
             media_id = media_row['id']

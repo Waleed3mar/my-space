@@ -100,7 +100,168 @@ def media_derivative_versions(media_id: int, file_path: str, file_type: str, der
     return thumbnail_version, preview_version, source_available
 
 
-def serialize_media_row(row, derivative_index: dict = None):
+_UNSET = object()
+DERIVATIVE_STATE_COLUMNS = ("thumbnail_version", "preview_version", "source_available")
+
+
+def has_derivative_state_columns(conn) -> bool:
+    """Return True when media_assets contains persisted derivative state columns."""
+    try:
+        cols = {row[1] for row in conn.execute('PRAGMA table_info("media_assets")').fetchall()}
+    except Exception:
+        return False
+    return set(DERIVATIVE_STATE_COLUMNS).issubset(cols)
+
+
+def _row_has_key(row, key: str) -> bool:
+    if isinstance(row, dict):
+        return key in row
+    if hasattr(row, "keys"):
+        try:
+            return key in row.keys()
+        except Exception:
+            return False
+    return False
+
+
+def row_has_persisted_derivative_state(row) -> bool:
+    """Return True when a row carries a populated persisted source_available value."""
+    return _row_has_key(row, "source_available") and row["source_available"] is not None
+
+
+def extract_persisted_derivative_state(row):
+    """Extract (thumbnail_version, preview_version, source_available) from a DB row."""
+    available = bool(row["source_available"])
+    if not available:
+        return None, None, False
+    thumb_v = row["thumbnail_version"] if _row_has_key(row, "thumbnail_version") else None
+    prev_v = row["preview_version"] if _row_has_key(row, "preview_version") else None
+    return thumb_v, prev_v, True
+
+
+def hydrate_rows_derivative_state(conn, rows):
+    """Resolve derivative state for query rows with zero FS calls when persisted.
+
+    Rows whose `source_available` column is NULL are computed once using a single
+    `build_derivative_index()` snapshot and persisted back when the table has the
+    derivative state columns.
+    """
+    states = {}
+    uninitialized = []
+    for row in rows:
+        media_id = row["id"]
+        if row_has_persisted_derivative_state(row):
+            states[media_id] = extract_persisted_derivative_state(row)
+        else:
+            uninitialized.append(row)
+
+    if uninitialized:
+        derivative_index = build_derivative_index()
+        updates = []
+        for row in uninitialized:
+            media_id = row["id"]
+            file_path = row["file_path"] if _row_has_key(row, "file_path") else None
+            file_type = row["file_type"] if _row_has_key(row, "file_type") else None
+            state = media_derivative_versions(media_id, file_path, file_type, derivative_index)
+            states[media_id] = state
+            if _row_has_key(row, "source_available"):
+                updates.append((state[0], state[1], 1 if state[2] else 0, media_id))
+        if updates and conn is not None:
+            conn.executemany(
+                "UPDATE media_assets SET thumbnail_version = ?, preview_version = ?, source_available = ? WHERE id = ?",
+                updates,
+            )
+            conn.commit()
+
+    return states
+
+
+def backfill_missing_derivative_state(conn_factory=None, batch_size: int = 500) -> int:
+    """Populate derivative state columns once for any rows where source_available IS NULL."""
+    if conn_factory is None:
+        import database
+        conn_factory = database.get_db_connection
+
+    conn = conn_factory()
+    try:
+        if not has_derivative_state_columns(conn):
+            return 0
+        rows = conn.execute(
+            "SELECT id, file_path, file_type FROM media_assets WHERE source_available IS NULL"
+        ).fetchall()
+        if not rows:
+            return 0
+
+        derivative_index = build_derivative_index()
+        updates = []
+        for row in rows:
+            thumb_v, prev_v, avail = media_derivative_versions(
+                row["id"], row["file_path"], row["file_type"], derivative_index
+            )
+            updates.append((thumb_v, prev_v, 1 if avail else 0, row["id"]))
+
+        step = max(1, int(batch_size))
+        for start in range(0, len(updates), step):
+            conn.executemany(
+                "UPDATE media_assets SET thumbnail_version = ?, preview_version = ?, source_available = ? WHERE id = ?",
+                updates[start:start + step],
+            )
+            conn.commit()
+        return len(updates)
+    finally:
+        conn.close()
+
+
+def update_media_derivative_state(
+    conn,
+    media_id: int,
+    *,
+    thumbnail_version=_UNSET,
+    preview_version=_UNSET,
+    source_available=_UNSET,
+) -> bool:
+    """Update persisted derivative state columns for one media row (caller commits)."""
+    if not has_derivative_state_columns(conn):
+        return False
+    assignments = []
+    params = []
+    if thumbnail_version is not _UNSET:
+        assignments.append("thumbnail_version = ?")
+        params.append(thumbnail_version)
+    if preview_version is not _UNSET:
+        assignments.append("preview_version = ?")
+        params.append(preview_version)
+    if source_available is not _UNSET:
+        assignments.append("source_available = ?")
+        params.append(None if source_available is None else (1 if source_available else 0))
+    if not assignments:
+        return False
+    params.append(media_id)
+    conn.execute(
+        f"UPDATE media_assets SET {', '.join(assignments)} WHERE id = ?",
+        params,
+    )
+    return True
+
+
+def clear_all_derivative_versions(conn) -> bool:
+    """Clear cached derivative versions in DB while preserving SVG source versions."""
+    if not has_derivative_state_columns(conn):
+        return False
+    conn.execute(
+        """
+        UPDATE media_assets
+        SET thumbnail_version = CASE
+                WHEN file_type = 'image' AND LOWER(file_path) LIKE '%.svg' THEN thumbnail_version
+                ELSE NULL
+            END,
+            preview_version = NULL
+        """
+    )
+    return True
+
+
+def serialize_media_row(row, derivative_index: dict = None, derivative_state: tuple = None):
     """Return the canonical Gallery/Sync-adjacent payload for one media query row."""
     data = dict(row)
     data['album'] = data.get('album_name') or ""
@@ -123,9 +284,14 @@ def serialize_media_row(row, derivative_index: dict = None):
     data.pop('studio_name', None)
     data.pop('tag_list', None)
     data.pop('character_list', None)
-    thumbnail_version, preview_version, source_available = media_derivative_versions(
-        data['id'], data.get('file_path'), data.get('file_type'), derivative_index
-    )
+    if derivative_state is not None:
+        thumbnail_version, preview_version, source_available = derivative_state
+    elif derivative_index is None and row_has_persisted_derivative_state(row):
+        thumbnail_version, preview_version, source_available = extract_persisted_derivative_state(row)
+    else:
+        thumbnail_version, preview_version, source_available = media_derivative_versions(
+            data['id'], data.get('file_path'), data.get('file_type'), derivative_index
+        )
     data['thumbnail_version'] = thumbnail_version
     data['preview_version'] = preview_version
     data['source_available'] = source_available

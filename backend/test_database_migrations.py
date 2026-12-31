@@ -60,6 +60,10 @@ class DatabaseMigrationTests(unittest.TestCase):
                     }
                     self.assertIn("2026-10-16-legacy-columns-v1", migrations)
                     self.assertIn("2026-10-16-media-dimensions-v1", migrations)
+                    self.assertIn("2026-12-30-derivative-state-v1", migrations)
+                    media_columns = database._table_columns(upgraded, "media_assets")
+                    for col in ("thumbnail_version", "preview_version", "source_available"):
+                        self.assertIn(col, media_columns)
                 finally:
                     upgraded.close()
 
@@ -67,7 +71,11 @@ class DatabaseMigrationTests(unittest.TestCase):
         expected = {
             "character_media": "idx_character_media_media",
             "media_tags": "idx_media_tags_tag",
-            "media_assets": ("idx_media_assets_created_at", "idx_media_assets_album"),
+            "media_assets": (
+                "idx_media_assets_created_at",
+                "idx_media_assets_album",
+                "idx_media_assets_source_available_null",
+            ),
         }
         with tempfile.TemporaryDirectory() as tempdir:
             db_path = Path(tempdir) / "indexes.db"
@@ -81,6 +89,9 @@ class DatabaseMigrationTests(unittest.TestCase):
                         indexes = {row["name"] for row in conn.execute(f"PRAGMA index_list({table})")}
                         for name in names:
                             self.assertIn(name, indexes)
+                    media_columns = database._table_columns(conn, "media_assets")
+                    for col in ("thumbnail_version", "preview_version", "source_available"):
+                        self.assertIn(col, media_columns)
                     plan = " ".join(
                         str(row["detail"])
                         for row in conn.execute(

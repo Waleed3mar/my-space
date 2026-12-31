@@ -132,6 +132,13 @@ def _migration_20261016_backfill_media_dimensions(conn):
             (width, height, row["id"]),
         )
 
+
+def _migration_20261230_derivative_state_columns(conn):
+    _ensure_column(conn, "media_assets", "thumbnail_version", "TEXT")
+    _ensure_column(conn, "media_assets", "preview_version", "TEXT")
+    _ensure_column(conn, "media_assets", "source_available", "INTEGER")
+
+
 def get_db_connection():
     conn = sqlite3.connect(DB_NAME, timeout=15)
     conn.row_factory = sqlite3.Row
@@ -696,6 +703,11 @@ def init_db():
             "2026-10-16-media-dimensions-v1",
             _migration_20261016_backfill_media_dimensions,
         )
+        _run_schema_migration(
+            conn,
+            "2026-12-30-derivative-state-v1",
+            _migration_20261230_derivative_state_columns,
+        )
         cursor.execute('''
             CREATE INDEX IF NOT EXISTS idx_character_visual_details_group
             ON character_visual_details(group_id)
@@ -704,6 +716,10 @@ def init_db():
         cursor.execute('CREATE INDEX IF NOT EXISTS idx_media_tags_tag ON media_tags(tag_id)')
         cursor.execute('CREATE INDEX IF NOT EXISTS idx_media_assets_created_at ON media_assets(created_at)')
         cursor.execute('CREATE INDEX IF NOT EXISTS idx_media_assets_album ON media_assets(album_id)')
+        cursor.execute(
+            'CREATE INDEX IF NOT EXISTS idx_media_assets_source_available_null '
+            'ON media_assets(id) WHERE source_available IS NULL'
+        )
         conn.commit()
     except Exception:
         conn.rollback()

@@ -43,7 +43,18 @@ from mod_engine import load_rules, process_mod_file
 from tools_engine import TOOLS_DATA_DIR, save_perchance_session, get_sessions, get_session_details
 from rule_engine import apply_rules, load_active_rules, RuleEngineError
 from rule_definitions import RULE_SCHEMA
-from media_catalog import build_derivative_index, derivative_version, media_derivative_versions, media_select_sql, serialize_media_row
+from media_catalog import (
+    _UNSET as _DERIVATIVE_UNSET,
+    backfill_missing_derivative_state,
+    build_derivative_index,
+    clear_all_derivative_versions,
+    derivative_version,
+    hydrate_rows_derivative_state,
+    media_derivative_versions,
+    media_select_sql,
+    serialize_media_row,
+    update_media_derivative_state,
+)
 from metadata_plugins import (
     COMMUNITY_SOURCES,
     MetadataPluginError,
@@ -204,6 +215,7 @@ async def run_interactive_task(task: dict):
 # Sync keeps its own compatibility schema because Android peers share that contract.
 init_db()
 ensure_sync_schema()
+backfill_missing_derivative_state()
 
 app = FastAPI()
 app.include_router(sync_router)
@@ -1515,8 +1527,54 @@ DERIVATIVE_REDIRECT_HEADERS = {"Cache-Control": "private, no-cache"}
 DERIVATIVE_IMMUTABLE_HEADERS = {"Cache-Control": "private, max-age=31536000, immutable"}
 
 
-def _serve_versioned_derivative(request: Request, path: str, media_type: str):
-    version = derivative_version(path)
+def _sync_served_derivative_state(
+    media_id: int,
+    row,
+    *,
+    thumbnail_version=_DERIVATIVE_UNSET,
+    preview_version=_DERIVATIVE_UNSET,
+    source_available=_DERIVATIVE_UNSET,
+):
+    """Lazily repair persisted derivative columns when a serve route observes disk drift."""
+    keys = set(row.keys()) if hasattr(row, "keys") else set()
+    if "source_available" not in keys:
+        return
+
+    changed = False
+    updates = {}
+    if thumbnail_version is not _DERIVATIVE_UNSET:
+        if "thumbnail_version" not in keys or row["thumbnail_version"] != thumbnail_version:
+            changed = True
+        updates["thumbnail_version"] = thumbnail_version
+    if preview_version is not _DERIVATIVE_UNSET:
+        if "preview_version" not in keys or row["preview_version"] != preview_version:
+            changed = True
+        updates["preview_version"] = preview_version
+    if source_available is not _DERIVATIVE_UNSET:
+        normalized_avail = None if source_available is None else int(bool(source_available))
+        current_avail = None if row["source_available"] is None else int(bool(row["source_available"]))
+        if current_avail != normalized_avail:
+            changed = True
+        updates["source_available"] = normalized_avail
+
+    if not changed:
+        return
+
+    try:
+        conn = get_db_connection()
+        try:
+            update_media_derivative_state(conn, media_id, **updates)
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception:
+        # Never break serving a valid file due to a transient write lock.
+        pass
+
+
+def _serve_versioned_derivative(request: Request, path: str, media_type: str, version: Optional[str] = None):
+    if version is None:
+        version = derivative_version(path)
     if request.query_params.get("v") != version:
         target = request.url.include_query_params(v=version)
         return RedirectResponse(str(target), status_code=307, headers=DERIVATIVE_REDIRECT_HEADERS)
@@ -1528,17 +1586,27 @@ def _serve_versioned_derivative(request: Request, path: str, media_type: str):
 def serve_video_preview(media_id: int, request: Request):
     conn = get_db_connection()
     cursor = conn.cursor()
-    cursor.execute("SELECT file_path FROM media_assets WHERE id = ?", (media_id,))
+    cursor.execute("SELECT * FROM media_assets WHERE id = ?", (media_id,))
     row = cursor.fetchone()
     conn.close()
-    
+
     if not row:
         raise HTTPException(status_code=404, detail="Media not found")
-        
+
+    if not row["file_path"] or not os.path.exists(row["file_path"]):
+        _sync_served_derivative_state(
+            media_id, row, thumbnail_version=None, preview_version=None, source_available=0
+        )
+        raise HTTPException(status_code=404, detail="Media not found")
+
     preview_path = preview_cache_path(media_id, row["file_path"])
-    
+
     if cache_is_fresh(preview_path, row["file_path"]):
-        return _serve_versioned_derivative(request, preview_path, "video/webm")
+        version = derivative_version(preview_path)
+        _sync_served_derivative_state(media_id, row, preview_version=version, source_available=1)
+        return _serve_versioned_derivative(request, preview_path, "video/webm", version=version)
+
+    _sync_served_derivative_state(media_id, row, preview_version=None, source_available=1)
     raise HTTPException(status_code=404, detail="Preview not found or stale")
 
 
@@ -1547,25 +1615,36 @@ def serve_thumbnail(media_id: int, request: Request):
     """Serve a pre-generated thumbnail without doing decode/encode work on the request path."""
     conn = get_db_connection()
     cursor = conn.cursor()
-    cursor.execute("SELECT file_path, file_type FROM media_assets WHERE id = ?", (media_id,))
+    cursor.execute("SELECT * FROM media_assets WHERE id = ?", (media_id,))
     row = cursor.fetchone()
     conn.close()
 
-    if not row or not os.path.exists(row["file_path"]):
+    if not row:
         raise HTTPException(status_code=404, detail="Media not found")
 
     file_path = row["file_path"]
+    if not file_path or not os.path.exists(file_path):
+        _sync_served_derivative_state(
+            media_id, row, thumbnail_version=None, preview_version=None, source_available=0
+        )
+        raise HTTPException(status_code=404, detail="Media not found")
+
     file_type = row["file_type"]
 
     if file_type == "image" and os.path.splitext(file_path)[1].lower() == '.svg':
-        return _serve_versioned_derivative(request, file_path, "image/svg+xml")
+        version = derivative_version(file_path)
+        _sync_served_derivative_state(media_id, row, thumbnail_version=version, source_available=1)
+        return _serve_versioned_derivative(request, file_path, "image/svg+xml", version=version)
 
     thumb_path = thumbnail_cache_path(media_id, file_path)
 
     # Return the cached thumbnail only while it is at least as new as the source.
     if cache_is_fresh(thumb_path, file_path):
-        return _serve_versioned_derivative(request, thumb_path, "image/webp")
+        version = derivative_version(thumb_path)
+        _sync_served_derivative_state(media_id, row, thumbnail_version=version, source_available=1)
+        return _serve_versioned_derivative(request, thumb_path, "image/webp", version=version)
 
+    _sync_served_derivative_state(media_id, row, thumbnail_version=None, source_available=1)
     raise HTTPException(status_code=404, detail="Thumbnail not found or stale")
 
 
@@ -1585,11 +1664,17 @@ def serve_browser_video(media_id: int):
 def serve_by_id(media_id: int):
     conn = get_db_connection()
     cursor = conn.cursor()
-    cursor.execute("SELECT file_path FROM media_assets WHERE id = ?", (media_id,))
+    cursor.execute("SELECT * FROM media_assets WHERE id = ?", (media_id,))
     row = cursor.fetchone()
     conn.close()
-    if not row or not os.path.exists(row["file_path"]):
+    if not row:
         raise HTTPException(status_code=404, detail="Media not found")
+    if not row["file_path"] or not os.path.exists(row["file_path"]):
+        _sync_served_derivative_state(
+            media_id, row, thumbnail_version=None, preview_version=None, source_available=0
+        )
+        raise HTTPException(status_code=404, detail="Media not found")
+    _sync_served_derivative_state(media_id, row, source_available=1)
     return FileResponse(row["file_path"])
 
 
@@ -1614,9 +1699,10 @@ def get_media_items(ids: str):
             media_select_sql(f"AND m.id IN ({placeholders})"),
             requested_ids,
         ).fetchall()
+        states = hydrate_rows_derivative_state(conn, rows)
     finally:
         conn.close()
-    items = [serialize_media_row(row) for row in rows]
+    items = [serialize_media_row(row, derivative_state=states[row["id"]]) for row in rows]
     found = {item['id'] for item in items}
     return {
         "items": items,
@@ -1646,7 +1732,7 @@ def get_media(
         "duration": "m.duration",
         "resolution": "m.resolution",
     }
-    
+
     order_col = sort_mapping.get(sort_by, "m.created_at")
     order_dir = "ASC" if order.lower() == "asc" else "DESC"
     if offset < 0:
@@ -1658,29 +1744,31 @@ def get_media(
         page_limit = min(max(int(limit), 1), 2000)
 
     conn = get_db_connection()
-    cursor = conn.cursor()
-    page_clause = ""
-    query_params = ()
-    total_count = None
-    if page_limit is not None:
-        total_count = cursor.execute('''
-            SELECT COUNT(*) AS total
-            FROM media_assets m
-            LEFT JOIN albums a ON m.album_id = a.id
-            WHERE (a.is_active = 1 OR m.album_id IS NULL)
-        ''').fetchone()["total"]
-        page_clause = " LIMIT ? OFFSET ?"
-        query_params = (page_limit, offset)
+    try:
+        cursor = conn.cursor()
+        page_clause = ""
+        query_params = ()
+        total_count = None
+        if page_limit is not None:
+            total_count = cursor.execute('''
+                SELECT COUNT(*) AS total
+                FROM media_assets m
+                LEFT JOIN albums a ON m.album_id = a.id
+                WHERE (a.is_active = 1 OR m.album_id IS NULL)
+            ''').fetchone()["total"]
+            page_clause = " LIMIT ? OFFSET ?"
+            query_params = (page_limit, offset)
 
-    cursor.execute(
-        media_select_sql() + f" ORDER BY {order_col} {order_dir}, m.id DESC {page_clause}",
-        query_params,
-    )
-    rows = cursor.fetchall()
-    conn.close()
-    
-    derivative_index = build_derivative_index()
-    assets = [serialize_media_row(row, derivative_index) for row in rows]
+        cursor.execute(
+            media_select_sql() + f" ORDER BY {order_col} {order_dir}, m.id DESC {page_clause}",
+            query_params,
+        )
+        rows = cursor.fetchall()
+        states = hydrate_rows_derivative_state(conn, rows)
+    finally:
+        conn.close()
+
+    assets = [serialize_media_row(row, derivative_state=states[row["id"]]) for row in rows]
         
     if page_limit is not None:
         return {
@@ -3790,6 +3878,7 @@ async def upload_asset(file: UploadFile = File(...)):
             VALUES (?, ?, ?, 1, ?, ?, ?)
         """, (file_path, "image", os.path.basename(file.filename or f"artwork{extension}"), w, h, size_bytes))
         asset_id = cursor.lastrowid
+        update_media_derivative_state(conn, asset_id, source_available=1)
         conn.commit()
     except Exception:
         conn.rollback()
@@ -3801,7 +3890,16 @@ async def upload_asset(file: UploadFile = File(...)):
     finally:
         conn.close()
     try:
-        generate_image_thumbnail(file_path, thumbnail_cache_path(asset_id, file_path))
+        thumb_path = thumbnail_cache_path(asset_id, file_path)
+        if generate_image_thumbnail(file_path, thumb_path) and os.path.exists(thumb_path):
+            tconn = get_db_connection()
+            try:
+                update_media_derivative_state(
+                    tconn, asset_id, thumbnail_version=derivative_version(thumb_path), source_available=1
+                )
+                tconn.commit()
+            finally:
+                tconn.close()
     except Exception as exc:
         # Thumbnail generation is derivative work. The validated artwork and DB
         # row are already durable, so a cache failure must not turn the upload
@@ -3879,11 +3977,21 @@ def import_asset_url(request: RemoteAssetImportRequest):
             VALUES (?, ?, ?, 1, ?, ?, ?)
         """, (file_path, "image", source_name, width, height, len(image_bytes)))
         asset_id = cursor.lastrowid
+        update_media_derivative_state(conn, asset_id, source_available=1)
         conn.commit()
     finally:
         conn.close()
 
-    generate_image_thumbnail(file_path, thumbnail_cache_path(asset_id, file_path))
+    thumb_path = thumbnail_cache_path(asset_id, file_path)
+    if generate_image_thumbnail(file_path, thumb_path) and os.path.exists(thumb_path):
+        tconn = get_db_connection()
+        try:
+            update_media_derivative_state(
+                tconn, asset_id, thumbnail_version=derivative_version(thumb_path), source_available=1
+            )
+            tconn.commit()
+        finally:
+            tconn.close()
 
     return {"message": "Success", "asset_id": asset_id, "file_path": file_path}
 
@@ -4505,13 +4613,12 @@ def get_character_media(char_id: int):
             WHERE cm.character_id = ?
             ORDER BY COALESCE(cm.linked_at, m.created_at) DESC, m.id DESC
         """, (char_id,))
-        derivative_index = build_derivative_index()
+        rows = cursor.fetchall()
+        states = hydrate_rows_derivative_state(conn, rows)
         items = []
-        for row in cursor.fetchall():
+        for row in rows:
             data = dict(row)
-            thumbnail_version, preview_version, source_available = media_derivative_versions(
-                data["id"], data.get("file_path"), data.get("file_type"), derivative_index
-            )
+            thumbnail_version, preview_version, source_available = states[data["id"]]
             data["thumbnail_version"] = thumbnail_version
             data["preview_version"] = preview_version
             data["source_available"] = source_available
@@ -5472,6 +5579,13 @@ def clear_derived_media_cache():
             except OSError as error:
                 errors.append({"path": entry.path, "error": str(error)})
         removed[label] = count
+
+    conn = get_db_connection()
+    try:
+        clear_all_derivative_versions(conn)
+        conn.commit()
+    finally:
+        conn.close()
 
     return {
         "message": "Derived media cache cleared.",

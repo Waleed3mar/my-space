@@ -2618,6 +2618,22 @@ async def upload_media_file(asset_sync_id: str, request: Request):
         columns = {row["name"] for row in conn.execute("PRAGMA table_info(media_assets)").fetchall()}
         if "size" in columns:
             conn.execute("UPDATE media_assets SET size = ? WHERE id = ?", (bytes_written, local_id))
+        if "source_available" in columns:
+            if mapping is None:
+                conn.execute(
+                    "UPDATE media_assets SET source_available = 1 WHERE id = ?",
+                    (local_id,),
+                )
+            elif {"thumbnail_version", "preview_version"}.issubset(columns):
+                conn.execute(
+                    "UPDATE media_assets SET source_available = 1, thumbnail_version = NULL, preview_version = NULL WHERE id = ?",
+                    (local_id,),
+                )
+            else:
+                conn.execute(
+                    "UPDATE media_assets SET source_available = 1 WHERE id = ?",
+                    (local_id,),
+                )
         conn.commit()
     except Exception:
         conn.rollback()
